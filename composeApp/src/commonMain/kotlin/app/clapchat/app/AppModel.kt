@@ -147,6 +147,7 @@ class AppModel(val platform: Platform) {
         return try {
             val info = c.info()
             platform.saveSettings(s.copy(urls = (list + info.addresses).distinct()))
+            _forgotten.value = null
             _reach.value = Addresses.reachOf(working)
             _info.value = info
             _projects.value = null
@@ -164,9 +165,22 @@ class AppModel(val platform: Platform) {
         scope.launch { onResult(testAndPair(p.serverUrls, p.token)) }
     }
 
+    private val _forgotten = MutableStateFlow<ServerSettings?>(null)
+    /** The server just forgotten, kept in memory so the pairing screen can offer Undo. */
+    val forgotten: StateFlow<ServerSettings?> = _forgotten
+
     fun unpair() {
+        _forgotten.value = settings.value.takeIf { it.paired }
         platform.saveSettings(ServerSettings())
         _projects.value = null
+    }
+
+    fun undoUnpair() {
+        val back = _forgotten.value ?: return
+        _forgotten.value = null
+        platform.saveSettings(back)
+        refreshProjects()
+        reconnect()
     }
 
     fun newProject(name: String): Project {

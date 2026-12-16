@@ -52,9 +52,10 @@ import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
-fun PairingScreen(model: AppModel, initialError: String?, onPaired: () -> Unit) {
+fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? = null, onPaired: () -> Unit) {
     val scope = rememberCoroutineScope()
     val settings by model.settings.collectAsState()
+    val forgotten by model.forgotten.collectAsState()
     var manual by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf(settings.url) }
     var token by remember { mutableStateOf(settings.token) }
@@ -69,6 +70,7 @@ fun PairingScreen(model: AppModel, initialError: String?, onPaired: () -> Unit) 
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -107,6 +109,16 @@ fun PairingScreen(model: AppModel, initialError: String?, onPaired: () -> Unit) 
         AnimatedVisibility(error != null) {
             Banner(error.orEmpty(), Modifier.padding(top = 16.dp).fillMaxWidth(), color = Palette.danger)
         }
+        AnimatedVisibility(forgotten != null && !settings.paired) {
+            Banner(
+                stringResource(Res.string.settings_forgotten), Modifier.padding(top = 16.dp).fillMaxWidth(), color = Palette.accent,
+                icon = Icons.Delete, action = stringResource(Res.string.undo), onAction = { model.undoUnpair(); onPaired() },
+            )
+        }
+    }
+    if (onBack != null && settings.paired) {
+        IconButton(Icons.Back, stringResource(Res.string.back), onBack, Modifier.safeDrawingPadding().padding(8.dp))
+    }
     }
 }
 

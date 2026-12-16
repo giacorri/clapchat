@@ -4,6 +4,9 @@ import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.model.AssetOrigin
+import app.clapchat.shared.model.AudioItem
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.OverlayItem
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ProjectJson
 import kotlinx.coroutines.sync.Mutex
@@ -13,7 +16,9 @@ import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteRecursively
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.isRegularFile
@@ -85,7 +90,45 @@ class Store(private val config: Config) {
         saved
     }
 
-    fun deleteProject(id: String): Boolean = safe(id)?.let { projectsDir.resolve("$it.json").deleteIfExists() } ?: false
+    /**
+     * Deletes the project and what only it used: its exports and tool jobs, and every asset (original,
+     * proxies, thumbnails, upload record) that no other project still points at.
+     */
+    suspend fun deleteProject(id: String): Boolean = lock.withLock {
+        val safeId = safe(id) ?: return@withLock false
+        val file = projectsDir.resolve("$safeId.json")
+        val doomed = project(safeId)?.let { assetIds(it) }.orEmpty()
+        if (!file.deleteIfExists()) return@withLock false
+
+        val stillUsed = projects().flatMapTo(HashSet()) { assetIds(it) }
+        for (assetId in doomed - stillUsed) deleteAsset(assetId)
+        exports().filter { it.projectId == safeId }.forEach { exportsDir.resolve("${it.id}.json").deleteIfExists(); exportFile(it.id).deleteIfExists() }
+        tools().filter { it.projectId == safeId }.forEach { toolsDir.resolve("${it.id}.json").deleteIfExists() }
+        true
+    }
+
+    @OptIn(ExperimentalPathApi::class)
+    private fun deleteAsset(assetId: String) {
+        val id = safe(assetId) ?: return
+        asset(id)?.let { original(it).deleteIfExists() }
+        assetsDir.resolve("$id.json").deleteIfExists()
+        cacheDir.resolve(id).takeIf { it.exists() }?.deleteRecursively()
+        uploadsDir.listDirectoryEntries("*.json").mapNotNull { f -> upload(f.fileName.toString().removeSuffix(".json")) }
+            .filter { it.assetId == id }.forEach { deleteUpload(it.id) }
+    }
+
+    /** Every asset a project points at: its list plus whatever the clips, overlays and music reference. */
+    private fun assetIds(p: Project): Set<String> = buildSet {
+        p.assets.forEach { add(it.id) }
+        p.tracks.flatMap { it.items }.forEach {
+            when (it) {
+                is Clip -> add(it.assetId)
+                is OverlayItem -> add(it.assetId)
+                is AudioItem -> add(it.assetId)
+                else -> Unit
+            }
+        }
+    }
 
     // --- assets -------------------------------------------------------------------------------
 

@@ -104,6 +104,7 @@
     <string name="settings_backend">Editing backend</string>
     <string name="settings_repair">Pair again</string>
     <string name="settings_unpair">Forget this server</string>
+    <string name="settings_forgotten">Server forgotten</string>
     <string name="settings_mcp">MCP endpoint for agents</string>
     <string name="adjust_title">Adjust</string>
     <string name="adjust_filter">Filter</string>

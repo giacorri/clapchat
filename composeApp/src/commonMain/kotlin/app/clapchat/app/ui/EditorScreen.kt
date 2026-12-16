@@ -320,7 +320,6 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                         if (ToolKind.Captions in tools) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { sheet = Sheet.Captions }, enabled = TimelineOps.clips(p).isNotEmpty())
                         if (ToolKind.CutSilences in tools) ToolButton(Icons.Silence, stringResource(Res.string.tool_silences), { sheet = Sheet.Silences }, enabled = TimelineOps.clips(p).isNotEmpty())
                         ToolButton(Icons.Format, stringResource(Res.string.tool_format), { sheet = Sheet.Format })
-                        ToolButton(Icons.Chat, stringResource(Res.string.tool_chat), { sheet = Sheet.Chat })
                     }
                 }
             }
