@@ -1,0 +1,208 @@
+package app.clapchat.server
+
+import app.clapchat.server.backend.EditingBackend
+import app.clapchat.server.backend.RenderProgress
+import app.clapchat.server.backend.RenderRequest
+import app.clapchat.server.backend.RenderResult
+import app.clapchat.shared.api.ApiException
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.BackendStatus
+import app.clapchat.shared.api.CreateUpload
+import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.ExportState
+import app.clapchat.shared.api.ClapchatClient
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.ApplicationTestBuilder
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.readBytes
+import kotlin.io.path.writeBytes
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** A backend that writes a fixed file, to test the job flow without a real editor. */
+class FakeBackend(private val bytes: ByteArray) : EditingBackend {
+    var lastRequest: RenderRequest? = null
+    override val kind = "fake"
+    override suspend fun status() = BackendStatus(kind, true, "fake")
+    override suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult {
+        lastRequest = request
+        progress(RenderProgress(0.5, "Half way"))
+        request.output.writeBytes(bytes)
+        return RenderResult(listOf("fake warning"))
+    }
+}
+
+fun ffmpeg(vararg args: String) {
+    val p = ProcessBuilder(listOf("ffmpeg", "-y", "-v", "error") + args).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText()
+    check(p.waitFor(120, TimeUnit.SECONDS) && p.exitValue() == 0) { "ffmpeg failed: $out" }
+}
+
+/** A short test clip with sound, made with ffmpeg. */
+fun testClip(dir: Path, name: String, seconds: Int, size: String = "320x240"): Path {
+    val f = dir.resolve(name)
+    ffmpeg("-f", "lavfi", "-i", "testsrc2=size=$size:rate=30:duration=$seconds", "-f", "lavfi", "-i", "sine=frequency=440:duration=$seconds",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
+    return f
+}
+
+class ServerTest {
+    private val token = "test-token"
+
+    private fun withServer(backend: EditingBackend = FakeBackend(ByteArray(10) { it.toByte() }), block: suspend ApplicationTestBuilder.(ClapchatClient, Path) -> Unit) {
+        val dir = Files.createTempDirectory("clapchat-test")
+        val services = Services(Config(dataDir = dir, backend = "none"), token, backend)
+        testApplication {
+            application { clapchat(services) }
+            val api = ClapchatClient("http://localhost", token) { cfg -> createClient { cfg(this) } }
+            block(api, dir)
+        }
+        dir.toFile().deleteRecursively()
+    }
+
+    private fun project(id: String = "p1") = Project(id = id, name = "Trip", createdAt = 1, updatedAt = 1)
+
+    @Test fun refusesRequestsWithoutTheToken() = withServer { _, _ ->
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/projects").status)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/projects") { bearerAuth("wrong") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/health").status)
+    }
+
+    @Test fun savesProjectsAndDetectsConflicts() = withServer { api, _ ->
+        val saved = api.save(project())
+        assertEquals(1, saved.revision)
+        val again = api.save(saved.copy(name = "Trip 2"))
+        assertEquals(2, again.revision)
+        // A write based on revision 1 after revision 2 exists is a conflict.
+        val e = assertFailsWith<ApiException> { api.save(saved.copy(name = "stale")) }
+        assertEquals(ErrorCodes.CONFLICT, e.error.code)
+        assertEquals("Trip 2", api.project("p1").name)
+        assertEquals(listOf("p1"), api.projects().map { it.id })
+        api.deleteProject("p1")
+        assertTrue(api.projects().isEmpty())
+    }
+
+    @Test fun uploadsInChunksResumesAndMakesProxies() = withServer { api, dir ->
+        val clip = testClip(dir, "in.mp4", 2).readBytes()
+        val up = api.createUpload(CreateUpload("asset1", "holiday.mp4", clip.size.toLong(), "video/mp4"))
+        assertEquals(0, up.offset)
+        val half = clip.size / 2
+        api.uploadChunk(up.id, 0, clip.copyOfRange(0, half))
+        // Starting again after a dropped connection: the server reports where to resume.
+        val resumed = api.createUpload(CreateUpload("asset1", "holiday.mp4", clip.size.toLong(), "video/mp4"))
+        assertEquals(half.toLong(), resumed.offset)
+        val wrong = assertFailsWith<ApiException> { api.uploadChunk(up.id, 0, clip.copyOfRange(0, 10)) }
+        assertEquals(409, wrong.status)
+        val done = api.uploadChunk(up.id, resumed.offset, clip.copyOfRange(half, clip.size))
+        assertTrue(done.complete)
+
+        var asset = api.asset("asset1")
+        repeat(120) { if (asset.state == AssetState.Ready || asset.state == AssetState.Failed) return@repeat; delay(250); asset = api.asset("asset1") }
+        assertEquals(AssetState.Ready, asset.state, asset.error)
+        assertEquals(320, asset.width)
+        assertTrue(asset.hasAudio)
+        assertTrue(asset.durationUs in 1_900_000..2_100_000)
+        listOf("proxy", "thumbnail", "filmstrip").forEach {
+            assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/asset1/$it") { bearerAuth(token) }.status, it)
+        }
+    }
+
+    @Test fun musicWithoutPictureBecomesReady() = withServer { api, dir ->
+        val f = dir.resolve("song.mp3")
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=220:duration=2", "-c:a", "libmp3lame", f.toString())
+        val bytes = f.readBytes()
+        val up = api.createUpload(CreateUpload("song", "song.mp3", bytes.size.toLong(), "audio/mpeg"))
+        api.uploadChunk(up.id, 0, bytes)
+        var asset = api.asset("song")
+        repeat(120) { if (asset.state == AssetState.Ready || asset.state == AssetState.Failed) return@repeat; delay(250); asset = api.asset("song") }
+        assertEquals(AssetState.Ready, asset.state, asset.error)
+        assertEquals(app.clapchat.shared.model.MediaKind.Audio, asset.kind)
+        assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/song/proxy") { bearerAuth(token) }.status)
+    }
+
+    @Test fun exportRefusesAFileTheServerCouldNotRead() = withServer { api, _ ->
+        val junk = ByteArray(2048) { 7 }
+        val up = api.createUpload(CreateUpload("bad", "broken.mp4", junk.size.toLong(), "video/mp4"))
+        api.uploadChunk(up.id, 0, junk)
+        var asset = api.asset("bad")
+        repeat(120) { if (asset.state == AssetState.Ready || asset.state == AssetState.Failed) return@repeat; delay(250); asset = api.asset("bad") }
+        assertEquals(AssetState.Failed, asset.state)
+        val p = api.save(TimelineOps.addMedia(project(), listOf(AssetRef("bad", "broken.mp4", app.clapchat.shared.model.MediaKind.Video, 1_000_000))))
+        val e = assertFailsWith<ApiException> { api.startExport(p.id) }
+        assertEquals(ErrorCodes.ASSET_FAILED, e.error.code)
+        assertTrue("broken.mp4" in e.error.message)
+    }
+
+    @Test fun exportsThroughTheBackendAndServesTheFile() = withServer(FakeBackend(byteArrayOf(1, 2, 3))) { api, dir ->
+        val clip = testClip(dir, "in.mp4", 1).readBytes()
+        val up = api.createUpload(CreateUpload("a1", "a.mp4", clip.size.toLong(), "video/mp4"))
+        api.uploadChunk(up.id, 0, clip)
+        var p = TimelineOps.addMedia(project(), listOf(AssetRef("a1", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 1_000_000)))
+        p = api.save(p)
+
+        // Not ready yet, or ready: either way the export must eventually succeed once processed.
+        var job = runCatching { api.startExport(p.id) }.getOrNull()
+        repeat(80) { if (job == null) { delay(250); job = runCatching { api.startExport(p.id) }.getOrNull() } }
+        var j = job!!
+        repeat(80) { if (j.state == ExportState.Done || j.state == ExportState.Failed) return@repeat; delay(100); j = api.export(j.id) }
+        assertEquals(ExportState.Done, j.state, j.error?.message)
+        assertEquals(listOf("fake warning"), j.warnings)
+        val out = ByteArrayOutputStream()
+        api.downloadExport(j.id, { b, n -> out.write(b, 0, n) })
+        assertEquals(listOf<Byte>(1, 2, 3), out.toByteArray().toList())
+    }
+
+    @Test fun refusesToExportAnEmptyTimeline() = withServer { api, _ ->
+        api.save(project())
+        val e = assertFailsWith<ApiException> { api.startExport("p1") }
+        assertEquals(ErrorCodes.EMPTY_TIMELINE, e.error.code)
+    }
+
+    @Test fun exposesTheTimelineOverMcp() = withServer { api, _ ->
+        val p = TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000)))
+        api.save(p)
+        suspend fun rpc(body: String) = Json.parseToJsonElement(client.post("/mcp") {
+            bearerAuth(token); contentType(ContentType.Application.Json); setBody(body)
+        }.bodyAsText()).jsonObject
+
+        val init = rpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}""")
+        assertEquals("clapchat", init["result"]!!.jsonObject["serverInfo"]!!.jsonObject["name"]!!.jsonPrimitive.content)
+        val tools = rpc("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content }
+        assertTrue("read_timeline" in tools && "split_at" in tools)
+
+        val split = rpc("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"split_at","arguments":{"projectId":"p1","seconds":1.5}}}""")
+        assertEquals("false", split["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+        val after = api.project("p1")
+        assertEquals(2, TimelineOps.clips(after).size)
+        assertEquals(2, after.revision) // the app sees a new revision and reloads
+
+        val bad = rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"split_at","arguments":{"projectId":"nope","seconds":1}}}""")
+        assertEquals("true", bad["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun pairingQrEncodes() {
+        val text = qr("clapchat://pair?url=http%3A%2F%2Fx&token=abc")
+        assertTrue(text.lines().size > 10)
+    }
+}

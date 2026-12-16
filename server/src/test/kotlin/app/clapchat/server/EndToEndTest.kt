@@ -1,0 +1,217 @@
+package app.clapchat.server
+
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.CreateUpload
+import app.clapchat.shared.api.ExportState
+import app.clapchat.shared.api.ClapchatClient
+import app.clapchat.shared.api.ExportPreset
+import app.clapchat.shared.api.ExportRequest
+import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AudioFadeEffect
+import app.clapchat.shared.model.CaptionPreset
+import app.clapchat.shared.model.Crop
+import app.clapchat.shared.model.FadeEffect
+import app.clapchat.shared.model.FilterEffect
+import app.clapchat.shared.model.FilterLook
+import app.clapchat.shared.model.TextItem
+import app.clapchat.shared.model.Transform
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.TransitionKind
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.Path
+import kotlin.io.path.readBytes
+import kotlin.io.path.writeBytes
+import kotlin.test.Test
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Real renders through a real editing backend, checked with ffprobe and by reading pixels of the result.
+ * Runs only with CLAPCHAT_E2E=1 and the backend settings in the environment (see docs/TESTING.md):
+ * CLAPCHAT_MEDIA_DIR must be a folder the backend sees at OPENCHATCUT_MEDIA_DIR.
+ */
+class EndToEndTest {
+    private class Run(val api: ClapchatClient, val work: Path)
+
+    private fun withBackend(block: suspend Run.() -> Unit) {
+        assumeTrue(System.getenv("CLAPCHAT_E2E") == "1", "set CLAPCHAT_E2E=1 and the backend settings to run it")
+        val env = Config.fromEnv()
+        val data = Files.createTempDirectory("clapchat-e2e")
+        val config = env.copy(dataDir = data)
+        val services = Services(config, "e2e")
+        val work = Files.createTempDirectory("clapchat-e2e-src")
+        try {
+            // A real server on a free port: a render takes longer than the test harness's time limit.
+            val server = embeddedServer(Netty, port = 0) { clapchat(services) }.start(wait = false)
+            val port = runBlocking { server.engine.resolvedConnectors().first().port }
+            runBlocking {
+                val api = ClapchatClient("http://127.0.0.1:$port", "e2e") { cfg -> HttpClient(CIO) { cfg(this) } }
+                Run(api, work).block()
+            }
+            server.stop(500, 1000)
+        } finally {
+            work.toFile().deleteRecursively()
+            // Originals live in the shared media folder: remove the ones this test made.
+            Files.list(config.mediaDir).use { s -> s.filter { it.fileName.toString().startsWith("e2e-") }.forEach(Files::delete) }
+            // The backend project it created is printed so the run can clean it up.
+            Files.list(data.resolve("backend")).use { s -> s.forEach { println("backend link: ${it.fileName} ${Files.readString(it)}") } }
+            data.toFile().deleteRecursively()
+        }
+    }
+
+    private suspend fun Run.upload(f: Path, mime: String = "video/mp4"): AssetRef {
+        val bytes = f.readBytes()
+        val id = "e2e-${System.nanoTime()}"
+        val up = api.createUpload(CreateUpload(id, f.fileName.toString(), bytes.size.toLong(), mime))
+        api.uploadChunk(up.id, 0, bytes)
+        var a = api.asset(id)
+        while (a.state != AssetState.Ready) { check(a.state != AssetState.Failed) { a.error ?: "failed" }; delay(300); a = api.asset(id) }
+        return AssetRef(a.id, a.name, a.kind, a.durationUs, a.width, a.height, a.hasAudio)
+    }
+
+    /** Exports [p] and returns the MP4, failing with the server's message when the export fails. */
+    private suspend fun Run.export(p: Project, name: String, req: ExportRequest = ExportRequest()): Path {
+        var job = api.startExport(p.id, req)
+        val started = System.currentTimeMillis()
+        while (job.state != ExportState.Done && job.state != ExportState.Failed) {
+            delay(1000); job = api.export(job.id)
+            println("export ${job.state} ${"%.0f".format(job.progress * 100)}% ${job.message}")
+        }
+        assertEquals(ExportState.Done, job.state, job.error?.message)
+        println("Export took ${(System.currentTimeMillis() - started) / 1000} s, warnings: ${job.warnings}")
+        val out = System.getenv("CLAPCHAT_E2E_OUTPUT")?.let { Path(it).resolve("$name.mp4") } ?: work.resolve("$name.mp4")
+        val bytes = java.io.ByteArrayOutputStream()
+        api.downloadExport(job.id, { b, n -> bytes.write(b, 0, n) })
+        out.writeBytes(bytes.toByteArray())
+        return out
+    }
+
+    private fun probe(f: Path): String {
+        val probe = ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,bit_rate:format=duration,size", "-of", "compact", f.toString())
+            .redirectErrorStream(true).start()
+        return probe.inputStream.bufferedReader().readText().also { probe.waitFor(30, TimeUnit.SECONDS); println(it) }
+    }
+
+    /** The colour at a point of the frame shown at [seconds], as (r, g, b), averaged over a small square. */
+    private fun pixel(f: Path, seconds: Double, x: Double, y: Double): Triple<Int, Int, Int> {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "crop=9:9:iw*$x-4:ih*$y-4,scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(30, TimeUnit.SECONDS)
+        check(b.size >= 3) { "no frame at $seconds s" }
+        return Triple(b[0].toInt() and 0xFF, b[1].toInt() and 0xFF, b[2].toInt() and 0xFF)
+    }
+
+    /** How white the whitest pixel along a thin row at height [y] is: its smallest channel, 0..255. */
+    private fun whitestInRow(f: Path, seconds: Double, y: Double): Int {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "crop=iw:3:0:ih*$y-1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(30, TimeUnit.SECONDS)
+        check(b.size >= 3) { "no frame at $seconds s" }
+        return (0 until b.size / 3).maxOf { i -> minOf(b[3 * i].toInt() and 0xFF, b[3 * i + 1].toInt() and 0xFF, b[3 * i + 2].toInt() and 0xFF) }
+    }
+
+    /** A clip whose left half is [left] and right half [right], with a tone. */
+    private fun halves(dir: Path, name: String, left: String, right: String, seconds: Int, size: String = "1920x1080"): Path {
+        val f = dir.resolve(name)
+        val (w, h) = size.split('x').map { it.toInt() }
+        ffmpeg("-f", "lavfi", "-i", "color=c=$left:s=${size}:r=30:d=$seconds", "-f", "lavfi", "-i", "color=c=$right:s=${w / 2}x$h:r=30:d=$seconds",
+            "-f", "lavfi", "-i", "sine=frequency=330:duration=$seconds",
+            "-filter_complex", "[0][1]overlay=x=W/2:y=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
+        return f
+    }
+
+    @Test fun threeClipsToVertical1080p() = withBackend {
+        val refs = listOf(
+            upload(testClip(work, "one.mp4", 4, "1920x1080")),
+            upload(testClip(work, "two.mp4", 3, "1080x1920")),
+            upload(testClip(work, "three.mp4", 3, "1280x720")),
+        )
+        var p = Project(id = "e2e${System.currentTimeMillis()}", name = "End to end", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, refs)
+        val c = TimelineOps.clips(p)
+        p = TimelineOps.trimClip(p, c[0].id, 500_000, 3_500_000)        // 3 s
+        p = TimelineOps.setSpeed(p, c[1].id, 2.0)                       // 1.5 s
+        p = TimelineOps.setVolume(p, c[2].id, 0.5)                      // 3 s
+        p = TimelineOps.setTransition(p, c[0].id, TransitionKind.Crossfade, 400_000)
+        p = TimelineOps.addText(p, "Clapchat", 0)
+        val expectedUs = TimelineOps.totalDurationUs(p)
+        p = api.save(p)
+
+        val info = probe(export(p, "three-clips"))
+        assertTrue("codec_name=h264|codec_type=video|width=1080|height=1920" in info, info)
+        assertTrue("codec_type=audio" in info, info)
+        val duration = Regex("duration=([0-9.]+)").find(info)!!.groupValues[1].toDouble()
+        assertEquals(expectedUs / 1e6, duration, 0.1)
+    }
+
+    /**
+     * The 0.2 look features render as the app shows them: each check reads the colour where the
+     * feature must show and where it must not.
+     */
+    @Test fun lookFeaturesRenderWhereThePreviewShowsThem() = withBackend {
+        val redBlue = upload(halves(work, "redblue.mp4", "red", "blue", 3))          // 0-3 s: crop to the right half
+        val green = upload(halves(work, "green.mp4", "0x20C040", "0x20C040", 3))     // 3-6 s: mono filter + overlay
+        val yellow = upload(halves(work, "yellow.mp4", "yellow", "yellow", 3, "1280x720")) // 6-9 s: blurred canvas
+        val white = upload(halves(work, "white.mp4", "white", "white", 3, "1280x720"))
+
+        var p = Project(id = "e2elook${System.currentTimeMillis()}", name = "Looks", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(redBlue, green, yellow))
+        val (c0, c1, c2) = TimelineOps.clips(p)
+        p = TimelineOps.updateClip(p, c0.id) { it.copy(crop = Crop(left = 0.5)) }
+        p = TimelineOps.setEffect(p, c1.id, FilterEffect(FilterLook.Mono))
+        p = TimelineOps.setEffect(p, c1.id, FadeEffect(outUs = 500_000))
+        p = TimelineOps.setEffect(p, c1.id, AudioFadeEffect(inUs = 500_000))
+        p = TimelineOps.updateClip(p, c2.id) { it.copy(blurFill = 80) }
+        p = TimelineOps.addOverlay(p, white, 3_000_000)
+        val o = TimelineOps.overlays(p).single()
+        p = TimelineOps.updateOverlay(p, o.id) { it.copy(transform = Transform(x = 0.75, y = 0.2, scale = 0.35)) }
+        p = TimelineOps.setCaptions(p, listOf(TextItem("cap", "box caption", 6_000_000, 3_000_000)), CaptionPreset.Box.style)
+        // A title over the caption: two texts at once must both show, and nothing may move later.
+        p = TimelineOps.addText(p, "TITLE", 5_000_000)
+        val title = TimelineOps.textItems(p).single()
+        p = TimelineOps.updateText(p, title.id) { it.copy(durationUs = 4_000_000, transform = it.transform.copy(y = 0.3), style = it.style.copy(color = "#FFFFFF", size = 0.08)) }
+        p = api.save(p)
+
+        val out = export(p, "looks", ExportPreset.Small.request)
+        val info = probe(out)
+        assertTrue("width=720|height=1280" in info, info)
+        val duration = Regex("duration=([0-9.]+)").find(info)!!.groupValues[1].toDouble()
+        assertEquals(TimelineOps.totalDurationUs(p) / 1e6, duration, 0.15, "texts must not lengthen the video")
+        // The title shows (white letters on the yellow clip's row) while the caption is on screen.
+        // Yellow has no blue, so only the letters are white on that row.
+        assertTrue(whitestInRow(out, 7.5, 0.3) > 200, "title missing: ${whitestInRow(out, 7.5, 0.3)}")
+        fun near(a: Triple<Int, Int, Int>, r: Int, g: Int, b: Int, tol: Int = 60) =
+            kotlin.math.abs(a.first - r) < tol && kotlin.math.abs(a.second - g) < tol && kotlin.math.abs(a.third - b) < tol
+
+        // Crop: only the blue half is left, filling the frame edge to edge.
+        listOf(0.1, 0.5, 0.9).forEach { x -> val px = pixel(out, 1.0, x, 0.5); assertTrue(near(px, 0, 0, 255), "crop at x=$x: $px") }
+        // Mono: the green clip is grey (r ≈ g ≈ b); the white overlay sits top right and nowhere else.
+        val grey = pixel(out, 4.0, 0.3, 0.6)
+        assertTrue(kotlin.math.abs(grey.first - grey.second) < 25 && kotlin.math.abs(grey.second - grey.third) < 25, "mono: $grey")
+        assertTrue(near(pixel(out, 4.0, 0.75, 0.2), 255, 255, 255, 30), "overlay: ${pixel(out, 4.0, 0.75, 0.2)}")
+        assertTrue(!near(pixel(out, 4.0, 0.25, 0.2), 255, 255, 255, 30), "overlay leaks: ${pixel(out, 4.0, 0.25, 0.2)}")
+        // Fade out: the last frames of the green clip are darker than its middle.
+        val mid = pixel(out, 4.0, 0.3, 0.6); val end = pixel(out, 5.9, 0.3, 0.6)
+        assertTrue(end.second < mid.second - 40, "fade out: $mid -> $end")
+        // Blurred canvas: the yellow clip shows whole in the middle, the blur fills above it with its colours.
+        assertTrue(near(pixel(out, 7.5, 0.5, 0.5), 255, 255, 0), "contained clip: ${pixel(out, 7.5, 0.5, 0.5)}")
+        val above = pixel(out, 7.5, 0.5, 0.12)
+        assertTrue(above.first > 80 && above.second > 80, "blur fill: $above")
+        // Caption box: dark box around the caption line, the clip's colour away from it.
+        // Left of the first letter, inside the box.
+        val box = pixel(out, 7.5, 0.235, TimelineOps.CAPTION_Y)
+        assertTrue(box.first < 160 && box.second < 160, "caption box: $box")
+    }
+}

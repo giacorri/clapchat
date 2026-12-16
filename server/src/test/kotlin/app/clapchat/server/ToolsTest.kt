@@ -1,0 +1,433 @@
+package app.clapchat.server
+
+import app.clapchat.server.tools.ToolsConfig
+import app.clapchat.shared.api.ApiException
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.CreateUpload
+import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.ClapchatClient
+import app.clapchat.shared.api.ToolJob
+import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.api.ToolResult
+import app.clapchat.shared.api.ToolState
+import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.ToolKind
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.exists
+import kotlin.io.path.readBytes
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Every server tool on real media with the real programs: ffmpeg, faster-whisper and OpenCV through the
+ * Python helper (server/tools/setup-venv.sh), espeak-ng or ffmpeg's flite for test speech. Results are checked on the
+ * files themselves, not on the job's word.
+ */
+class ToolsTest {
+    private val token = "tools-token"
+
+    private class Env(val api: ClapchatClient, val dir: Path, val services: Services)
+
+    private fun withServer(block: suspend Env.() -> Unit) {
+        val dir = Files.createTempDirectory("clapchat-tools")
+        val tools = ToolsConfig(
+            python = System.getenv("CLAPCHAT_PYTHON") ?: "python3",
+            whisperModel = System.getenv("CLAPCHAT_WHISPER_MODEL") ?: "tiny",
+            threads = 4,
+        )
+        val services = Services(Config(dataDir = dir, backend = "none", tools = tools), token, FakeBackend(ByteArray(1)))
+        // A real server: slow motion takes longer than the test host's time limit.
+        val server = embeddedServer(Netty, port = 0) { clapchat(services) }.start(wait = false)
+        try {
+            runBlocking {
+                val port = server.engine.resolvedConnectors().first().port
+                val api = ClapchatClient("http://127.0.0.1:$port", token) { cfg -> HttpClient(CIO) { cfg(this) } }
+                Env(api, dir, services).block()
+                api.close()
+            }
+        } finally {
+            server.stop(100, 1000)
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    private suspend fun Env.needAi() {
+        val check = services.tools.aiCheck()
+        assertTrue(check.ok, "The Python helper is not ready (${check.errors}). Run server/tools/setup-venv.sh or set CLAPCHAT_PYTHON.")
+    }
+
+    private suspend fun Env.upload(file: Path, id: String, mime: String = "video/mp4"): AssetRef {
+        val bytes = file.readBytes()
+        val up = api.createUpload(CreateUpload(id, file.fileName.toString(), bytes.size.toLong(), mime))
+        api.uploadChunk(up.id, 0, bytes)
+        var a = api.asset(id)
+        while (a.state != AssetState.Ready) { check(a.state != AssetState.Failed) { a.error ?: "failed" }; delay(100); a = api.asset(id) }
+        return AssetRef(a.id, a.name, a.kind, a.durationUs, a.width, a.height, a.hasAudio)
+    }
+
+    private suspend fun Env.run(projectId: String, req: ToolRequest, timeoutS: Int = 900): ToolResult {
+        var job: ToolJob = api.startTool(projectId, req)
+        val end = System.currentTimeMillis() + timeoutS * 1000L
+        while (job.state != ToolState.Done && job.state != ToolState.Failed) {
+            check(System.currentTimeMillis() < end) { "${req.tool} did not finish in $timeoutS s" }
+            delay(200)
+            job = api.tool(job.id)
+        }
+        assertEquals(ToolState.Done, job.state, "${req.tool}: ${job.error?.message}")
+        return assertNotNull(job.result)
+    }
+
+    /** The original file of a derived asset, as stored in the media folder. */
+    private fun Env.file(asset: AssetRef): Path = services.store.original(assertNotNull(services.store.asset(asset.id))).also { assertTrue(it.exists()) }
+
+    private fun project(vararg media: AssetRef, format: AspectFormat = AspectFormat.Portrait) =
+        TimelineOps.addMedia(Project(id = "p", name = "Tools", createdAt = 1, updatedAt = 1, format = format), media.toList())
+
+    // --- reverse, flips, freeze ---------------------------------------------------------------
+
+    @Test fun reversePlaysTheWindowBackwardsAndTogglesBack() = withServer {
+        val src = upload(testClip(dir, "in.mp4", 3), "a")
+        var p = project(src)
+        val clip = TimelineOps.clips(p)[0]
+        p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, 2_500_000))
+        val res = run(p.id, ToolRequest(ToolKind.Reverse, clip.id))
+        val rev = assertNotNull(res.asset)
+        assertEquals(ToolKind.Reverse, rev.origin?.tool)
+        assertEquals(500_000, rev.origin?.sourceInUs)
+        assertTrue(abs(res.sourceOutUs - 2_000_000) < 50_000, "length ${res.sourceOutUs}")
+        assertTrue(rev.hasAudio)
+
+        val input = grayFrames(testFile(dir, "in.mp4"))
+        val output = grayFrames(file(rev))
+        assertTrue(abs(output.size - 60) <= 1, "frames ${output.size}")
+        // First frame out = last frame of the window (frame 74); last frame out = first of the window (frame 15).
+        assertTrue(mad(output.first(), input[74]) < 3.0, "first ${mad(output.first(), input[74])}")
+        assertTrue(mad(output.last(), input[15]) < 3.0, "last ${mad(output.last(), input[15])}")
+        assertTrue(mad(output.first(), input[15]) > 3 * mad(output.first(), input[74]) + 2)
+
+        // Reversing the reversed clip gives back the original file and window, with no new file.
+        p = api.save(TimelineOps.replaceClipMedia(p.copy(assets = p.assets + rev), clip.id, rev, 200_000, 1_000_000))
+        val back = run(p.id, ToolRequest(ToolKind.Reverse, clip.id))
+        assertEquals("a", back.asset?.id)
+        assertEquals(1_500_000L to 2_300_000L, back.sourceInUs to back.sourceOutUs)
+    }
+
+    @Test fun reverseRefusesLongClips() = withServer {
+        val long = upload(testClip(dir, "long.mp4", 62, "160x120"), "long")
+        val p = api.save(project(long))
+        val e = assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reverse, TimelineOps.clips(p)[0].id)) }
+        assertEquals(400, e.status)
+        assertTrue("60 s" in e.error.message, e.error.message)
+    }
+
+    @Test fun flipsMirrorThePictureAndToggleBack() = withServer {
+        val src = upload(testClip(dir, "in.mp4", 2), "a")
+        var p = api.save(project(src))
+        val clip = TimelineOps.clips(p)[0]
+        val h = assertNotNull(run(p.id, ToolRequest(ToolKind.FlipH, clip.id)).asset)
+        val v = assertNotNull(run(p.id, ToolRequest(ToolKind.FlipV, clip.id)).asset)
+        val input = grayFrames(testFile(dir, "in.mp4"))
+        val hf = grayFrames(file(h))
+        val vf = grayFrames(file(v))
+        assertEquals(input.size, hf.size)
+        assertTrue(mad(hf[30], mirror(input[30], horizontal = true)) < 3.0, "hflip ${mad(hf[30], mirror(input[30], true))}")
+        assertTrue(mad(vf[30], mirror(input[30], horizontal = false)) < 3.0)
+        assertTrue(mad(hf[30], input[30]) > 10.0)
+        assertTrue(h.hasAudio && v.hasAudio)
+
+        p = api.save(TimelineOps.replaceClipMedia(p.copy(assets = p.assets + h), clip.id, h, 0, h.durationUs))
+        assertEquals("a", run(p.id, ToolRequest(ToolKind.FlipH, clip.id)).asset?.id)
+    }
+
+    @Test fun freezeTakesTheFrameUnderThePlayhead() = withServer {
+        val first = upload(testClip(dir, "one.mp4", 1), "one")
+        val src = upload(testClip(dir, "in.mp4", 4), "a")
+        var p = project(first, src)
+        val clip = TimelineOps.clips(p)[1]
+        p = TimelineOps.trimClip(p, clip.id, 500_000, 4_000_000)
+        p = api.save(TimelineOps.setSpeed(p, clip.id, 2.0))
+        // 1 s of the first clip, then 1 s of timeline at 2x from 0.5 s: source 2.5 s.
+        val res = run(p.id, ToolRequest(ToolKind.Freeze, atUs = 2_000_000))
+        val still = assertNotNull(res.asset)
+        assertEquals(MediaKind.Image, still.kind)
+        assertEquals(2_500_000, still.origin?.sourceInUs)
+        assertEquals(AssetState.Ready, api.asset(still.id).state)
+        val input = grayFrames(testFile(dir, "in.mp4"))
+        val picture = grayFrames(file(still)).single()
+        assertTrue(mad(picture, input[75]) < 4.0, "freeze ${mad(picture, input[75])}")
+        assertTrue(mad(picture, input[60]) > mad(picture, input[75]) + 2)
+    }
+
+    // --- sound ---------------------------------------------------------------------------------
+
+    @Test fun denoiseLowersTheNoiseAndCopiesThePicture() = withServer {
+        val f = dir.resolve("noisy.mp4")
+        // A tone for 2 s over steady noise, then noise alone.
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
+            "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.06:duration=4:sample_rate=48000",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000",
+            "-filter_complex", "[2:a]volume=0.5,apad[t];[1:a][t]amix=inputs=2:duration=first:normalize=0[a]",
+            "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", f.toString())
+        val src = upload(f, "a")
+        val p = api.save(project(src))
+        val res = run(p.id, ToolRequest(ToolKind.Denoise, TimelineOps.clips(p)[0].id))
+        val clean = file(assertNotNull(res.asset))
+        assertEquals(videoMd5(f), videoMd5(clean), "the picture must be copied, not re-encoded")
+        val noiseBefore = rmsDb(f, 2.5, 1.2)
+        val noiseAfter = rmsDb(clean, 2.5, 1.2)
+        val toneBefore = rmsDb(f, 0.5, 1.0)
+        val toneAfter = rmsDb(clean, 0.5, 1.0)
+        assertTrue(noiseBefore - noiseAfter > 10, "noise $noiseBefore -> $noiseAfter dB")
+        assertTrue(toneBefore - toneAfter < 3, "tone $toneBefore -> $toneAfter dB")
+        assertEquals(res.sourceOutUs, TimelineOps.clips(p)[0].sourceOutUs)
+    }
+
+    @Test fun cutsTheSilenceBetweenSounds() = withServer {
+        val f = dir.resolve("pause.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=160x120:rate=30:duration=4.5",
+            "-f", "lavfi", "-i", "aevalsrc='if(between(t,1.5,3),0,0.4*sin(2*PI*440*t))':s=48000:d=4.5",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", f.toString())
+        val src = upload(f, "a")
+        var p = project(src)
+        val clip = TimelineOps.clips(p)[0]
+        p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, 4_500_000))
+        val res = run(p.id, ToolRequest(ToolKind.CutSilences))
+        val cut = res.cuts.getValue(clip.id).single()
+        assertTrue(cut.startUs in 1_550_000..1_750_000 && cut.endUs in 2_750_000..2_950_000, "cut $cut")
+        assertTrue(res.summary.startsWith("Removes 1.2 s in 1 place") || res.summary.startsWith("Removes 1.3 s in 1 place"), res.summary)
+    }
+
+    @Test fun cutsFillerWordsWithSpeechRecognition() = withServer {
+        needAi()
+        val f = speechClip(dir, "So, um, I think, uh, we should go now.", "fillers.mp4")
+        val src = upload(f, "a")
+        val p = api.save(project(src))
+        val clip = TimelineOps.clips(p)[0]
+        val plain = run(p.id, ToolRequest(ToolKind.CutSilences, clip.id)).cuts[clip.id] ?: emptyList()
+        val withFillers = run(p.id, ToolRequest(ToolKind.CutSilences, clip.id, language = "en", fillers = true)).cuts.getValue(clip.id)
+        // The fillers sit inside the speech, away from the 1 s lead-in the plain cut removes.
+        val extra = withFillers.filter { c -> plain.none { it.startUs <= c.startUs && c.endUs <= it.endUs } }
+        assertTrue(extra.isNotEmpty(), "plain $plain, with fillers $withFillers")
+        assertTrue(extra.all { it.startUs > 1_200_000 && it.endUs - it.startUs < 800_000 }, "$extra")
+    }
+
+    // --- slow motion ---------------------------------------------------------------------------
+
+    @Test fun slowMotionMakesNewFramesNotCopies() = withServer {
+        val f = dir.resolve("pan.mp4")
+        // Stripes moving sideways: every frame differs, so duplicated frames would show as zero difference.
+        ffmpeg("-f", "lavfi", "-i", "color=c=black:size=320x240:rate=30:duration=3",
+            "-f", "lavfi", "-i", "sine=frequency=330:duration=3",
+            "-vf", "geq=lum='128+90*sin(2*PI*(X/48-T*0.75))':cb=128:cr=128",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
+        val src = upload(f, "a")
+        var p = project(src)
+        val clip = TimelineOps.clips(p)[0]
+        p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, 2_500_000))
+        val res = run(p.id, ToolRequest(ToolKind.SlowMotion, clip.id, factor = 4.0))
+        assertEquals(1.0, res.speed)
+        val slow = assertNotNull(res.asset)
+        assertTrue(abs(slow.durationUs - 8_000_000) < 150_000, "duration ${slow.durationUs}")
+        assertTrue(abs(res.sourceOutUs - slow.durationUs) < 1_000)
+        val frames = grayFrames(file(slow), 64, 48)
+        assertTrue(abs(frames.size - 240) <= 2, "frames ${frames.size}")
+        val steps = frames.zipWithNext { a, b -> mad(a, b) }
+        val median = steps.sorted()[steps.size / 2]
+        // Interpolated: every step moves a little. Duplicated: three zero steps then a jump.
+        assertTrue(steps.count { it < 0.25 * median } <= steps.size / 50, "near-duplicate steps: ${steps.count { it < 0.25 * median }} of ${steps.size}, median $median")
+        assertTrue(durationS(file(slow), "a:0") in 7.8..8.2)
+    }
+
+    @Test fun slowMotionChecksItsLimits() = withServer {
+        val src = upload(testClip(dir, "long.mp4", 16, "160x120"), "a")
+        val p = api.save(project(src))
+        val id = TimelineOps.clips(p)[0].id
+        assertTrue("15 s" in assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.SlowMotion, id, factor = 2.0)) }.error.message)
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.SlowMotion, id, factor = 3.0)) }.status)
+    }
+
+    // --- captions and reframe -------------------------------------------------------------------
+
+    @Test fun captionsFollowTheTimeline() = withServer {
+        needAi()
+        val still = dir.resolve("title.jpg").also { ffmpeg("-f", "lavfi", "-i", "color=c=blue:size=320x240", "-frames:v", "1", it.toString()) }
+        val photo = upload(still, "photo", "image/jpeg")
+        val speech = upload(speechClip(dir, "This is a test of automatic captions. The weather is nice today.", "speech.mp4"), "speech")
+        var p = project(photo, speech)
+        val clip = TimelineOps.clips(p)[1]
+        p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, speech.durationUs))
+        val clipStart = TimelineOps.clipStartUs(p, clip.id)!!
+        assertEquals(3_000_000, clipStart)
+
+        val res = run(p.id, ToolRequest(ToolKind.Captions, language = "en"))
+        val caps = res.captions
+        val text = caps.joinToString(" ") { it.text }.lowercase()
+        // The tiny model mishears some synthetic words; these two it gets.
+        assertTrue("automatic" in text && "nice" in text, text)
+        // Speech starts 1 s into the file, 0.5 s into the trimmed clip.
+        assertTrue(abs(caps.first().startUs - (clipStart + 500_000)) < 400_000, "first caption at ${caps.first().startUs}")
+        caps.forEach { c ->
+            assertTrue(c.words.size in 1..3, "${c.text}: ${c.words.size} words")
+            assertTrue(c.endUs > c.startUs && c.startUs >= clipStart && c.endUs <= clipStart + TimelineOps.clips(p)[1].durationUs)
+            assertTrue(c.words.first().startUs == 0L && c.words.all { it.endUs <= c.endUs - c.startUs })
+        }
+        assertTrue(caps.zipWithNext().all { (a, b) -> a.endUs <= b.startUs }, "captions overlap")
+        assertTrue(caps.none { it.text.endsWith(".") || it.text.endsWith(",") }, "captions drop the closing punctuation")
+        assertTrue("English" in res.summary, res.summary)
+    }
+
+    @Test fun reframeFollowsAMovingSubject() = withServer {
+        needAi()
+        val f = dir.resolve("blob.mp4")
+        // A bright disc crossing a dark 16:9 frame from left (x=40) to right (x=600) in 6 s.
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x202020:size=640x360:rate=30:duration=6",
+            "-vf", "geq=lum='if(lt(hypot(X-(40+560*T/6),Y-180),30),235,32)':cb=128:cr=128",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", f.toString())
+        val src = upload(f, "a")
+        val p = api.save(project(src, format = AspectFormat.Portrait))
+        val clip = TimelineOps.clips(p)[0]
+        val res = run(p.id, ToolRequest(ToolKind.Reframe))
+        val keys = res.reframe.getValue(clip.id)
+        assertEquals(1.0, res.reframeScale)
+        // 640x360 covering 1080x1920 shows 3.16 frame widths: x may go 1.08 either side of the centre.
+        val r = 640.0 * (1920.0 / 360) / 1080
+        assertTrue(keys.all { abs(it.value - 0.5) <= (r - 1) / 2 + 1e-9 })
+        assertEquals(0L, keys.first().atUs)
+        assertEquals(clip.durationUs, keys.last().atUs)
+        assertTrue(keys.size >= 10, "${keys.size} keyframes")
+        assertTrue(keys.first().value > 0.5 + 0.5 * (r - 1) / 2, "start ${keys.first().value}")
+        assertTrue(keys.last().value < 0.5 - 0.5 * (r - 1) / 2, "end ${keys.last().value}")
+        assertTrue(keys.zipWithNext().all { (a, b) -> b.value <= a.value + 0.02 }, "the frame moves right with the disc: $keys")
+        val mid = keys.minBy { abs(it.atUs - 3_000_000) }
+        // At 3 s the disc is at the centre of the source: the frame is centred too.
+        assertTrue(abs(mid.value - 0.5) < 0.2, "middle ${mid.value}")
+    }
+
+    @Test fun reframeNeedsAVerticalProject() = withServer {
+        needAi()
+        val src = upload(testClip(dir, "in.mp4", 1), "a")
+        val p = api.save(project(src, format = AspectFormat.Landscape))
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reframe)) }.status)
+    }
+
+    // --- service ---------------------------------------------------------------------------------
+
+    @Test fun infoListsTheToolsThatWork() = withServer {
+        needAi()
+        assertEquals(ToolKind.entries.toSet(), api.info().tools.toSet())
+    }
+
+    @Test fun speechToolsAreRefusedWithoutThePythonHelper() {
+        val dir = Files.createTempDirectory("clapchat-tools")
+        try {
+            val services = Services(Config(dataDir = dir, backend = "none", tools = ToolsConfig(python = dir.resolve("no-python").toString())), token)
+            runBlocking {
+                assertTrue(!services.tools.aiCheck().ok)
+                assertTrue(ToolKind.Captions !in services.tools.available() && ToolKind.Reverse in services.tools.available())
+                val p = services.store.saveProject(Project(id = "p", name = "x", createdAt = 1, updatedAt = 1), 0)
+                val e = assertFailsWith<ApiFailure> { services.tools.start(p, ToolRequest(ToolKind.Captions)) }
+                assertEquals(ErrorCodes.TOOL_UNAVAILABLE, e.error.code)
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun aRestartFailsUnfinishedJobs() {
+        val dir = Files.createTempDirectory("clapchat-tools")
+        try {
+            val config = Config(dataDir = dir, backend = "none")
+            Store(config).saveTool(ToolJob("j1", "p", ToolRequest(ToolKind.Reverse, "c"), ToolState.Running, createdAt = 1))
+            val services = Services(config, token)
+            val job = assertNotNull(services.store.tool("j1"))
+            assertEquals(ToolState.Failed, job.state)
+            assertTrue("restarted" in job.error!!.message)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    // --- media helpers --------------------------------------------------------------------------
+
+    private fun testFile(dir: Path, name: String) = dir.resolve(name)
+
+    /**
+     * [text] spoken after 1 s of silence, over a plain picture: by espeak-ng, or by ffmpeg's own flite
+     * voice when espeak-ng is not installed (ffmpeg builds with libflite, as Ubuntu's does).
+     */
+    private fun speechClip(dir: Path, text: String, name: String): Path {
+        val espeak = System.getenv("CLAPCHAT_TEST_ESPEAK") ?: "espeak-ng"
+        val wav = dir.resolve("$name.wav")
+        val p = runCatching { ProcessBuilder(espeak, "-v", "en-us", "-s", "150", "-w", wav.toString(), text).redirectErrorStream(true).start() }.getOrNull()
+        if (p != null) {
+            check(p.waitFor(60, TimeUnit.SECONDS) && p.exitValue() == 0) { "espeak-ng failed: ${p.inputStream.bufferedReader().readText()}" }
+        } else {
+            val txt = dir.resolve("$name.txt").also { Files.writeString(it, text) }
+            runCatching { ffmpeg("-f", "lavfi", "-i", "flite=textfile=$txt:voice=slt", wav.toString()) }
+                .getOrElse { throw AssertionError("Speech tests need espeak-ng (or CLAPCHAT_TEST_ESPEAK), or an ffmpeg built with libflite", it) }
+        }
+        val f = dir.resolve(name)
+        ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=320x240:rate=30", "-i", wav.toString(),
+            "-filter_complex", "[1:a]adelay=1000:all=1,apad=pad_dur=0.8,aresample=48000[a]", "-map", "0:v", "-map", "[a]",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
+        return f
+    }
+
+    private fun output(vararg cmd: String): ByteArray {
+        val p = ProcessBuilder(*cmd).start()
+        val err = Thread { p.errorStream.readBytes() }.also { it.start() }
+        val out = p.inputStream.readBytes()
+        check(p.waitFor(120, TimeUnit.SECONDS) && p.exitValue() == 0) { "${cmd.first()} failed" }
+        err.join()
+        return out
+    }
+
+    /** Every frame as a w x h grayscale picture. */
+    private fun grayFrames(f: Path, w: Int = 16, h: Int = 16): List<ByteArray> {
+        val raw = output("ffmpeg", "-v", "error", "-i", f.toString(), "-vf", "scale=$w:$h:flags=area,format=gray", "-f", "rawvideo", "-")
+        return raw.toList().chunked(w * h).map { it.toByteArray() }
+    }
+
+    private fun mirror(frame: ByteArray, horizontal: Boolean, w: Int = 16, h: Int = 16) = ByteArray(frame.size) { i ->
+        val x = i % w; val y = i / w
+        if (horizontal) frame[y * w + (w - 1 - x)] else frame[(h - 1 - y) * w + x]
+    }
+
+    /** Mean absolute difference of two grayscale pictures, 0..255. */
+    private fun mad(a: ByteArray, b: ByteArray): Double = a.indices.sumOf { abs((a[it].toInt() and 0xFF) - (b[it].toInt() and 0xFF)) }.toDouble() / a.size
+
+    private fun videoMd5(f: Path) = String(output("ffmpeg", "-v", "error", "-i", f.toString(), "-map", "0:v", "-c", "copy", "-f", "md5", "-")).trim()
+
+    private fun rmsDb(f: Path, startS: Double, lenS: Double): Double {
+        val p = ProcessBuilder("ffmpeg", "-hide_banner", "-nostats", "-ss", "$startS", "-t", "$lenS", "-i", f.toString(), "-vn",
+            "-af", "astats=measure_perchannel=none", "-f", "null", "-").redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText()
+        p.waitFor(60, TimeUnit.SECONDS)
+        return Regex("RMS level dB: (-?[0-9.]+|-inf)").findAll(text).last().groupValues[1].let { if (it == "-inf") -150.0 else it.toDouble() }
+    }
+
+    private fun durationS(f: Path, stream: String): Double {
+        val json = String(output("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "stream=duration", "-of", "json", f.toString()))
+        return Json.parseToJsonElement(json).jsonObject["streams"]!!.jsonArray[0].jsonObject["duration"]!!.jsonPrimitive.content.toDouble()
+    }
+}

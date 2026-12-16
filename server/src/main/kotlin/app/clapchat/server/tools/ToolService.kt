@@ -1,0 +1,381 @@
+package app.clapchat.server.tools
+
+import app.clapchat.server.ApiFailure
+import app.clapchat.server.AssetRecord
+import app.clapchat.server.AssetService
+import app.clapchat.server.Config
+import app.clapchat.server.Store
+import app.clapchat.server.badRequest
+import app.clapchat.shared.api.ApiError
+import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.ToolJob
+import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.api.ToolResult
+import app.clapchat.shared.api.ToolState
+import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AssetOrigin
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Keyframe
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.SourceRange
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.model.Word
+import app.clapchat.shared.model.newId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.Locale
+import kotlin.io.path.createDirectories
+import kotlin.io.path.exists
+import kotlin.io.path.fileSize
+import kotlin.math.min
+import kotlin.math.roundToLong
+
+/**
+ * Server tools: jobs that read a project and its media and return a [ToolResult] for the app to apply
+ * as one undoable edit. The project is never changed here. Jobs run one at a time and are kept as
+ * JSON in the data folder; a job interrupted by a restart is failed.
+ */
+class ToolService(private val config: Config, private val store: Store, private val assets: AssetService) {
+    private val log = LoggerFactory.getLogger(ToolService::class.java)
+    private val cfg = config.tools
+    private val proc = Proc(cfg)
+    private val video = VideoTools(cfg, proc, config.ffmpeg, config.ffprobe)
+    private val ai = AiHelper(cfg, proc, config.ffmpeg, config.dataDir.resolve("bin"))
+    private val workRoot: Path = config.dataDir.resolve("work")
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queue = Channel<String>(Channel.UNLIMITED)
+    private val checked = CompletableDeferred<AiCheck>()
+
+    @Volatile private var aiStatus: AiCheck? = null
+
+    init {
+        store.tools().filter { it.state == ToolState.Queued || it.state == ToolState.Running }.forEach {
+            store.saveTool(it.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.INTERNAL, "The server restarted while this was running. Try again.")))
+        }
+        workRoot.toFile().deleteRecursively()
+        scope.launch { ai.check().also { aiStatus = it; checked.complete(it) } }
+        scope.launch { for (id in queue) run(id) }
+    }
+
+    /** Result of the Python helper's startup check, waiting for it if it is still running. */
+    suspend fun aiCheck(): AiCheck = checked.await()
+
+    /** Tools that work now: the ffmpeg ones always, speech and tracking once the Python helper passed its check. */
+    fun available(): List<ToolKind> {
+        val s = aiStatus
+        return ToolKind.entries.filter {
+            when (it) {
+                ToolKind.Captions -> s?.whisper == true
+                ToolKind.Reframe -> s?.opencv == true
+                else -> true
+            }
+        }
+    }
+
+    /** Checks [req] against [project] and queues it; anything wrong with the request fails here, before a job exists. */
+    suspend fun start(project: Project, req: ToolRequest): ToolJob {
+        val needsWhisper = req.tool == ToolKind.Captions || (req.tool == ToolKind.CutSilences && req.fillers)
+        if (needsWhisper || req.tool == ToolKind.Reframe) {
+            val s = withTimeoutOrNull(120_000) { aiCheck() }
+            if (needsWhisper && s?.whisper != true) throw unavailable("Speech recognition is not installed on the server (faster-whisper). See docs/SERVER.md.")
+            if (req.tool == ToolKind.Reframe && s?.opencv != true) throw unavailable("Subject tracking is not installed on the server (OpenCV). See docs/SERVER.md.")
+        }
+        plan(project, req)
+        val job = ToolJob(id = newId(), projectId = project.id, request = req, state = ToolState.Queued, message = "Waiting to start", createdAt = System.currentTimeMillis())
+        store.saveTool(job)
+        queue.trySend(job.id)
+        return job
+    }
+
+    // --- planning: which clips, and is the request possible -------------------------------------
+
+    private class Target(val clip: Clip, val record: AssetRecord, val origin: AssetOrigin?, val startUs: Long) {
+        val inUs get() = clip.sourceInUs
+        val outUs get() = if (record.asset.durationUs > 0) min(clip.sourceOutUs, record.asset.durationUs) else clip.sourceOutUs
+        val lenUs get() = outUs - inUs
+    }
+
+    private fun plan(project: Project, req: ToolRequest): List<Target> {
+        val clips = TimelineOps.clips(project)
+        fun target(c: Clip): Target {
+            val r = store.asset(c.assetId) ?: throw badRequest("The media of this clip is not on the server")
+            if (r.asset.state == AssetState.Failed) throw ApiFailure(422, ApiError(ErrorCodes.ASSET_FAILED, "The server could not read ${r.asset.name}."))
+            if (r.asset.state != AssetState.Ready) throw ApiFailure(409, ApiError(ErrorCodes.ASSETS_NOT_READY, "This clip is still uploading or processing. Try again when it is ready."))
+            return Target(c, r, TimelineOps.asset(project, c.assetId)?.origin ?: r.origin, TimelineOps.clipStartUs(project, c.id) ?: 0)
+        }
+        fun one(): Target {
+            val id = req.clipId ?: throw badRequest("Pick a clip first")
+            return target(clips.firstOrNull { it.id == id } ?: throw badRequest("That clip is no longer on the timeline"))
+        }
+        fun videoOnly(t: Target, what: String) = t.also { if (t.record.asset.kind != MediaKind.Video) throw badRequest("$what works on video clips, not photos") }
+        fun many(filter: (Target) -> Boolean, none: String): List<Target> {
+            val list = if (req.clipId != null) listOf(one()) else clips.map { target(it) }
+            return list.filter(filter).ifEmpty { throw badRequest(none) }
+        }
+
+        return when (req.tool) {
+            ToolKind.Reverse -> listOf(videoOnly(one(), "Reverse")).onEach {
+                if (it.origin?.tool != ToolKind.Reverse && it.lenUs > cfg.reverseMaxSeconds * 1e6)
+                    throw badRequest("Reverse works on up to ${cfg.reverseMaxSeconds.toInt()} s. Trim or split the clip first.")
+            }
+            ToolKind.FlipH, ToolKind.FlipV -> listOf(one()).onEach { if (it.record.asset.kind == MediaKind.Audio) throw badRequest("Sound has no picture to flip") }
+            ToolKind.Freeze -> {
+                val at = req.atUs ?: throw badRequest("Pick the moment to freeze")
+                val clip = req.clipId?.let { id -> clips.firstOrNull { it.id == id } } ?: TimelineOps.clipAt(project, at)?.first
+                    ?: throw badRequest("There is no clip at that moment")
+                listOf(videoOnly(target(clip), "Freeze frame"))
+            }
+            ToolKind.Denoise -> listOf(one()).onEach {
+                if (!it.record.asset.hasAudio) throw badRequest("This clip has no sound to clean")
+                if (it.origin?.tool == ToolKind.Denoise) throw badRequest("The sound of this clip is already cleaned")
+            }
+            ToolKind.SlowMotion -> {
+                val f = req.factor
+                if (f != 2.0 && f != 4.0) throw badRequest("Slow motion is 2× or 4×")
+                listOf(videoOnly(one(), "Slow motion")).onEach {
+                    if (it.lenUs > cfg.slowMotionMaxSeconds * 1e6)
+                        throw badRequest("Slow motion works on up to ${cfg.slowMotionMaxSeconds.toInt()} s. Trim or split the clip first.")
+                }
+            }
+            ToolKind.CutSilences -> many({ it.record.asset.hasAudio && it.lenUs > 0 }, "No clip with sound to work on")
+            ToolKind.Captions -> many({ it.record.asset.hasAudio && !it.clip.muted && it.lenUs > 0 }, "No clip with sound to caption")
+            ToolKind.Reframe -> {
+                if (project.format == AspectFormat.Landscape) throw badRequest("Reframe is for vertical and square projects. Change the format first.")
+                many({ it.record.asset.kind == MediaKind.Video && it.record.asset.width > it.record.asset.height }, "Reframe works on horizontal video clips")
+            }
+        }
+    }
+
+    // --- running --------------------------------------------------------------------------------
+
+    private inner class Reporter(job: ToolJob) {
+        @Volatile var job = job
+        private var lastSave = 0L
+
+        @Synchronized fun report(fraction: Double, message: String = job.message) {
+            val changed = message != job.message
+            job = job.copy(progress = fraction.coerceIn(job.progress, 0.99), message = message)
+            val now = System.currentTimeMillis()
+            if (changed || now - lastSave > 400) { store.saveTool(job); lastSave = now }
+        }
+
+        /** Progress of a step that covers [from, to] of the whole job. */
+        fun step(from: Double, to: Double, message: String): (Double) -> Unit {
+            report(from, message)
+            return { f -> report(from + (to - from) * f.coerceIn(0.0, 1.0)) }
+        }
+    }
+
+    private suspend fun run(id: String) {
+        val queued = store.tool(id) ?: return
+        val r = Reporter(queued.copy(state = ToolState.Running, message = "Starting"))
+        store.saveTool(r.job)
+        val work = workRoot.resolve(id).createDirectories()
+        val started = System.currentTimeMillis()
+        val final = try {
+            val project = store.project(queued.projectId) ?: throw ToolException("The project was deleted", ErrorCodes.NOT_FOUND)
+            val targets = try { plan(project, queued.request) } catch (e: ApiFailure) { throw ToolException(e.error.message, e.error.code) }
+            val result = when (queued.request.tool) {
+                ToolKind.Reverse -> reverse(targets.single(), work, r)
+                ToolKind.FlipH, ToolKind.FlipV -> flip(targets.single(), queued.request.tool, work, r)
+                ToolKind.Freeze -> freeze(project, targets.single(), queued.request.atUs!!, work, r)
+                ToolKind.Denoise -> denoise(targets.single(), work, r)
+                ToolKind.SlowMotion -> slowMotion(targets.single(), queued.request.factor!!.toInt(), work, r)
+                ToolKind.CutSilences -> cutSilences(targets, queued.request, work, r)
+                ToolKind.Captions -> captions(targets, queued.request, work, r)
+                ToolKind.Reframe -> reframe(project, targets, r)
+            }
+            log.info("Tool {} {} done in {} ms: {}", queued.request.tool, id, System.currentTimeMillis() - started, result.summary)
+            r.job.copy(state = ToolState.Done, progress = 1.0, message = result.summary, result = result)
+        } catch (e: ToolException) {
+            log.warn("Tool {} {} failed: {}", queued.request.tool, id, e.message)
+            r.job.copy(state = ToolState.Failed, error = ApiError(e.code, e.message ?: "The tool failed"))
+        } catch (e: Exception) {
+            log.error("Tool {} {} crashed", queued.request.tool, id, e)
+            r.job.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.INTERNAL, "The tool failed: ${e.message}"))
+        } finally {
+            work.toFile().deleteRecursively()
+        }
+        store.saveTool(final)
+    }
+
+    private suspend fun reverse(t: Target, work: Path, r: Reporter): ToolResult {
+        val origin = t.origin
+        if (origin?.tool == ToolKind.Reverse) {
+            val original = store.asset(origin.sourceAssetId) ?: throw ToolException("The original file of this clip is no longer on the server")
+            // Time t in the reversed file is (end of the window it was made from) - t in the original.
+            val end = if (origin.sourceOutUs > 0) origin.sourceOutUs else original.asset.durationUs
+            return ToolResult(asset = ref(original), sourceInUs = end - t.outUs, sourceOutUs = end - t.inUs, summary = "Plays forward again")
+        }
+        val src = t.record
+        val info = video.info(store.original(src))
+        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Reverse, t.inUs, t.outUs), "reversed", "mp4", work, r) { out ->
+            video.reverse(store.original(src), info, src.asset.width, src.asset.height, src.asset.hasAudio, t.inUs / 1e6, t.lenUs / 1e6, work, out, r.step(0.0, 0.85, "Reversing"))
+        }
+        return ToolResult(asset = asset, sourceInUs = 0, sourceOutUs = asset.durationUs, summary = "Plays backwards")
+    }
+
+    private suspend fun flip(t: Target, tool: ToolKind, work: Path, r: Reporter): ToolResult {
+        val origin = t.origin
+        val summary = if (tool == ToolKind.FlipH) "Mirrored" else "Upside down"
+        if (origin?.tool == tool) {
+            val original = store.asset(origin.sourceAssetId) ?: throw ToolException("The original file of this clip is no longer on the server")
+            return ToolResult(asset = ref(original), sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = "Back to the original")
+        }
+        val src = t.record
+        val file = store.original(src)
+        val asset = derive(src, AssetOrigin(src.asset.id, tool), if (tool == ToolKind.FlipH) "mirrored" else "flipped",
+            if (src.asset.kind == MediaKind.Image) "jpg" else "mp4", work, r) { out ->
+            if (src.asset.kind == MediaKind.Image) video.flipImage(file, if (tool == ToolKind.FlipH) "hflip" else "vflip", out)
+            else video.flip(file, video.info(file), if (tool == ToolKind.FlipH) "hflip" else "vflip", out, r.step(0.0, 0.85, "Flipping"))
+        }
+        return ToolResult(asset = asset, sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = summary)
+    }
+
+    private suspend fun freeze(project: Project, t: Target, atUs: Long, work: Path, r: Reporter): ToolResult {
+        val offset = (atUs - t.startUs).coerceIn(0, t.clip.durationUs)
+        val sourceUs = (t.inUs + offset * t.clip.speed).roundToLong().coerceIn(t.inUs, t.outUs)
+        val src = t.record
+        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Freeze, sourceUs, sourceUs), "still", "jpg", work, r) { out ->
+            r.report(0.2, "Taking the picture")
+            video.still(store.original(src), video.info(store.original(src)), sourceUs / 1e6, out)
+        }
+        return ToolResult(asset = asset, summary = "Freeze frame at ${ToolMath.seconds(atUs.coerceIn(0, TimelineOps.totalDurationUs(project)))}")
+    }
+
+    private suspend fun denoise(t: Target, work: Path, r: Reporter): ToolResult {
+        val src = t.record
+        val ext = when { src.asset.kind == MediaKind.Audio -> "m4a"; src.ext == "mov" -> "mov"; else -> "mp4" }
+        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Denoise), "clean sound", ext, work, r) { out ->
+            video.denoise(store.original(src), video.info(store.original(src)), out, r.step(0.0, 0.85, "Cleaning the sound"))
+        }
+        return ToolResult(asset = asset, sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = "Background noise reduced")
+    }
+
+    private suspend fun slowMotion(t: Target, factor: Int, work: Path, r: Reporter): ToolResult {
+        val src = t.record
+        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.SlowMotion, t.inUs, t.outUs, factor.toDouble()), "slow ${factor}x", "mp4", work, r) { out ->
+            video.slowMotion(store.original(src), video.info(store.original(src)), src.asset.width, src.asset.height, src.asset.hasAudio, t.inUs / 1e6, t.lenUs / 1e6, factor, work, out,
+                r.step(0.0, 0.9, "Making the in-between frames"))
+        }
+        return ToolResult(asset = asset, sourceInUs = 0, sourceOutUs = asset.durationUs, speed = 1.0, summary = "${factor}× slow motion")
+    }
+
+    private suspend fun cutSilences(targets: List<Target>, req: ToolRequest, work: Path, r: Reporter): ToolResult {
+        val threshold = (req.factor?.let { -kotlin.math.abs(it) } ?: DEFAULT_SILENCE_DB).coerceIn(-80.0, -10.0)
+        val perClip = LinkedHashMap<Target, MutableList<Pair<Double, Double>>>()
+        targets.forEachIndexed { i, t ->
+            r.report(0.4 * i / targets.size, "Listening for silences")
+            val silences = video.silences(store.original(t.record), t.inUs / 1e6, t.lenUs / 1e6, threshold, MIN_SILENCE_S)
+            perClip[t] = ToolMath.silenceCuts(silences, t.lenUs / 1e6, SILENCE_PAD_S).toMutableList()
+        }
+        if (req.fillers) {
+            val wavs = targets.mapIndexed { i, t -> work.resolve("speech_$i.wav").also { video.speechAudio(store.original(t.record), t.inUs / 1e6, t.lenUs / 1e6, it) } }
+            val heard = ai.transcribe(wavs, req.language, fillers = true, r.step(0.45, 0.95, "Listening for filler words"))
+            targets.zip(heard).forEach { (t, tr) ->
+                val lang = req.language ?: tr.language
+                tr.words.filter { ToolMath.isFiller(it.text, lang) }.forEach { w -> perClip.getValue(t) += (w.start - 0.02).coerceAtLeast(0.0) to w.end + 0.02 }
+            }
+        }
+        val cuts = LinkedHashMap<String, List<SourceRange>>()
+        var removedUs = 0L
+        var places = 0
+        perClip.forEach { (t, ranges) ->
+            val merged = ToolMath.merge(ranges.map { it.first.coerceAtLeast(0.0) to min(it.second, t.lenUs / 1e6) })
+            if (merged.isNotEmpty()) {
+                cuts[t.clip.id] = ToolMath.toSource(merged, t.inUs)
+                removedUs += merged.sumOf { ((it.second - it.first) * 1e6 / t.clip.speed).roundToLong() }
+                places += merged.size
+            }
+        }
+        val what = if (req.fillers) "silences and filler words" else "silences"
+        val summary = if (places == 0) "No $what found" else "Removes ${ToolMath.seconds(removedUs)} in $places ${if (places == 1) "place" else "places"}"
+        return ToolResult(cuts = cuts, summary = summary)
+    }
+
+    private suspend fun captions(targets: List<Target>, req: ToolRequest, work: Path, r: Reporter): ToolResult {
+        r.report(0.02, "Preparing the sound")
+        val wavs = targets.mapIndexed { i, t -> work.resolve("speech_$i.wav").also { video.speechAudio(store.original(t.record), t.inUs / 1e6, t.lenUs / 1e6, it) } }
+        val heard = ai.transcribe(wavs, req.language, fillers = false, r.step(0.1, 0.98, "Listening"))
+        val captions = targets.zip(heard).flatMap { (t, tr) ->
+            val end = t.startUs + t.clip.durationUs
+            val words = tr.words.map { w ->
+                fun at(s: Double) = (t.startUs + s * 1e6 / t.clip.speed).roundToLong().coerceIn(t.startUs, end)
+                Word(w.text, at(w.start), at(w.end))
+            }.filter { it.endUs > it.startUs }
+            ToolMath.captions(words)
+        }
+        if (captions.isEmpty()) throw ToolException("No speech found in ${if (targets.size == 1) "this clip" else "these clips"}")
+        val language = req.language ?: heard.firstNotNullOfOrNull { it.language }
+        val name = language?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH) }?.takeIf { it.isNotBlank() }
+        return ToolResult(captions = captions, summary = "${captions.size} captions${name?.let { " in $it" } ?: ""}")
+    }
+
+    private suspend fun reframe(project: Project, targets: List<Target>, r: Reporter): ToolResult {
+        val (outW, outH) = project.format.size(1080)
+        val paths = LinkedHashMap<String, List<Keyframe>>()
+        targets.forEachIndexed { i, t ->
+            val a = t.record.asset
+            val track = ai.track(store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, a.width, a.height, TRACK_FPS,
+                r.step(i.toDouble() / targets.size, (i + 1.0) / targets.size, "Following the subject"))
+            val keys = ToolMath.reframe(track.samples.map { it.u }, track.fps, a.width, a.height, outW, outH, t.clip.speed, t.clip.durationUs)
+            if (keys.isNotEmpty()) paths[t.clip.id] = keys
+            log.info("Reframe clip {}: {} samples by {}, {} keyframes", t.clip.id, track.samples.size, track.method, keys.size)
+        }
+        if (paths.isEmpty()) throw ToolException("These clips already fill the frame")
+        return ToolResult(reframe = paths, reframeScale = 1.0,
+            summary = "Follows the subject in ${paths.size} ${if (paths.size == 1) "clip" else "clips"}")
+    }
+
+    // --- derived assets -------------------------------------------------------------------------
+
+    /**
+     * A new asset made by [make] from [src]: written into the media folder and processed like an upload
+     * (proxy, thumbnail, filmstrip), Ready before it is returned. The same [origin] made earlier is reused.
+     */
+    private suspend fun derive(src: AssetRecord, origin: AssetOrigin, label: String, ext: String, work: Path, r: Reporter, make: suspend (Path) -> Unit): AssetRef {
+        store.assets().firstOrNull { it.origin == origin && it.asset.state == AssetState.Ready && store.original(it).exists() }?.let {
+            log.info("Reusing {} for {} of {}", it.asset.id, origin.tool, src.asset.id)
+            return ref(it)
+        }
+        val out = work.resolve("result.$ext")
+        make(out)
+        if (!out.exists() || out.fileSize() == 0L) throw ToolException("The tool produced no file")
+        val id = newId()
+        val kind = if (ext == "jpg") MediaKind.Image else src.asset.kind
+        val name = "${src.asset.name.substringBeforeLast('.')} ($label).$ext"
+        val record = AssetRecord(Asset(id, name, kind, out.fileSize(), AssetState.Processing), ext, origin)
+        Files.move(out, store.original(record), StandardCopyOption.REPLACE_EXISTING)
+        store.saveAsset(record)
+        r.report(0.9, "Preparing the preview")
+        assets.process(id)
+        val done = store.asset(id) ?: throw ToolException("The new file disappeared")
+        if (done.asset.state != AssetState.Ready) throw ToolException("The new file could not be read: ${done.asset.error}")
+        return ref(done)
+    }
+
+    private fun ref(r: AssetRecord) = AssetRef(r.asset.id, r.asset.name, r.asset.kind, r.asset.durationUs, r.asset.width, r.asset.height, r.asset.hasAudio, r.origin)
+
+    private fun unavailable(msg: String) = ApiFailure(503, ApiError(ErrorCodes.TOOL_UNAVAILABLE, msg))
+
+    companion object {
+        const val DEFAULT_SILENCE_DB = -32.0
+        const val MIN_SILENCE_S = 0.4
+        const val SILENCE_PAD_S = 0.12
+        const val TRACK_FPS = 4.0
+    }
+}

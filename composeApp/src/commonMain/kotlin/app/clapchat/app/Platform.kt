@@ -1,0 +1,97 @@
+package app.clapchat.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import app.clapchat.shared.api.ClapchatClient
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.Project
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * Where the app reaches its server: every address it was given (home network, VPN, public URL) and
+ * the one that answered last. Empty until paired.
+ */
+data class ServerSettings(val urls: List<String> = emptyList(), val token: String = "", val lastGood: String? = null) {
+    val paired: Boolean get() = urls.isNotEmpty() && token.isNotBlank()
+
+    /** The address in use: the last one that answered, else the first. */
+    val url: String get() = lastGood?.takeIf { it in urls } ?: urls.firstOrNull().orEmpty()
+}
+
+/** A file the user picked on the device, described before it is uploaded. */
+data class LocalMedia(
+    val uri: String,
+    val name: String,
+    val mimeType: String,
+    val size: Long,
+    val kind: MediaKind,
+    val durationUs: Long,
+    val width: Int,
+    val height: Int,
+    val hasAudio: Boolean,
+)
+
+data class UploadProgress(val assetId: String, val sent: Long, val total: Long, val done: Boolean, val failed: Boolean, val error: String? = null) {
+    val fraction: Float get() = if (total <= 0) 0f else (sent.toFloat() / total).coerceIn(0f, 1f)
+}
+
+/** Everything the shared UI needs from the phone. One implementation per platform. */
+interface Platform {
+    val settings: StateFlow<ServerSettings>
+    fun saveSettings(s: ServerSettings)
+
+    fun client(s: ServerSettings): ClapchatClient
+
+    /** True when [url] answers `/health` within [app.clapchat.shared.api.Addresses.PROBE_TIMEOUT_MS]. */
+    /** This app's version name, e.g. "0.2.0". */
+    val appVersion: String
+
+    suspend fun reachable(url: String): Boolean
+
+    /** Calls [onChange] whenever the phone joins or leaves a network (Wi-Fi at home, mobile data). */
+    fun onNetworkChange(onChange: () -> Unit)
+
+    /** Small key-value files kept on the device: cached projects and local media links. */
+    fun readFile(name: String): String?
+    fun writeFile(name: String, text: String)
+    fun deleteFile(name: String)
+
+    /** Opens the system picker; [onPicked] gets the chosen media, described. */
+    fun pickMedia(kinds: Set<MediaKind>, onPicked: (List<LocalMedia>) -> Unit)
+
+    /** Opens the QR scanner; [onResult] gets the scanned text or null if cancelled. */
+    fun scanQr(onResult: (String?) -> Unit)
+
+    /** Queues a background, resumable upload; it finds the address that answers by itself. */
+    fun upload(settings: ServerSettings, assetId: String, media: LocalMedia)
+    val uploads: StateFlow<Map<String, UploadProgress>>
+
+    /** Saves a finished export to the gallery, reporting progress 0..1; returns a uri to open it. */
+    suspend fun saveExportToGallery(client: ClapchatClient, exportId: String, fileName: String, progress: (Float) -> Unit): String
+    fun openVideo(uri: String)
+
+    suspend fun localThumbnail(uri: String): ImageBitmap?
+    suspend fun decodeImage(bytes: ByteArray): ImageBitmap?
+
+    /** The video player for previews. */
+    fun createPlayer(): PreviewPlayer
+}
+
+/** Plays the timeline from server proxies (or local files still uploading), with the cuts applied. */
+interface PreviewPlayer {
+    val positionUs: StateFlow<Long>
+    val isPlaying: StateFlow<Boolean>
+    /** Loads the timeline; cheap when only volumes or speeds changed. */
+    fun setTimeline(project: Project, sources: (assetId: String) -> MediaSource?)
+    fun play()
+    fun pause()
+    fun seekTo(timelineUs: Long)
+    fun release()
+
+    /** The video, stretched to [modifier]'s size (the caller keeps the aspect); [colorMatrix] is a 4x5 matrix or null. */
+    @Composable
+    fun Surface(modifier: Modifier, colorMatrix: FloatArray? = null)
+}
+
+data class MediaSource(val uri: String, val headers: Map<String, String> = emptyMap(), val isImage: Boolean = false)

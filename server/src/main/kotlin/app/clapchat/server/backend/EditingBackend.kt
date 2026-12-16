@@ -1,0 +1,47 @@
+package app.clapchat.server.backend
+
+import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.BackendStatus
+import app.clapchat.shared.model.Project
+import java.nio.file.Path
+
+/** An asset the backend needs, with the path of its original as this server sees it. */
+data class RenderAsset(val asset: Asset, val original: Path, val ext: String)
+
+data class RenderRequest(
+    val project: Project,
+    val assets: Map<String, RenderAsset>,
+    val shortSide: Int,
+    val fps: Int,
+    /** Video bitrate in bits per second, or null for the backend's default. */
+    val videoBitrate: Long? = null,
+    /** Where the finished MP4 must end up. */
+    val output: Path,
+)
+
+data class RenderProgress(val fraction: Double, val message: String)
+
+data class RenderResult(val warnings: List<String> = emptyList())
+
+/** A failure with a stable [code] (see ErrorCodes) and a message that says what to do. */
+class BackendException(val code: String, message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/**
+ * The editing engine that turns a project into a video. The app never talks to it: this interface is
+ * the one place that changes when a backend's API changes.
+ */
+interface EditingBackend {
+    val kind: String
+
+    suspend fun status(): BackendStatus
+
+    suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult
+}
+
+/** Used when no backend is configured: everything but export works. */
+class NoBackend : EditingBackend {
+    override val kind = "none"
+    override suspend fun status() = BackendStatus(kind, false, "No editing backend configured: exports are disabled")
+    override suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult =
+        throw BackendException(app.clapchat.shared.api.ErrorCodes.BACKEND_UNAVAILABLE, "This server has no editing backend. Set CLAPCHAT_BACKEND and restart it.")
+}

@@ -1,0 +1,519 @@
+package app.clapchat.server.backend
+
+import app.clapchat.server.OpenChatCutConfig
+import app.clapchat.shared.api.BackendStatus
+import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.model.AudioFadeEffect
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.FadeEffect
+import app.clapchat.shared.model.TextItem
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.OverlayItem
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.TransitionKind
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.http.isSuccess
+import io.ktor.utils.io.jvm.javaio.copyTo
+import kotlinx.coroutines.delay
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import org.slf4j.LoggerFactory
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import kotlin.io.path.exists
+import kotlin.io.path.outputStream
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.math.max
+
+/** What this adapter remembers per Clapchat project: the matching OpenChatCut project and imported media. */
+@Serializable
+data class OccLink(val occProjectId: String, val assets: Map<String, String> = emptyMap())
+
+/**
+ * Renders through OpenChatCut's external MCP endpoint (tested against v0.2.18).
+ *
+ * Each export opens a fresh MCP session, binds it to one OpenChatCut project per Clapchat project,
+ * starts an offline edit session, rebuilds the timeline from scratch, renders it on the server and
+ * finally commits the draft so the project can be opened on the desktop. Everything OpenChatCut-specific
+ * lives in this file.
+ */
+class OpenChatCutBackend(
+    private val config: OpenChatCutConfig,
+    private val http: HttpClient,
+    private val stateDir: Path,
+) : EditingBackend {
+    override val kind = "openchatcut"
+    private val log = LoggerFactory.getLogger(OpenChatCutBackend::class.java)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private fun mcp() = McpClient(http, config.url + config.mcpPath, config.token, config.hostHeader)
+
+    override suspend fun status(): BackendStatus {
+        if (config.token.isNullOrBlank()) return BackendStatus(kind, false, "OPENCHATCUT_MCP_TOKEN is not set")
+        if (config.mediaDir.isNullOrBlank()) return BackendStatus(kind, false, "OPENCHATCUT_MEDIA_DIR is not set")
+        return try {
+            val client = mcp()
+            client.initialize()
+            val missing = REQUIRED_TOOLS - client.toolNames()
+            if (missing.isNotEmpty()) BackendStatus(kind, false, "OpenChatCut is missing tools: ${missing.joinToString()}. Clapchat is tested with $TESTED_VERSION.")
+            else BackendStatus(kind, true, "OpenChatCut reachable (tested with $TESTED_VERSION)")
+        } catch (e: Exception) {
+            BackendStatus(kind, false, "OpenChatCut not reachable at ${config.url}: ${e.message}")
+        }
+    }
+
+    override suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult {
+        val p = request.project
+        val warnings = mutableListOf<String>()
+        val fps = p.fps
+        val (w, h) = p.format.size(1080)
+        val client = mcp()
+        try {
+            progress(RenderProgress(0.02, "Connecting to OpenChatCut"))
+            client.initialize()
+
+            var link = loadLink(p.id)
+            if (link == null || !projectExists(client, link.occProjectId)) link = createLink(client, p.id, p.name, w, h, fps)
+            val target = client.call("target_project", buildJsonObject { put("projectId", link.occProjectId) })
+            if (target["outcome"].str() == "rejected") {
+                // A draft left behind by an interrupted export locks the project; a fresh one is equivalent.
+                log.warn("OpenChatCut refused project {}: {}", link.occProjectId, target["message"].str())
+                if (target["message"].str().orEmpty().contains("browser", true) && !target["message"].str().orEmpty().contains("offline", true)) throw projectOpen()
+                link = createLink(client, p.id, p.name, w, h, fps)
+                warnings += "The OpenChatCut project was locked by an unfinished session, so a new one was made."
+                client.call("target_project", buildJsonObject { put("projectId", link.occProjectId) })
+            }
+            val occProject = link.occProjectId
+            val tools = client.toolNames()
+            if ("export_video" !in tools || "begin_edit_session" !in tools) throw projectOpen()
+
+            val session = try {
+                client.call("begin_edit_session", buildJsonObject {
+                    put("clientName", "Clapchat"); put("approvalMode", "auto"); put("editorProjectId", occProject)
+                })
+            } catch (e: McpToolError) {
+                if (LEASE_HINTS.any { it in e.message.orEmpty().lowercase() }) throw projectOpen() else throw e
+            }
+            val es = session["editSessionId"].str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not start an edit session")
+            fun args(build: JsonObjectBuilder.() -> Unit) = buildJsonObject { put("editSessionId", es); build() }
+
+            try {
+                progress(RenderProgress(0.06, "Importing media"))
+                val occAssets = importAssets(client, ::args, p.id, link, request)
+
+                progress(RenderProgress(0.12, "Building the timeline"))
+                client.call("clear_timeline", args { })
+                client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
+                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, textLayers(p).size)
+                buildTimeline(client, ::args, request, occAssets, tracks, fps, warnings)
+
+                progress(RenderProgress(0.18, "Rendering"))
+                val path = export(client, ::args, request, progress)
+
+                progress(RenderProgress(0.94, "Downloading the video"))
+                download(path, request.output)
+
+                // Commit the draft so the desktop editor shows what was exported; not needed for the file.
+                runCatching { client.call("review_edit_session", args { put("summary", "Timeline from the Clapchat app") }) }
+                    .onFailure { warnings += "The OpenChatCut project was not updated (${it.message}); the video is fine." }
+            } catch (e: Exception) {
+                runCatching { client.call("discard_edit_session", args { }) }
+                throw e
+            }
+            return RenderResult(warnings)
+        } catch (e: BackendException) {
+            throw e
+        } catch (e: McpToolError) {
+            throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut refused '${e.tool}': ${e.message}", e)
+        } catch (e: Exception) {
+            throw BackendException(ErrorCodes.BACKEND_UNAVAILABLE, "OpenChatCut could not be reached at ${config.url}: ${e.message}", e)
+        }
+    }
+
+    private suspend fun createLink(client: McpClient, projectId: String, name: String, w: Int, h: Int, fps: Int): OccLink {
+        val created = client.call("create_project", buildJsonObject {
+            put("name", "Clapchat: $name")
+            put("description", "Mirrored from the Clapchat app. Edits made here are overwritten by the next export from the phone.")
+            put("compositionWidth", w); put("compositionHeight", h); put("fps", fps)
+        })
+        val link = OccLink(created["id"].str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not return a project id"))
+        saveLink(projectId, link)
+        return link
+    }
+
+    private fun projectOpen() = BackendException(
+        ErrorCodes.BACKEND_PROJECT_OPEN,
+        "This project is open in OpenChatCut in a browser, which locks it. Close that tab and export again.",
+    )
+
+    private suspend fun projectExists(client: McpClient, id: String): Boolean = runCatching {
+        client.call("list_projects", JsonObject(emptyMap()))["result"]?.jsonArray?.any { it.jsonObject["id"].str() == id } == true
+    }.getOrDefault(false)
+
+    private suspend fun importAssets(
+        client: McpClient,
+        args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        projectId: String,
+        link: OccLink,
+        request: RenderRequest,
+    ): Map<String, String> {
+        val media = requireNotNull(config.mediaDir)
+        val known = link.assets.toMutableMap()
+        val needed = request.assets.values.filter { it.asset.id !in known }
+        if (needed.isNotEmpty()) {
+            val result = client.call("import_assets", args {
+                put("paths", buildJsonArray { needed.forEach { add(JsonPrimitive("$media/${it.asset.id}.${it.ext}")) } })
+            })
+            result["imported"]?.jsonArray?.forEach { e ->
+                val name = e.jsonObject["name"].str() ?: return@forEach
+                known[name.substringBeforeLast('.')] = e.jsonObject["id"].str() ?: return@forEach
+            }
+            // Media imported in an earlier session comes back as a skipped duplicate: find it by file name.
+            if (needed.any { it.asset.id !in known }) {
+                client.call("read_project", args { put("view", "assets") })["mediaPool"]?.jsonObject?.get("assets")?.jsonArray?.forEach { e ->
+                    val name = e.jsonObject["name"].str() ?: return@forEach
+                    val id = e.jsonObject["id"].str() ?: return@forEach
+                    known.putIfAbsent(name.substringBeforeLast('.'), id)
+                }
+            }
+            // OpenChatCut skips a file whose bytes it already has (the same clip picked twice, say as
+            // an overlay too) and names only the first copy: reuse that copy's id.
+            needed.filter { it.asset.id !in known }.forEach { m ->
+                request.assets.values.firstOrNull { o ->
+                    o.asset.id in known && o.asset.id != m.asset.id &&
+                        runCatching { java.nio.file.Files.mismatch(m.original, o.original) == -1L }.getOrDefault(false)
+                }?.let { same -> known[m.asset.id] = known.getValue(same.asset.id) }
+            }
+            val missing = needed.filter { it.asset.id !in known }
+            if (missing.isNotEmpty()) throw BackendException(ErrorCodes.BACKEND_FAILED,
+                "OpenChatCut could not import ${missing.joinToString { it.asset.name }}. Check that OPENCHATCUT_MEDIA_DIR points at the shared media folder.")
+            saveLink(projectId, link.copy(assets = known))
+        }
+        return known
+    }
+
+    /** OpenChatCut tracks, bottom-up: the main video, one per overlay layer, text boxes, then text on top. */
+    /** Video tracks bottom to top: main, one per overlay layer, then a box track under each text track. */
+    private data class Tracks(val video: String, val overlays: List<String>, val boxes: List<String>, val text: List<String>, val audio: String)
+
+    private suspend fun ensureTracks(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, overlayLayers: Int, textLayers: Int): Tracks {
+        suspend fun list() = client.call("edit_track", args { put("action", "list") })["result"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
+        var tracks = list()
+        if (tracks.none { it["trackType"].str() == "audio" }) {
+            client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"audio"}""") })
+        }
+        repeat(max(0, 1 + overlayLayers + 2 * textLayers - tracks.count { it["trackType"].str() == "video" })) {
+            client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"video"}""") })
+        }
+        tracks = list()
+        val videos = tracks.filter { it["trackType"].str() == "video" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
+        val audio = tracks.first { it["trackType"].str() == "audio" }
+        val textBase = 1 + overlayLayers
+        return Tracks(
+            video = videos.first(), overlays = videos.subList(1, textBase),
+            boxes = List(textLayers) { videos[textBase + 2 * it] }, text = List(textLayers) { videos[textBase + 2 * it + 1] },
+            audio = audio["id"].str()!!,
+        )
+    }
+
+    /**
+     * Text items in layers where none overlap: OpenChatCut moves an item that overlaps another on the
+     * same track to after it, so a caption under a title would push the title later.
+     */
+    private fun textLayers(p: Project): List<List<TextItem>> {
+        val layers = mutableListOf<MutableList<TextItem>>()
+        TimelineOps.allTexts(p).sortedBy { it.startUs }.forEach { t ->
+            val free = layers.firstOrNull { l -> l.last().let { it.startUs + it.durationUs } <= t.startUs }
+            if (free != null) free += t else layers += mutableListOf(t)
+        }
+        return layers.ifEmpty { listOf(mutableListOf()) }
+    }
+
+    private fun overlayLayers(p: Project): List<List<OverlayItem>> =
+        p.tracks.filter { t -> t.id != Project.MAIN_TRACK_ID && t.items.any { it is OverlayItem } }.map { t -> t.items.filterIsInstance<OverlayItem>() }
+
+    private suspend fun buildTimeline(
+        client: McpClient,
+        args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        request: RenderRequest,
+        occAssets: Map<String, String>,
+        tracks: Tracks,
+        fps: Int,
+        warnings: MutableList<String>,
+    ) {
+        val p = request.project
+        val clips = TimelineOps.clips(p)
+        if (clips.isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
+        val (w, h) = p.format.size(1080)
+        val map = OccMapping(w, h, fps)
+        fun frames(us: Long) = map.frames(us)
+        fun source(assetId: String) = request.assets.getValue(assetId).asset.let { OccMapping.Source(it.width, it.height) }
+
+        // Clips are appended one after another; speed then retimes them and OpenChatCut ripples the rest.
+        val adds = buildJsonArray {
+            for (c in clips) {
+                val a = request.assets.getValue(c.assetId).asset
+                add(buildJsonObject {
+                    put("type", if (a.kind == MediaKind.Image) "image" else "video")
+                    put("assetId", occAssets.getValue(c.assetId))
+                    put("track", tracks.video)
+                    if (a.kind == MediaKind.Image) put("durationInFrames", frames(c.durationUs).coerceAtLeast(1))
+                    else { put("sourceStartSeconds", c.sourceInUs / 1e6); put("sourceEndSeconds", c.sourceOutUs / 1e6) }
+                })
+            }
+        }
+        val placed = client.call("edit_item", args { put("adds", adds) })["results"]?.jsonArray
+            ?.map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place a clip") }
+            ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place the clips")
+        val itemOf = clips.map { it.id }.zip(placed).toMap()
+
+        val looks = mutableListOf<Pair<String, String>>()
+        val updates = buildJsonArray {
+            clips.forEach { c ->
+                val a = request.assets.getValue(c.assetId).asset
+                val isVideo = a.kind == MediaKind.Video
+                val volume = if (c.muted || !a.hasAudio) 0.0 else c.volume
+                add(buildJsonObject {
+                    put("type", if (isVideo) "video" else "image"); put("itemId", itemOf.getValue(c.id))
+                    if (isVideo && c.speed != 1.0) put("speed", c.speed)
+                    if (isVideo && volume != 1.0) put("volume", volume)
+                    // On a blurred canvas the whole clip shows, as in the preview.
+                    map.visual(this, c.transform, c.crop, c.keyframes, source(c.assetId), c.durationUs, volume.takeIf { isVideo }, c.effects, contain = c.blurFill > 0)
+                    map.colour(this, c.effects).forEach { looks += itemOf.getValue(c.id) to it }
+                    if (c.blurFill > 0) { put("backgroundFill", true); put("backgroundFillStrength", c.blurFill) }
+                })
+            }
+        }
+        client.call("edit_item", args { put("updates", updates) })
+
+        // Overlays: one OpenChatCut track per layer, placed in time, then positioned.
+        val layers = overlayLayers(p)
+        if (layers.isNotEmpty()) {
+            val all = layers.withIndex().flatMap { (i, items) -> items.map { it to tracks.overlays[i] } }
+            val overlayAdds = buildJsonArray {
+                all.forEach { (o, track) ->
+                    val a = request.assets.getValue(o.assetId).asset
+                    add(buildJsonObject {
+                        put("type", if (a.kind == MediaKind.Image) "image" else "video")
+                        put("assetId", occAssets.getValue(o.assetId)); put("track", track); put("fromFrame", frames(o.startUs))
+                        if (a.kind == MediaKind.Image) put("durationInFrames", frames(o.durationUs).coerceAtLeast(1))
+                        else { put("sourceStartSeconds", o.sourceInUs / 1e6); put("sourceEndSeconds", o.sourceOutUs / 1e6) }
+                    })
+                }
+            }
+            val ids = client.call("edit_item", args { put("adds", overlayAdds) })["results"]?.jsonArray
+                ?.map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place an overlay") }
+                ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place the overlays")
+            val overlayUpdates = buildJsonArray {
+                all.zip(ids).forEach { (pair, id) ->
+                    val o = pair.first
+                    val a = request.assets.getValue(o.assetId).asset
+                    val isVideo = a.kind == MediaKind.Video
+                    val volume = if (o.muted || !a.hasAudio) 0.0 else o.volume
+                    add(buildJsonObject {
+                        put("type", if (isVideo) "video" else "image"); put("itemId", id)
+                        if (isVideo && volume != 1.0) put("volume", volume)
+                        map.visual(this, o.transform, o.crop, o.keyframes, source(o.assetId), o.durationUs, volume.takeIf { isVideo }, o.effects, contain = true)
+                        map.colour(this, o.effects).forEach { looks += id to it }
+                    })
+                }
+            }
+            client.call("edit_item", args { put("updates", overlayUpdates) })
+        }
+
+        if (looks.isNotEmpty()) {
+            runCatching {
+                client.call("edit_item", args { put("adds", buildJsonArray {
+                    looks.forEach { (item, asset) -> add(buildJsonObject { put("type", "effect"); put("targetItemId", item); put("assetId", asset) }) }
+                }) })
+            }.onFailure { warnings += "Some filter looks could not be applied (${it.message}); colours are still adjusted." }
+        }
+
+        val texts = TimelineOps.allTexts(p)
+        val layerOf = textLayers(p).flatMapIndexed { i, l -> l.map { it.id to i } }.toMap()
+        val music = TimelineOps.music(p)?.takeIf { !it.muted && it.durationUs > 0 }
+        val overlays = buildJsonArray {
+            clips.zipWithNext().forEach { (out, inc) -> transitionAdd(out, itemOf.getValue(out.id), itemOf.getValue(inc.id), ::frames)?.let { add(it) } }
+            texts.forEach { t ->
+                if (t.style.background != null) add(buildJsonObject {
+                    put("type", "solid"); put("color", map.rgb(t.style.background!!)); put("track", tracks.boxes[layerOf.getValue(t.id)])
+                    put("fromFrame", frames(t.startUs)); put("durationInFrames", frames(t.durationUs).coerceAtLeast(1))
+                })
+                add(buildJsonObject {
+                    put("type", "text"); put("text", if (t.style.uppercase) t.text.uppercase() else t.text); put("track", tracks.text[layerOf.getValue(t.id)])
+                    put("fromFrame", frames(t.startUs)); put("durationInFrames", frames(t.durationUs).coerceAtLeast(1))
+                    put("fontSize", map.fontSize(t.style, t.transform.scale))
+                    put("color", t.style.color); put("fontWeight", if (t.style.bold) 700 else 400)
+                    put("align", t.style.align.name.lowercase())
+                })
+            }
+            music?.let { m ->
+                add(buildJsonObject {
+                    put("type", "audio"); put("assetId", occAssets.getValue(m.assetId)); put("track", tracks.audio)
+                    put("fromFrame", frames(m.startUs))
+                    put("sourceStartSeconds", m.sourceInUs / 1e6); put("sourceEndSeconds", m.sourceOutUs / 1e6)
+                })
+            }
+        }
+        if (overlays.isNotEmpty()) {
+            val results = client.call("edit_item", args { put("adds", overlays) })["results"]?.jsonArray ?: JsonArray(emptyList())
+            val placedTexts = results.filter { it.jsonObject["kind"].str() == "text" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
+            val placedBoxes = results.filter { it.jsonObject["kind"].str() == "solid" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
+            val placedAudio = results.firstOrNull { it.jsonObject["kind"].str() == "audio" }?.jsonObject?.get("placed")?.jsonObject?.get("itemId").str()
+            val follow = buildJsonArray {
+                texts.zip(placedTexts).forEach { (t, id) ->
+                    add(buildJsonObject {
+                        put("type", "text"); put("itemId", id)
+                        // OpenChatCut offsets from the centre in percent of the canvas.
+                        putJsonObject("transform") {
+                            put("x", (t.transform.x - 0.5) * 100); put("y", (t.transform.y - 0.5) * 100)
+                            if (t.transform.rotation != 0.0) put("rotation", t.transform.rotation)
+                            if (t.transform.opacity != 1.0) put("opacity", t.transform.opacity)
+                        }
+                        t.effects.filterIsInstance<FadeEffect>().firstOrNull()?.let { f ->
+                            if (f.inUs > 0) put("fadeInSeconds", f.inUs / 1e6); if (f.outUs > 0) put("fadeOutSeconds", f.outUs / 1e6)
+                        }
+                    })
+                }
+                texts.filter { it.style.background != null }.zip(placedBoxes).forEach { (t, id) ->
+                    add(buildJsonObject {
+                        put("type", "solid"); put("itemId", id)
+                        map.textBox(this, if (t.style.uppercase) t.text.uppercase() else t.text, t.style, t.transform)
+                    })
+                }
+                if (placedAudio != null && music != null) {
+                    val fade = music.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()
+                    if (music.volume != 1.0 || fade != null) add(buildJsonObject {
+                        put("type", "audio"); put("itemId", placedAudio)
+                        if (music.volume != 1.0) put("volume", music.volume)
+                        fade?.let { if (it.inUs > 0) put("fadeInSeconds", it.inUs / 1e6); if (it.outUs > 0) put("fadeOutSeconds", it.outUs / 1e6) }
+                    })
+                }
+            }
+            if (follow.isNotEmpty()) client.call("edit_item", args { put("updates", follow) })
+        }
+
+        verifyLayout(client, args, clips, itemOf, ::frames, warnings)
+    }
+
+    private fun transitionAdd(out: Clip, outId: String, inId: String, frames: (Long) -> Int): JsonObject? {
+        val t = out.transitionOut ?: return null
+        val asset = TRANSITIONS[t.kind] ?: return null
+        return buildJsonObject {
+            put("type", "transition"); put("assetId", asset)
+            put("outgoingItemId", outId); put("incomingItemId", inId)
+            put("durationInFrames", frames(t.durationUs).coerceAtLeast(1))
+        }
+    }
+
+    /** Checks that OpenChatCut laid the clips out as the app expects; a mismatch becomes a warning. */
+    private suspend fun verifyLayout(
+        client: McpClient,
+        args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        clips: List<Clip>,
+        itemOf: Map<String, String>,
+        frames: (Long) -> Int,
+        warnings: MutableList<String>,
+    ) {
+        val items = client.call("read_timeline", args { })["items"]?.jsonArray?.associateBy { it.jsonObject["id"].str() } ?: return
+        var t = 0L
+        for (c in clips) {
+            val item = items[itemOf[c.id]]?.jsonObject ?: continue
+            val start = item["startFrame"]?.jsonPrimitive?.intOrNull ?: continue
+            val len = item["durationInFrames"]?.jsonPrimitive?.intOrNull ?: continue
+            if (kotlin.math.abs(start - frames(t)) > 1 || kotlin.math.abs(len - frames(c.durationUs)) > 1) {
+                warnings += "OpenChatCut placed a clip at frame $start (expected ${frames(t)}); timing may differ slightly."
+                log.warn("Layout mismatch for clip {}: start {} len {} expected {} {}", c.id, start, len, frames(t), frames(c.durationUs))
+                return
+            }
+            t += c.durationUs
+        }
+    }
+
+    private suspend fun export(
+        client: McpClient,
+        args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        request: RenderRequest,
+        progress: suspend (RenderProgress) -> Unit,
+    ): String {
+        val resolution = when {
+            request.shortSide >= 1080 -> "1080p"
+            request.shortSide >= 720 -> "720p"
+            else -> "480p"
+        }
+        var renderId: String? = null
+        val deadline = System.currentTimeMillis() + config.exportTimeoutSeconds * 1000
+        while (true) {
+            val r = client.call("export_video", args {
+                if (renderId == null) {
+                    put("resolution", resolution); put("fps", request.fps); put("codec", "h264")
+                    request.videoBitrate?.let { put("videoBitrate", it.coerceIn(1_000_000, 80_000_000)) }
+                    put("name", "clapchat-${request.project.id}")
+                } else put("renderId", renderId!!)
+                put("timeoutSeconds", 2)
+            })
+            renderId = r["renderId"].str() ?: renderId
+            when (r["status"].str()) {
+                "completed" -> return r["path"].str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut finished without a file")
+                "failed", "cancelled" -> throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut render failed: ${r["error"] ?: r["message"] ?: r}")
+            }
+            val pct = r["progress"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+            val done = r["processedFrames"]?.jsonPrimitive?.intOrNull
+            val total = r["totalFrames"]?.jsonPrimitive?.intOrNull
+            val msg = if (done != null && total != null) "Rendering frame $done of $total" else "Rendering"
+            progress(RenderProgress(0.18 + 0.74 * (pct / 100.0).coerceIn(0.0, 1.0), msg))
+            if (System.currentTimeMillis() > deadline) throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut render took longer than ${config.exportTimeoutSeconds} s")
+            if (renderId == null) delay(1000)
+        }
+    }
+
+    private suspend fun download(path: String, output: Path) {
+        val tmp = output.resolveSibling(output.fileName.toString() + ".part")
+        http.prepareGet(config.url + path) {
+            config.hostHeader?.let { header(HttpHeaders.Host, it) }
+        }.execute { resp ->
+            if (!resp.status.isSuccess()) throw BackendException(ErrorCodes.BACKEND_FAILED, "Could not download the render (HTTP ${resp.status.value})")
+            tmp.outputStream().use { out -> resp.bodyAsChannel().copyTo(out) }
+        }
+        Files.move(tmp, output, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    private fun linkFile(projectId: String): Path = stateDir.resolve("openchatcut-$projectId.json")
+    private fun loadLink(projectId: String): OccLink? = linkFile(projectId).takeIf { it.exists() }?.let { json.decodeFromString(OccLink.serializer(), it.readText()) }
+    private fun saveLink(projectId: String, link: OccLink) = linkFile(projectId).writeText(json.encodeToString(OccLink.serializer(), link))
+
+    companion object {
+        const val TESTED_VERSION = "OpenChatCut v0.2.18"
+        val REQUIRED_TOOLS = setOf(
+            "create_project", "target_project", "begin_edit_session", "review_edit_session", "discard_edit_session",
+            "import_assets", "clear_timeline", "set_aspect_ratio", "edit_track", "edit_item", "read_timeline", "export_video",
+        )
+        /** Our transition kinds mapped to OpenChatCut library transitions. */
+        val TRANSITIONS = mapOf(
+            TransitionKind.Crossfade to "builtin:tr-cross-dissolve",
+            TransitionKind.Slide to "builtin:tr-whip-pan",
+            TransitionKind.Zoom to "builtin:tr-anticipation-zoom",
+        )
+        private val LEASE_HINTS = listOf("lease", "browser", "owned by", "owner", "takeover")
+    }
+}

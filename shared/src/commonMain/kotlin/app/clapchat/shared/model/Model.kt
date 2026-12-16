@@ -1,0 +1,310 @@
+package app.clapchat.shared.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * The project document, schema version [Project.SCHEMA]. One JSON shape is shared by the app, the
+ * companion server and its MCP endpoint; it is the only thing a backend needs to render.
+ *
+ * Times are microseconds of *timeline* time unless the name says `source`.
+ * The design leaves room for later features without a rewrite: any number of tracks of each kind
+ * (layers), keyframes on every visual item, and effects as a typed list that keeps unknown kinds.
+ */
+@Serializable
+data class Project(
+    val schema: Int = SCHEMA,
+    val id: String,
+    val name: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+    /** Bumped by the server on every accepted write; the app sends it back to detect conflicts. */
+    val revision: Long = 0,
+    val format: AspectFormat = AspectFormat.Portrait,
+    val fps: Int = 30,
+    /** Bottom-up: the first video track is the main, magnetic one. */
+    val tracks: List<Track> = listOf(Track(id = MAIN_TRACK_ID, kind = TrackKind.Video)),
+    val assets: List<AssetRef> = emptyList(),
+) {
+    companion object {
+        /** 2: crop, canvas blur, overlays, text styles, derived assets, filter and audio-fade effects. */
+        const val SCHEMA = 2
+        const val MAIN_TRACK_ID = "main"
+    }
+}
+
+@Serializable
+enum class AspectFormat(val ratioWidth: Int, val ratioHeight: Int, val label: String) {
+    @SerialName("9:16") Portrait(9, 16, "9:16"),
+    @SerialName("16:9") Landscape(16, 9, "16:9"),
+    @SerialName("1:1") Square(1, 1, "1:1");
+
+    /** Output size whose short side is [shortSide]. */
+    fun size(shortSide: Int): Pair<Int, Int> = when {
+        ratioWidth < ratioHeight -> shortSide to shortSide * ratioHeight / ratioWidth
+        ratioWidth > ratioHeight -> shortSide * ratioWidth / ratioHeight to shortSide
+        else -> shortSide to shortSide
+    }
+}
+
+@Serializable
+enum class TrackKind { @SerialName("video") Video, @SerialName("text") Text, @SerialName("audio") Audio }
+
+@Serializable
+data class Track(
+    val id: String,
+    val kind: TrackKind,
+    val items: List<Item> = emptyList(),
+    val muted: Boolean = false,
+    val hidden: Boolean = false,
+)
+
+/** What the project knows about a media file; the server owns the full [app.clapchat.shared.api.Asset]. */
+@Serializable
+data class AssetRef(
+    val id: String,
+    val name: String,
+    val kind: MediaKind,
+    /** Source length; 0 for still images, which can be stretched freely. */
+    val durationUs: Long,
+    val width: Int = 0,
+    val height: Int = 0,
+    val hasAudio: Boolean = false,
+    /** Set when the server made this file from another asset (reversed, flipped, cleaned, slowed down). */
+    val origin: AssetOrigin? = null,
+)
+
+/**
+ * How a derived asset was made. Derived files are ordinary assets: the clip that uses one simply
+ * points at it, so undo is a plain timeline edit and every backend renders them without knowing.
+ */
+@Serializable
+data class AssetOrigin(
+    val sourceAssetId: String,
+    val tool: ToolKind,
+    /** The part of the source the file was made from; 0..0 means the whole file. */
+    val sourceInUs: Long = 0,
+    val sourceOutUs: Long = 0,
+    /** Tool parameter, e.g. the slow-motion factor. */
+    val factor: Double = 1.0,
+)
+
+/** Server tools. Each one ends as a normal, undoable timeline edit. */
+@Serializable
+enum class ToolKind {
+    @SerialName("reverse") Reverse,
+    @SerialName("flip-h") FlipH,
+    @SerialName("flip-v") FlipV,
+    @SerialName("freeze") Freeze,
+    @SerialName("denoise") Denoise,
+    @SerialName("slowmo") SlowMotion,
+    @SerialName("silences") CutSilences,
+    @SerialName("captions") Captions,
+    @SerialName("reframe") Reframe,
+}
+
+@Serializable
+enum class MediaKind { @SerialName("video") Video, @SerialName("image") Image, @SerialName("audio") Audio }
+
+@Serializable
+sealed interface Item {
+    val id: String
+    val effects: List<Effect>
+}
+
+/** A clip on the main track: placed one after the other, so its start is derived, not stored. */
+@Serializable
+@SerialName("clip")
+data class Clip(
+    override val id: String,
+    val assetId: String,
+    val sourceInUs: Long,
+    val sourceOutUs: Long,
+    val speed: Double = 1.0,
+    val volume: Double = 1.0,
+    val muted: Boolean = false,
+    /** The transition into the next clip on the same track; null or [TransitionKind.Cut] is a hard cut. */
+    val transitionOut: Transition? = null,
+    val transform: Transform = Transform(),
+    val keyframes: List<KeyframeTrack> = emptyList(),
+    override val effects: List<Effect> = emptyList(),
+    /** Part of the source frame to keep, zoomed to fill the output; null keeps the whole frame. */
+    val crop: Crop? = null,
+    /** Fill the empty canvas around the clip with a blurred copy of it, 0 (off) to 100. */
+    val blurFill: Int = 0,
+) : Item {
+    val sourceDurationUs: Long get() = sourceOutUs - sourceInUs
+    val durationUs: Long get() = (sourceDurationUs / speed).toLong()
+}
+
+/** A picture-in-picture layer: video or image placed freely in time above the main track. */
+@Serializable
+@SerialName("overlay")
+data class OverlayItem(
+    override val id: String,
+    val assetId: String,
+    val startUs: Long,
+    val sourceInUs: Long,
+    val sourceOutUs: Long,
+    val volume: Double = 1.0,
+    val muted: Boolean = false,
+    val transform: Transform = Transform(x = 0.7, y = 0.3, scale = 0.4),
+    val keyframes: List<KeyframeTrack> = emptyList(),
+    override val effects: List<Effect> = emptyList(),
+    val crop: Crop? = null,
+) : Item {
+    val durationUs: Long get() = sourceOutUs - sourceInUs
+}
+
+/** Edges as fractions of the source frame: left < right and top < bottom, all in 0..1. */
+@Serializable
+data class Crop(val left: Double = 0.0, val top: Double = 0.0, val right: Double = 1.0, val bottom: Double = 1.0) {
+    val width: Double get() = right - left
+    val height: Double get() = bottom - top
+    val isFull: Boolean get() = left <= 0.0 && top <= 0.0 && right >= 1.0 && bottom >= 1.0
+}
+
+/** A text layer, freely placed in time. */
+@Serializable
+@SerialName("text")
+data class TextItem(
+    override val id: String,
+    val text: String,
+    val startUs: Long,
+    val durationUs: Long,
+    val style: TextStyle = TextStyle(),
+    val transform: Transform = Transform(),
+    val keyframes: List<KeyframeTrack> = emptyList(),
+    override val effects: List<Effect> = emptyList(),
+    /** Spoken words inside this text with their times relative to [startUs]; set on automatic captions. */
+    val words: List<Word> = emptyList(),
+) : Item
+
+@Serializable
+data class Word(val text: String, val startUs: Long, val endUs: Long)
+
+/** Music or any other sound placed on an audio track. */
+@Serializable
+@SerialName("audio")
+data class AudioItem(
+    override val id: String,
+    val assetId: String,
+    val startUs: Long,
+    val sourceInUs: Long,
+    val sourceOutUs: Long,
+    val volume: Double = 1.0,
+    val muted: Boolean = false,
+    override val effects: List<Effect> = emptyList(),
+) : Item {
+    val durationUs: Long get() = sourceOutUs - sourceInUs
+}
+
+@Serializable
+data class TextStyle(
+    /** Font size as a fraction of the output height, so it reads the same at every resolution. */
+    val size: Double = 0.05,
+    val color: String = "#FFFFFF",
+    val bold: Boolean = true,
+    val align: TextAlign = TextAlign.Center,
+    /** Outline colour, or null for none. */
+    val outline: String? = null,
+    /** Box behind the text, or null for none (e.g. "#000000AA"). */
+    val background: String? = null,
+    val uppercase: Boolean = false,
+)
+
+@Serializable
+enum class TextAlign { @SerialName("start") Start, @SerialName("center") Center, @SerialName("end") End }
+
+/** Position of the item's centre as a fraction of the frame (0.5, 0.5 = centre). */
+@Serializable
+data class Transform(
+    val x: Double = 0.5,
+    val y: Double = 0.5,
+    val scale: Double = 1.0,
+    val rotation: Double = 0.0,
+    val opacity: Double = 1.0,
+)
+
+@Serializable
+data class Transition(
+    val kind: TransitionKind,
+    val durationUs: Long = DEFAULT_DURATION_US,
+) {
+    companion object {
+        const val DEFAULT_DURATION_US = 500_000L
+        const val MIN_DURATION_US = 100_000L
+        const val MAX_DURATION_US = 2_000_000L
+    }
+}
+
+@Serializable
+enum class TransitionKind {
+    @SerialName("cut") Cut,
+    @SerialName("crossfade") Crossfade,
+    @SerialName("slide") Slide,
+    @SerialName("zoom") Zoom,
+}
+
+@Serializable
+enum class AnimatedProperty {
+    @SerialName("x") X, @SerialName("y") Y, @SerialName("scale") Scale,
+    @SerialName("rotation") Rotation, @SerialName("opacity") Opacity, @SerialName("volume") Volume,
+}
+
+@Serializable
+enum class Easing { @SerialName("linear") Linear, @SerialName("ease-in") EaseIn, @SerialName("ease-out") EaseOut, @SerialName("ease-in-out") EaseInOut }
+
+/**
+ * Keyframes of one property at item-local timeline times. Values use the units of [Transform]
+ * (x/y fractions of the frame, scale factor, rotation in degrees, opacity 0..1) and volume 0..2.
+ */
+@Serializable
+data class KeyframeTrack(val property: AnimatedProperty, val keyframes: List<Keyframe>)
+
+@Serializable
+data class Keyframe(val atUs: Long, val value: Double, val easing: Easing = Easing.Linear)
+
+/**
+ * Effects are a typed list. A kind this build does not know is kept verbatim as [UnknownEffect], so an
+ * older app never drops what a newer app or agent wrote.
+ */
+@Serializable(with = EffectSerializer::class)
+sealed interface Effect
+
+@Serializable
+data class FadeEffect(val inUs: Long = 0, val outUs: Long = 0) : Effect
+
+/** Basic colour adjustments; 1.0 (and 0.0 for temperature) is the original. */
+@Serializable
+data class ColorEffect(
+    val brightness: Double = 1.0,
+    val contrast: Double = 1.0,
+    val saturation: Double = 1.0,
+    /** -1 cool to +1 warm. */
+    val temperature: Double = 0.0,
+) : Effect {
+    val isNeutral: Boolean get() = brightness == 1.0 && contrast == 1.0 && saturation == 1.0 && temperature == 0.0
+}
+
+/** A named look from [FilterLook], applied at [intensity] 0..1. */
+@Serializable
+data class FilterEffect(val look: FilterLook, val intensity: Double = 1.0) : Effect
+
+@Serializable
+enum class FilterLook {
+    @SerialName("vivid") Vivid,
+    @SerialName("warm") Warm,
+    @SerialName("cool") Cool,
+    @SerialName("mono") Mono,
+    @SerialName("vintage") Vintage,
+    @SerialName("fade") Fade,
+    @SerialName("film") Film,
+}
+
+/** Sound fading in and out at the item's edges (the picture is untouched). */
+@Serializable
+data class AudioFadeEffect(val inUs: Long = 0, val outUs: Long = 0) : Effect
+
+data class UnknownEffect(val type: String, val raw: JsonObject) : Effect

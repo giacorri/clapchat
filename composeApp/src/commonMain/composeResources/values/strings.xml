@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- English first. Translations go in values-<lang>/strings.xml with the same names. -->
+<resources>
+    <string name="app_name">Clapchat</string>
+    <string name="tagline">Edit on your phone. Your server does the heavy work.</string>
+
+    <!-- Pairing -->
+    <string name="pair_title">Pair with your server</string>
+    <string name="pair_body">Clapchat is a remote control for a Clapchat server you run yourself. Scan the code it prints at start, or enter its address and token.</string>
+    <string name="pair_scan">Scan QR code</string>
+    <string name="pair_manual">Enter by hand</string>
+    <string name="pair_url">Server addresses (comma between them)</string>
+    <string name="pair_url_hint">http://192.168.1.10:8790, http://my-server.tailnet.ts.net:8790</string>
+    <string name="pair_token">Token</string>
+    <string name="pair_connect">Connect</string>
+    <string name="pair_connecting">Connecting…</string>
+    <string name="pair_ok">Connected to %1$s</string>
+
+    <!-- Projects -->
+    <string name="projects_title">Projects</string>
+    <string name="projects_new">New project</string>
+    <string name="projects_empty_title">No projects yet</string>
+    <string name="projects_empty_body">Start one and pick clips from your gallery.</string>
+    <string name="projects_default_name">Project %1$s</string>
+    <string name="projects_deleted">Project deleted</string>
+    <string name="projects_clips">%1$d clips</string>
+    <string name="undo">Undo</string>
+    <string name="redo">Redo</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="done">Done</string>
+    <string name="retry">Retry</string>
+    <string name="delete_project_title">Delete this project?</string>
+    <string name="delete_project_body">You can undo for a few seconds.</string>
+
+    <!-- Editor -->
+    <string name="back">Back</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="export">Export</string>
+    <string name="add_media">Add</string>
+    <string name="tool_split">Split</string>
+    <string name="tool_speed">Speed</string>
+    <string name="tool_volume">Volume</string>
+    <string name="tool_delete">Delete</string>
+    <string name="tool_duplicate">Duplicate</string>
+    <string name="tool_transition">Transition</string>
+    <string name="tool_text">Text</string>
+    <string name="tool_music">Music</string>
+    <string name="tool_format">Format</string>
+    <string name="tool_edit">Edit</string>
+    <string name="tool_chat">Agent</string>
+    <string name="empty_timeline">Tap Add to pick clips from your gallery</string>
+    <string name="saving">Saving…</string>
+    <string name="saved">Saved</string>
+    <string name="offline">Offline, will sync</string>
+    <string name="uploading">Uploading %1$d%%</string>
+    <string name="processing">Preparing preview</string>
+    <string name="upload_failed">Upload failed</string>
+    <string name="mute">Mute</string>
+    <string name="unmute">Unmute</string>
+    <string name="remove">Remove</string>
+    <string name="speed_title">Speed</string>
+    <string name="volume_title">Volume</string>
+    <string name="text_title">Text</string>
+    <string name="text_hint">Type your text</string>
+    <string name="text_size">Size</string>
+    <string name="text_drag_hint">Drag the text on the preview to place it.</string>
+    <string name="music_title">Music</string>
+    <string name="music_pick">Pick a song</string>
+    <string name="music_replace">Replace song</string>
+    <string name="music_none">No music yet.</string>
+    <string name="transition_title">Transition to next clip</string>
+    <string name="transition_cut">Cut</string>
+    <string name="transition_crossfade">Crossfade</string>
+    <string name="transition_slide">Slide</string>
+    <string name="transition_zoom">Zoom</string>
+    <string name="transition_length">Length</string>
+    <string name="format_title">Format</string>
+    <string name="format_portrait">Vertical</string>
+    <string name="format_landscape">Wide</string>
+    <string name="format_square">Square</string>
+    <string name="default_text">Your text</string>
+
+    <!-- Export -->
+    <string name="export_title">Export</string>
+    <string name="export_body">1080p MP4, rendered on your server and saved to your gallery.</string>
+    <string name="export_start">Export video</string>
+    <string name="export_downloading">Saving to your gallery</string>
+    <string name="export_saved">Saved to your gallery</string>
+    <string name="export_open">Open</string>
+    <string name="export_eta">About %1$s left</string>
+    <string name="export_failed">Export failed</string>
+
+    <!-- Agent -->
+    <string name="chat_title">Talk to the editor</string>
+    <string name="chat_body">Soon you will ask an agent to edit for you, by text or voice: “remove the shaky bits”, “make it 30 seconds on the beat”. Every change appears on the timeline and can be undone.</string>
+    <string name="chat_now">Already today, any agent that speaks MCP (Claude Code, Codex…) can read and edit this timeline through your server:</string>
+    <string name="chat_placeholder">Ask the editor… (coming in 0.2)</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_server">Server</string>
+    <string name="settings_backend">Editing backend</string>
+    <string name="settings_repair">Pair again</string>
+    <string name="settings_unpair">Forget this server</string>
+    <string name="settings_mcp">MCP endpoint for agents</string>
+    <string name="adjust_title">Adjust</string>
+    <string name="adjust_filter">Filter</string>
+    <string name="adjust_none">None</string>
+    <string name="adjust_intensity">Strength</string>
+    <string name="adjust_brightness">Brightness</string>
+    <string name="adjust_contrast">Contrast</string>
+    <string name="adjust_saturation">Saturation</string>
+    <string name="adjust_temperature">Warmth</string>
+    <string name="adjust_fade_in">Fade in</string>
+    <string name="adjust_fade_out">Fade out</string>
+    <string name="audio_fade_in">Sound fades in</string>
+    <string name="audio_fade_out">Sound fades out</string>
+    <string name="crop_title">Crop and rotate</string>
+    <string name="crop_original">Original</string>
+    <string name="crop_left">Left</string>
+    <string name="crop_right">Right</string>
+    <string name="crop_top">Top</string>
+    <string name="crop_bottom">Bottom</string>
+    <string name="crop_rotate">Rotate</string>
+    <string name="crop_flip_h">Mirror</string>
+    <string name="crop_flip_v">Upside down</string>
+    <string name="crop_blur_fill">Blurred background</string>
+    <string name="captions_title">Captions</string>
+    <string name="captions_body">The server listens to the clips and writes captions in time with the words. You can edit each one after.</string>
+    <string name="captions_style">Look</string>
+    <string name="captions_language">Language</string>
+    <string name="captions_auto">Detect</string>
+    <string name="captions_make">Make captions</string>
+    <string name="captions_redo">Make them again</string>
+    <string name="silences_title">Cut silences</string>
+    <string name="silences_body">Removes the quiet parts from every clip. Each cut is a normal edit: undo brings it all back.</string>
+    <string name="silences_threshold">Quieter than</string>
+    <string name="silences_fillers">Also cut “ehm” and “uh”</string>
+    <string name="silences_run">Cut silences</string>
+    <string name="slowmo_title">Smooth slow motion</string>
+    <string name="slowmo_body">The server makes new frames between the real ones, so the slowed clip stays fluid.</string>
+    <string name="text_bold">Bold</string>
+    <string name="text_outline">Outline</string>
+    <string name="text_box">Box</string>
+    <string name="tool_adjust">Adjust</string>
+    <string name="tool_crop">Crop</string>
+    <string name="tool_keyframe">Keyframe</string>
+    <string name="tool_reverse">Reverse</string>
+    <string name="tool_freeze">Freeze</string>
+    <string name="tool_denoise">Clean audio</string>
+    <string name="tool_slowmo">Slow-mo</string>
+    <string name="tool_reframe">Reframe</string>
+    <string name="tool_captions">Captions</string>
+    <string name="tool_silences">Silences</string>
+    <string name="tool_overlay">Overlay</string>
+    <string name="settings_check">Check connection</string>
+    <string name="reach_home">Home</string>
+    <string name="reach_remote">Remote</string>
+    <string name="reach_offline">Offline</string>
+    <string name="settings_about">Clapchat %1$s · Apache-2.0 · a mobile companion for OpenChatCut</string>
+</resources>

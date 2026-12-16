@@ -1,0 +1,176 @@
+package app.clapchat.server.backend
+
+import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.model.AudioFadeEffect
+import app.clapchat.shared.model.Crop
+import app.clapchat.shared.model.Easing
+import app.clapchat.shared.model.Effect
+import app.clapchat.shared.model.FadeEffect
+import app.clapchat.shared.model.Geometry
+import app.clapchat.shared.model.KeyframeTrack
+import app.clapchat.shared.model.Looks
+import app.clapchat.shared.model.TextStyle
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.Transform
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Pure translation of Clapchat's look (transform, crop, keyframes, colour, fades) into OpenChatCut
+ * `edit_item` fields. Kept apart from the MCP calls so the geometry is unit-tested.
+ *
+ * The timeline is set to "contain": OpenChatCut fits every clip inside the canvas, `transform.scale`
+ * multiplies that size and `x`/`y` move the clip's centre in percent of the canvas. (With "cover" it
+ * crops every clip, overlays included, to the canvas shape, which picture-in-picture cannot use.)
+ */
+class OccMapping(private val canvasW: Int, private val canvasH: Int, private val fps: Int) {
+
+    fun frames(us: Long): Int = (us * fps / 1_000_000.0).roundToInt()
+
+    /** The source as it is displayed (rotation metadata applied); 0 when unknown. */
+    data class Source(val width: Int, val height: Int)
+
+    /** Where and how big the clip is drawn, in OpenChatCut units. */
+    data class Placement(val x: Double, val y: Double, val scale: Double, val rotation: Double, val opacity: Double)
+
+    /**
+     * The placement that shows [t] of a source: the crop region is zoomed to fill the canvas and
+     * centred on the item's position; a quarter turn re-covers the canvas with the swapped sides.
+     * [contain] fits the item inside the canvas at scale 1 (overlays, clips on a blurred canvas);
+     * otherwise it covers the canvas like the main track does.
+     */
+    fun place(t: Transform, crop: Crop?, src: Source, contain: Boolean = false): Placement {
+        if (src.width <= 0 || src.height <= 0) return Placement(pct(t.x), pct(t.y), t.scale, t.rotation, t.opacity)
+        val w = canvasW.toDouble(); val h = canvasH.toDouble()
+        val sw = src.width.toDouble(); val sh = src.height.toDouble()
+        val g = Geometry.place(w, h, sw, sh, t, crop, contain)
+        return Placement((g.centerX / w - 0.5) * 100, (g.centerY / h - 0.5) * 100, g.scaleOverContained(w, h, sw, sh), g.rotation, g.opacity)
+    }
+
+    private fun pct(v: Double) = (v - 0.5) * 100
+
+    /**
+     * `transform` and `keyframes` for an item. Position, scale and rotation keyframes are sampled at
+     * the union of their times so the crop compensation stays exact while they animate.
+     */
+    fun visual(
+        out: JsonObjectBuilder,
+        t: Transform, crop: Crop?, keyframes: List<KeyframeTrack>, src: Source, lengthUs: Long,
+        volume: Double?, effects: List<Effect>, contain: Boolean = false,
+    ) {
+        val p = place(t, crop, src, contain)
+        out.putJsonObject("transform") {
+            put("x", round(p.x)); put("y", round(p.y)); put("scale", round(p.scale.coerceIn(0.05, 16.0)))
+            if (p.rotation != 0.0) put("rotation", round(p.rotation))
+            if (p.opacity != 1.0) put("opacity", round(p.opacity))
+        }
+        val geometric = setOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale, AnimatedProperty.Rotation)
+        val times = keyframes.filter { it.property in geometric }.flatMap { k -> k.keyframes.map { it.atUs } }.distinct().sorted()
+        val easingAt = keyframes.flatMap { it.keyframes }.associate { it.atUs to it.easing }
+        val volumeKeys = volumeKeyframes(keyframes, volume, effects, lengthUs)
+        val opacity = keyframes.firstOrNull { it.property == AnimatedProperty.Opacity }?.keyframes.orEmpty()
+        if (times.isEmpty() && volumeKeys.isEmpty() && opacity.isEmpty()) return
+        out.putJsonObject("keyframes") {
+            if (times.isNotEmpty()) {
+                val placed = times.map { at -> at to place(TimelineOps.transformAt(t, keyframes, at), crop, src, contain) }
+                fun series(key: String, v: (Placement) -> Double) = put(key, buildJsonArray {
+                    placed.forEach { (at, pl) -> add(buildJsonObject { put("frame", frames(at)); put("value", round(v(pl))); put("easing", easing(easingAt[at])) }) }
+                })
+                series("x") { it.x }; series("y") { it.y }; series("scale") { it.scale.coerceIn(0.05, 16.0) }
+                if (keyframes.any { it.property == AnimatedProperty.Rotation }) series("rotation") { it.rotation }
+            }
+            if (opacity.isNotEmpty()) put("opacity", buildJsonArray {
+                opacity.forEach { k -> add(buildJsonObject { put("frame", frames(k.atUs)); put("value", round(k.value.coerceIn(0.0, 1.0))); put("easing", easing(k.easing)) }) }
+            })
+            if (volumeKeys.isNotEmpty()) put("volume", buildJsonArray {
+                volumeKeys.forEach { (at, v) -> add(buildJsonObject { put("frame", frames(at)); put("value", round(v)); put("easing", "linear") }) }
+            })
+        }
+    }
+
+    /**
+     * Volume over the item: its own volume keyframes, or a ramp from an audio fade. OpenChatCut fades
+     * a video item's picture, not its sound, so sound fades become volume keyframes.
+     */
+    fun volumeKeyframes(keyframes: List<KeyframeTrack>, volume: Double?, effects: List<Effect>, lengthUs: Long): List<Pair<Long, Double>> {
+        keyframes.firstOrNull { it.property == AnimatedProperty.Volume }?.keyframes?.takeIf { it.isNotEmpty() }?.let { ks ->
+            return ks.map { it.atUs to it.value.coerceIn(0.0, 2.0) }
+        }
+        val fade = effects.filterIsInstance<AudioFadeEffect>().firstOrNull() ?: return emptyList()
+        val v = volume ?: return emptyList()
+        val fin = min(fade.inUs, lengthUs / 2); val fout = min(fade.outUs, lengthUs / 2)
+        val keys = mutableListOf<Pair<Long, Double>>()
+        if (fin > 0) { keys += 0L to 0.0; keys += fin to v } else keys += 0L to v
+        if (fout > 0) { keys += (lengthUs - fout) to v; keys += lengthUs to 0.0 } else keys += lengthUs to v
+        return keys.distinctBy { it.first }
+    }
+
+    /** `filters` and picture fades. Returns the library looks to add as effects. */
+    fun colour(out: JsonObjectBuilder, effects: List<Effect>): List<String> {
+        val look = Looks.combined(effects)
+        val c = look.color
+        if (!c.isNeutral) out.putJsonObject("filters") {
+            put("brightness", round(c.brightness)); put("contrast", round(c.contrast)); put("saturate", round(c.saturation))
+        }
+        effects.filterIsInstance<FadeEffect>().firstOrNull()?.let { f ->
+            if (f.inUs > 0) out.put("fadeInSeconds", round(f.inUs / 1e6))
+            if (f.outUs > 0) out.put("fadeOutSeconds", round(f.outUs / 1e6))
+        }
+        return libraryLooks(look)
+    }
+
+    /** OpenChatCut library effects that give the stylised part of a look; small amounts are left out. */
+    fun libraryLooks(look: Looks.Look): List<String> = buildList {
+        if (look.color.temperature >= LOOK_THRESHOLD) add("builtin:look-warm")
+        if (look.color.temperature <= -LOOK_THRESHOLD) add("builtin:look-cool")
+        if (look.sepia >= LOOK_THRESHOLD) add("builtin:fx-sepia")
+        if (look.vignette >= LOOK_THRESHOLD) add("builtin:fx-vignette")
+        if (look.grain >= LOOK_THRESHOLD) add("builtin:fx-film-grain")
+    }
+
+    /**
+     * A solid box behind a text, as an `edit_item` update body: OpenChatCut draws text with a soft
+     * shadow but no box, so the box is a cropped solid on the track below. Width is estimated from
+     * the characters (sans-serif averages about 0.56 em, bold a little more).
+     */
+    fun textBox(out: JsonObjectBuilder, text: String, style: TextStyle, t: Transform) {
+        val bg = style.background ?: return
+        val size = fontSize(style, t.scale).toDouble()
+        val em = if (style.bold) 0.6 else 0.55
+        val w = min(canvasW * 0.94, text.length * size * em + size * 0.9)
+        val h = size * 1.45
+        val cx = t.x * canvasW; val cy = t.y * canvasH
+        out.putJsonObject("transform") {
+            put("opacity", round(alpha(bg)))
+            putJsonObject("flexCrop") {
+                put("left", round((cx - w / 2).coerceIn(0.0, canvasW.toDouble())))
+                put("right", round((canvasW - cx - w / 2).coerceIn(0.0, canvasW.toDouble())))
+                put("top", round((cy - h / 2).coerceIn(0.0, canvasH.toDouble())))
+                put("bottom", round((canvasH - cy - h / 2).coerceIn(0.0, canvasH.toDouble())))
+            }
+        }
+    }
+
+    fun rgb(hex: String) = if (hex.length == 9) hex.substring(0, 7) else hex
+    fun alpha(hex: String) = if (hex.length == 9) hex.substring(7).toInt(16) / 255.0 else 1.0
+
+    fun fontSize(style: TextStyle, scale: Double): Int = (style.size * scale * canvasH).roundToInt().coerceAtLeast(8)
+
+    private fun easing(e: Easing?) = when (e) {
+        Easing.EaseIn -> "easeIn"; Easing.EaseOut -> "easeOut"; Easing.EaseInOut -> "easeInOut"; else -> "linear"
+    }
+
+    private fun round(v: Double) = (v * 1000).roundToInt() / 1000.0
+
+    companion object {
+        const val LOOK_THRESHOLD = 0.2
+        fun nearlyEqual(a: Double, b: Double) = abs(a - b) < 1e-6
+    }
+}

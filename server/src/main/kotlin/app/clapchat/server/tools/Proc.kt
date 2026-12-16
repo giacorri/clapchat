@@ -1,0 +1,62 @@
+package app.clapchat.server.tools
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import org.slf4j.LoggerFactory
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/** A tool step failed; [message] is shown to the user as is. */
+class ToolException(message: String, val code: String = app.clapchat.shared.api.ErrorCodes.TOOL_FAILED) : Exception(message)
+
+class ProcResult(val stdout: String, val stderr: String)
+
+/** Runs external programs (ffmpeg, Python) at low priority, streaming their output lines. */
+class Proc(private val config: ToolsConfig) {
+    private val log = LoggerFactory.getLogger(Proc::class.java)
+    private val niceAvailable by lazy {
+        runCatching { ProcessBuilder("nice", "-n", "0", "true").start().waitFor(5, TimeUnit.SECONDS) }.getOrDefault(false)
+    }
+
+    /**
+     * Runs [cmd]; [onStdout] and [onStderr] see every line as it comes. A non-zero exit throws
+     * [ToolException] with [failure] (or the last stderr line); cancelling the coroutine kills the process.
+     */
+    suspend fun run(
+        cmd: List<String>,
+        timeoutS: Long = config.timeoutSeconds,
+        failure: String? = null,
+        onStdout: (String) -> Unit = {},
+        onStderr: (String) -> Unit = {},
+    ): ProcResult = runInterruptible(Dispatchers.IO) {
+        val full = if (config.nice != null && niceAvailable) listOf("nice", "-n", config.nice.toString()) + cmd else cmd
+        log.debug("run {}", full.joinToString(" "))
+        val p = ProcessBuilder(full).start()
+        val out = StringBuilder()
+        val err = StringBuilder()
+        val errReader = thread(isDaemon = true) {
+            p.errorStream.bufferedReader().forEachLine { line ->
+                synchronized(err) { if (err.length < 64_000) err.appendLine(line) }
+                onStderr(line)
+            }
+        }
+        try {
+            p.inputStream.bufferedReader().forEachLine { line -> out.appendLine(line); onStdout(line) }
+            if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) throw ToolException("${cmd.first().substringAfterLast('/')} took longer than $timeoutS s")
+            errReader.join(5_000)
+        } finally {
+            if (p.isAlive) {
+                p.descendants().forEach { it.destroyForcibly() }
+                p.destroyForcibly()
+            }
+        }
+        if (p.exitValue() != 0) {
+            val last = synchronized(err) { err.lines().lastOrNull { it.isNotBlank() && !it.startsWith("PROGRESS") } }
+            log.warn("{} failed ({}): {}", cmd.first(), p.exitValue(), synchronized(err) { err.toString().takeLast(2000) })
+            // 137 = killed with SIGKILL, in practice by the kernel's out-of-memory killer.
+            if (p.exitValue() == 137) throw ToolException("The server ran out of memory. Try a shorter clip, or again when the server is less busy.")
+            throw ToolException(failure ?: "${cmd.first().substringAfterLast('/')} failed: ${last ?: "exit ${p.exitValue()}"}")
+        }
+        ProcResult(out.toString(), synchronized(err) { err.toString() })
+    }
+}

@@ -1,0 +1,31 @@
+# Clapchat companion server next to an OpenChatCut instance.
+# Copy .env.example to .env, fill it in, then: docker compose up -d
+# The phone needs to reach CLAPCHAT_PUBLIC_URL; OpenChatCut needs to read the media folder.
+name: clapchat
+services:
+  clapchat:
+    image: ${CLAPCHAT_IMAGE:-clapchat-server:latest}
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: clapchat
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      CLAPCHAT_DATA_DIR: /data
+      CLAPCHAT_MEDIA_DIR: /media
+    volumes:
+      - ${CLAPCHAT_DATA_PATH:-./data}:/data
+      # The same folder must be mounted into OpenChatCut, inside one of its AGENT_IMPORT_ROOTS,
+      # at the path given in OPENCHATCUT_MEDIA_DIR.
+      - ${CLAPCHAT_MEDIA_PATH:-./media}:/media
+    ports:
+      - "${CLAPCHAT_BIND:-0.0.0.0}:${CLAPCHAT_HOST_PORT:-8790}:8790"
+    networks:
+      - editor
+
+networks:
+  # The network OpenChatCut is on, so OPENCHATCUT_URL can use its container name.
+  editor:
+    external: true
+    name: ${OPENCHATCUT_NETWORK:-openchatcut_default}

@@ -1,0 +1,296 @@
+package app.clapchat.shared.api
+
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.CaptionPreset
+import app.clapchat.shared.model.Keyframe
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.SourceRange
+import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.model.Project
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** HTTP API v1 between the app and the companion server. Paths live here so both sides agree. */
+object ApiPaths {
+    const val VERSION = 1
+    const val BASE = "/api/v1"
+    const val INFO = "$BASE/info"
+    const val PROJECTS = "$BASE/projects"
+    const val UPLOADS = "$BASE/uploads"
+    const val ASSETS = "$BASE/assets"
+    const val EXPORTS = "$BASE/exports"
+    const val MCP = "/mcp"
+
+    fun project(id: String) = "$PROJECTS/$id"
+    fun projectExports(id: String) = "$PROJECTS/$id/exports"
+    fun upload(id: String) = "$UPLOADS/$id"
+    fun asset(id: String) = "$ASSETS/$id"
+    fun assetProxy(id: String) = "$ASSETS/$id/proxy"
+    fun assetThumbnail(id: String) = "$ASSETS/$id/thumbnail"
+    fun assetFilmstrip(id: String) = "$ASSETS/$id/filmstrip"
+    const val TOOLS = "$BASE/tools"
+    fun projectTools(id: String) = "$PROJECTS/$id/tools"
+    fun tool(id: String) = "$TOOLS/$id"
+    fun export(id: String) = "$EXPORTS/$id"
+    fun exportFile(id: String) = "$EXPORTS/$id/file"
+
+    /** Header carrying the byte offset of an upload chunk (and the server's offset in replies). */
+    const val UPLOAD_OFFSET = "Upload-Offset"
+    /** Header carrying the project revision a write is based on. */
+    const val BASE_REVISION = "Base-Revision"
+}
+
+@Serializable
+data class ServerInfo(
+    val name: String,
+    val version: String,
+    val apiVersion: Int,
+    val backend: BackendStatus,
+    /** Short side of the proxies the server makes, in pixels. */
+    val proxyShortSide: Int,
+    val mcpPath: String = ApiPaths.MCP,
+    /** Every address this server can be reached at, so a phone learns new ones without pairing again. */
+    val addresses: List<String> = emptyList(),
+    /** Server tools this server can run now; a tool missing here is hidden in the app. */
+    val tools: List<ToolKind> = emptyList(),
+)
+
+@Serializable
+data class BackendStatus(
+    val kind: String,
+    val ready: Boolean,
+    /** Plain-words state for the user, e.g. "OpenChatCut v0.2.18 reachable". */
+    val detail: String,
+)
+
+@Serializable
+data class ProjectSummary(
+    val id: String,
+    val name: String,
+    val updatedAt: Long,
+    val revision: Long,
+    val durationUs: Long,
+    val clipCount: Int,
+    val format: String,
+    /** First clip's asset, for a cover image. */
+    val coverAssetId: String? = null,
+)
+
+@Serializable
+enum class AssetState { @SerialName("uploading") Uploading, @SerialName("processing") Processing, @SerialName("ready") Ready, @SerialName("failed") Failed }
+
+@Serializable
+data class Asset(
+    val id: String,
+    val name: String,
+    val kind: MediaKind,
+    val size: Long,
+    val state: AssetState,
+    val durationUs: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val hasAudio: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
+data class CreateUpload(
+    /** Chosen by the app, so the timeline can use the clip before the upload ends. */
+    val assetId: String,
+    val name: String,
+    val size: Long,
+    val mimeType: String,
+)
+
+@Serializable
+data class UploadStatus(
+    val id: String,
+    val assetId: String,
+    val size: Long,
+    val offset: Long,
+    val complete: Boolean,
+)
+
+@Serializable
+data class ExportRequest(
+    /** Short side in pixels: 1080 gives 1080x1920 for 9:16. */
+    val shortSide: Int = 1080,
+    val fps: Int? = null,
+    /** Video bitrate in bits per second; null lets the backend choose. */
+    val videoBitrate: Long? = null,
+    /** Aim for a file about this big; it sets the bitrate from the length. */
+    val targetSizeBytes: Long? = null,
+)
+
+/** One-tap export settings. The backend renders at most 1080p; [ExportRequest] holds the details. */
+@Serializable
+enum class ExportPreset(val label: String, val request: ExportRequest) {
+    @SerialName("social") Social("Reels, Shorts, TikTok", ExportRequest(1080, 30, 12_000_000)),
+    @SerialName("smooth") Smooth("1080p 60 fps", ExportRequest(1080, 60, 20_000_000)),
+    @SerialName("youtube") YouTube("YouTube 1080p", ExportRequest(1080, 30, 16_000_000)),
+    @SerialName("small") Small("Small 720p", ExportRequest(720, 30, 4_000_000)),
+    @SerialName("whatsapp") Messaging("Under 16 MB", ExportRequest(720, 30, targetSizeBytes = 15_000_000)),
+}
+
+@Serializable
+enum class ExportState { @SerialName("queued") Queued, @SerialName("preparing") Preparing, @SerialName("rendering") Rendering, @SerialName("finishing") Finishing, @SerialName("done") Done, @SerialName("failed") Failed }
+
+@Serializable
+data class ExportJob(
+    val id: String,
+    val projectId: String,
+    val projectRevision: Long,
+    val state: ExportState,
+    /** 0..1 over the whole job. */
+    val progress: Double,
+    val etaSeconds: Long? = null,
+    /** Plain-words step, e.g. "Rendering 120 of 240 frames". */
+    val message: String = "",
+    val error: ApiError? = null,
+    val sizeBytes: Long? = null,
+    val durationUs: Long? = null,
+    val fileName: String? = null,
+    /** Non-fatal notes, e.g. "The OpenChatCut project could not be updated: open in a browser". */
+    val warnings: List<String> = emptyList(),
+    val createdAt: Long,
+)
+
+/**
+ * A server tool run on one clip (or the whole project). The server never edits the project itself:
+ * the app applies [ToolResult] as one undoable edit, exactly like a tap.
+ */
+@Serializable
+data class ToolRequest(
+    val tool: ToolKind,
+    /** The clip to work on; null for whole-project tools (captions over every clip). */
+    val clipId: String? = null,
+    /** Timeline time for freeze frames. */
+    val atUs: Long? = null,
+    /** Slow-motion factor (2 or 4), or silence threshold in dB for [ToolKind.CutSilences]. */
+    val factor: Double? = null,
+    /** Spoken language for captions and filler words ("it", "en"); null detects it. */
+    val language: String? = null,
+    val captionPreset: CaptionPreset = CaptionPreset.Classic,
+    /** Also cut filler words ("ehm", "uh") when cutting silences. */
+    val fillers: Boolean = false,
+)
+
+@Serializable
+enum class ToolState { @SerialName("queued") Queued, @SerialName("running") Running, @SerialName("done") Done, @SerialName("failed") Failed }
+
+@Serializable
+data class ToolJob(
+    val id: String,
+    val projectId: String,
+    val request: ToolRequest,
+    val state: ToolState,
+    val progress: Double = 0.0,
+    val message: String = "",
+    val error: ApiError? = null,
+    val result: ToolResult? = null,
+    val createdAt: Long,
+)
+
+/** What a tool produced, ready to become an edit. Only the fields of its kind are set. */
+@Serializable
+data class ToolResult(
+    /** A new file for the clip (reverse, flip, denoise, slow motion) or the still of a freeze frame. */
+    val asset: AssetRef? = null,
+    /** Source window of the clip on [asset]. */
+    val sourceInUs: Long = 0,
+    val sourceOutUs: Long = 0,
+    /** Speed for the clip on [asset]: 1 when the timing is baked into the file. */
+    val speed: Double? = null,
+    /** Source ranges to cut per clip id (silences, filler words). */
+    val cuts: Map<String, List<SourceRange>> = emptyMap(),
+    /** Captions in timeline time. */
+    val captions: List<Caption> = emptyList(),
+    /** Horizontal path of the frame per clip id, item-local times (automatic reframe). */
+    val reframe: Map<String, List<Keyframe>> = emptyMap(),
+    /** Scale that makes the reframed clip fill the frame (1 = fill as is). */
+    val reframeScale: Double = 1.0,
+    /** One line for the user, e.g. "Removed 14 s of silence in 9 places". */
+    val summary: String = "",
+)
+
+@Serializable
+data class Caption(val text: String, val startUs: Long, val endUs: Long, val words: List<app.clapchat.shared.model.Word> = emptyList())
+
+/** Every error body. [code] is stable for programs; [message] says what happened and what to do. */
+@Serializable
+data class ApiError(val code: String, val message: String)
+
+object ErrorCodes {
+    const val UNAUTHORIZED = "unauthorized"
+    const val NOT_FOUND = "not_found"
+    const val CONFLICT = "revision_conflict"
+    const val BAD_REQUEST = "bad_request"
+    const val ASSETS_NOT_READY = "assets_not_ready"
+    const val ASSET_FAILED = "asset_failed"
+    const val EMPTY_TIMELINE = "empty_timeline"
+    const val BACKEND_UNAVAILABLE = "backend_unavailable"
+    /** The editor holds the project (a browser tab is open on it): export tools are hidden. */
+    const val BACKEND_PROJECT_OPEN = "backend_project_open"
+    const val BACKEND_FAILED = "backend_failed"
+    const val TOOL_UNAVAILABLE = "tool_unavailable"
+    const val TOOL_FAILED = "tool_failed"
+    const val INTERNAL = "internal"
+}
+
+/** A saved project as the server returns it: the document plus the revision it now has. */
+@Serializable
+data class SavedProject(val project: Project)
+
+/**
+ * Payload of the pairing QR code and deep link: `clapchat://pair?url=...&url=...&token=...`. One server
+ * can be reachable at several addresses (home network, VPN, public URL); the app tries them all.
+ * A code with a single `url` (0.1) still reads.
+ */
+data class Pairing(val serverUrls: List<String>, val token: String) {
+    constructor(serverUrl: String, token: String) : this(listOf(serverUrl), token)
+
+    val serverUrl: String get() = serverUrls.first()
+
+    fun toUri(): String = "$SCHEME://pair?" + serverUrls.joinToString("&") { "url=${encode(it)}" } + "&token=${encode(token)}"
+
+    companion object {
+        const val SCHEME = "clapchat"
+
+        fun parse(uri: String): Pairing? {
+            val prefix = "$SCHEME://pair?"
+            if (!uri.startsWith(prefix)) return null
+            val params = uri.removePrefix(prefix).split('&').mapNotNull {
+                val i = it.indexOf('=')
+                if (i <= 0) null else it.substring(0, i) to decode(it.substring(i + 1))
+            }
+            val urls = params.filter { it.first == "url" }.map { it.second.trim().trimEnd('/') }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct()
+            val token = params.lastOrNull { it.first == "token" }?.second ?: return null
+            if (urls.isEmpty() || token.isBlank()) return null
+            return Pairing(urls, token)
+        }
+
+        private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+
+        private fun encode(s: String): String = buildString {
+            for (b in s.encodeToByteArray()) {
+                val c = (b.toInt() and 0xFF).toChar()
+                if (c in UNRESERVED) append(c) else append('%').append(((b.toInt() and 0xFF) + 0x100).toString(16).substring(1).uppercase())
+            }
+        }
+
+        private fun decode(s: String): String {
+            val out = ArrayList<Byte>()
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '%' && i + 2 <= s.lastIndex) {
+                    out += s.substring(i + 1, i + 3).toInt(16).toByte(); i += 3
+                } else {
+                    out.addAll((if (c == '+') " " else c.toString()).encodeToByteArray().toList()); i++
+                }
+            }
+            return out.toByteArray().decodeToString()
+        }
+    }
+}
