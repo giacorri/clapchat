@@ -1,8 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Clapchat: Cut video on your phone. Your server renders it.">
   <rect x="1" y="1" width="898" height="218" rx="14" fill="#161B22" stroke="#30363D" stroke-width="2"/>
-  <rect x="48" y="70" width="6" height="80" rx="3" fill="#4fc3f7"/>
+  <rect x="48" y="70" width="6" height="80" rx="3" fill="#DC7036"/>
   <text x="74" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="44" font-weight="700" fill="#E6EDF3">Clapchat</text>
   <text x="74" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" fill="#9198A1">Cut video on your phone. Your server renders it.</text>
-  <circle cx="760" cy="110" r="62" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.9"/><circle cx="798" cy="84" r="34" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.6"/><circle cx="714" cy="140" r="22" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.45"/>
-  <line x1="640" y1="182" x2="852" y2="182" stroke="#4fc3f7" stroke-width="2" opacity="0.5"/>
+  <g transform="translate(700,35) scale(0.1465)"><rect width="1024" height="1024" rx="232" fill="#000000"/><path fill="#DC7036" d="M176.86,420.91A4,4 0 0,0 181.46,426.3L760.96,294.46A4,4 0 0,0 763.78,292.06L814.14,167.09A4,4 0 0,0 809.54,161.7L230.04,293.54A4,4 0 0,0 227.22,295.94Z"/><path fill="#FFFFFF" fill-rule="evenodd" d="M443,770L714,770A132,132 0 0,0 846,638L846,488A26,26 0 0,0 820,462L204,462A26,26 0 0,0 178,488L178,638A132,132 0 0,0 234.44,746.24L196.24,899.02A9,9 0 0,0 209.58,908.94ZM333,543.93A20,20 0 0,1 362.22,526.18L512,604L661.78,526.18A20,20 0 0,1 691,543.93L691,686.07A20,20 0 0,1 661.78,703.82L512,626L362.22,703.82A20,20 0 0,1 333,686.07Z"/></g>
 </svg>
