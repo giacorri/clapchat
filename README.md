@@ -77,8 +77,8 @@ Every server tool is an ordinary edit: it shows up on the timeline and undo take
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg?v=3">
-  <img src="docs/readme/how-it-works-light.svg?v=3" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone. AI agents (the in-app chat, Claude Code, Codex) edit the same timeline over MCP, and the phone shows each edit live." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg?v=4">
+  <img src="docs/readme/how-it-works-light.svg?v=4" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone. AI agents (the in-app chat, Claude Code, Codex) edit the same timeline over MCP, and the phone shows each edit live." width="900">
 </picture>
 
 The app and the server share one project model, so timeline rules (trim limits, transitions, speed) are the
