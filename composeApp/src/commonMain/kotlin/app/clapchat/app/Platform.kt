@@ -60,8 +60,11 @@ interface Platform {
     /** Opens the system picker; [onPicked] gets the chosen media, described. */
     fun pickMedia(kinds: Set<MediaKind>, onPicked: (List<LocalMedia>) -> Unit)
 
-    /** Opens the QR scanner; [onResult] gets the scanned text or null if cancelled. */
-    fun scanQr(onResult: (String?) -> Unit)
+    /** Asks for the camera if needed, then opens the QR scanner. */
+    fun scanQr(onResult: (ScanResult) -> Unit)
+
+    /** Opens this app's page in the system settings, where a denied permission can be granted. */
+    fun openAppSettings()
 
     /** Queues a background, resumable upload; it finds the address that answers by itself. */
     fun upload(settings: ServerSettings, assetId: String, media: LocalMedia)
@@ -95,3 +98,10 @@ interface PreviewPlayer {
 }
 
 data class MediaSource(val uri: String, val headers: Map<String, String> = emptyMap(), val isImage: Boolean = false)
+
+sealed interface ScanResult {
+    data class Scanned(val text: String) : ScanResult
+    data object Cancelled : ScanResult
+    data object NoCameraPermission : ScanResult
+    data object NoCamera : ScanResult
+}

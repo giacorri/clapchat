@@ -6,6 +6,7 @@ import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.Pairing
+import app.clapchat.shared.api.PairingRead
 import app.clapchat.shared.api.ProjectSummary
 import app.clapchat.shared.api.Reach
 import app.clapchat.shared.api.ClapchatClient
@@ -161,7 +162,10 @@ class AppModel(val platform: Platform) {
     }
 
     fun pairFromUri(uri: String, onResult: (Result<ServerInfo>) -> Unit) {
-        val p = Pairing.parse(uri) ?: return onResult(Result.failure(Exception("That code is not a Clapchat pairing code.")))
+        val p = when (val read = Pairing.read(uri)) {
+            is PairingRead.Ok -> read.pairing
+            is PairingRead.Bad -> return onResult(Result.failure(Exception(read.problem.message)))
+        }
         scope.launch { onResult(testAndPair(p.serverUrls, p.token)) }
     }
 

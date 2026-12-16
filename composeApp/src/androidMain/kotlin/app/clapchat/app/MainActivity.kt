@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         // Light icons on the dark UI, transparent bars.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
-        val model = AppModel(AndroidPlatform(this))
+        val model = AppModel(AndroidPlatform(this, onLateScan = { pairUri = it }))
         pairUri = intent?.dataString
         setContent {
             App(model, pairUri, onPairUriConsumed = { pairUri = null }) { enabled, onBack -> BackHandler(enabled, onBack) }

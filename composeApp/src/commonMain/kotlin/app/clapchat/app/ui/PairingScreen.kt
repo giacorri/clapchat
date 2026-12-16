@@ -1,6 +1,10 @@
 package app.clapchat.app.ui
 
 import app.clapchat.app.generated.*
+import app.clapchat.app.ScanResult
+import app.clapchat.shared.api.Pairing
+import app.clapchat.shared.api.PairingProblem
+import app.clapchat.shared.api.PairingRead
 import app.clapchat.shared.api.Reach
 
 import androidx.compose.animation.AnimatedVisibility
@@ -10,6 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,12 +38,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import app.clapchat.app.AppModel
 import app.clapchat.app.generated.Res
 import app.clapchat.app.generated.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
@@ -56,14 +65,39 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
     val scope = rememberCoroutineScope()
     val settings by model.settings.collectAsState()
     val forgotten by model.forgotten.collectAsState()
-    var manual by remember { mutableStateOf(false) }
-    var url by remember { mutableStateOf(settings.url) }
+    // Saveable: the app can be recreated behind the scanner, and the form must survive it.
+    var manual by rememberSaveable { mutableStateOf(false) }
+    var url by rememberSaveable { mutableStateOf(settings.url) }
     var token by remember { mutableStateOf(settings.token) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(initialError) }
+    var error by rememberSaveable { mutableStateOf(initialError) }
+    // A deep link (or a scan that outlived its screen) is read after this screen first shows: take its error late.
+    LaunchedEffect(initialError) { if (initialError != null) error = initialError }
+    var errorAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    // In landscape the message sits below the fold: scroll to it, or it looks like nothing happened.
+    val errorInView = remember { BringIntoViewRequester() }
+    LaunchedEffect(error) { if (error != null) { delay(Motion.MEDIUM.toLong()); errorInView.bringIntoView() } }
+    val cameraDenied = stringResource(Res.string.pair_camera_denied)
+    val noCamera = stringResource(Res.string.pair_no_camera)
+
+    fun onScan(result: ScanResult) {
+        errorAction = null
+        when (result) {
+            ScanResult.Cancelled -> {}
+            ScanResult.NoCamera -> { error = noCamera; manual = true }
+            ScanResult.NoCameraPermission -> { error = cameraDenied; errorAction = { model.platform.openAppSettings() }; manual = true }
+            is ScanResult.Scanned -> {
+                val read = Pairing.read(result.text)
+                // A bare server address is half of what pairing needs: put it in the form, the token goes next to it.
+                if (read is PairingRead.Bad && read.problem == PairingProblem.WebAddress) { url = result.text.trim(); manual = true }
+                busy = true; error = null
+                model.pairFromUri(result.text) { r -> busy = false; r.fold({ onPaired() }, { error = it.message }) }
+            }
+        }
+    }
 
     fun connect(u: String, t: String) {
-        busy = true; error = null
+        busy = true; error = null; errorAction = null
         scope.launch {
             model.testAndPair(u.split(',', ' ', '\n'), t).fold({ onPaired() }, { error = it.message })
             busy = false
@@ -86,13 +120,18 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
         Text(stringResource(Res.string.pair_body), style = Type.caption)
         Spacer(Modifier.height(20.dp))
         PrimaryButton(stringResource(Res.string.pair_scan), icon = Icons.Scan, modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
-            model.platform.scanQr { text ->
-                if (text != null) { busy = true; model.pairFromUri(text) { r -> busy = false; r.fold({ onPaired() }, { error = it.message }) } }
-            }
+            model.platform.scanQr(::onScan)
         })
         Spacer(Modifier.height(10.dp))
         SecondaryButton(stringResource(Res.string.pair_manual), icon = Icons.Server, modifier = Modifier.fillMaxWidth(), onClick = { manual = !manual })
 
+        // Right under the buttons, so it is on screen even when the form below opens.
+        AnimatedVisibility(error != null) {
+            Banner(
+                error.orEmpty(), Modifier.padding(top = 16.dp).fillMaxWidth().bringIntoViewRequester(errorInView), color = Palette.danger,
+                action = errorAction?.let { stringResource(Res.string.pair_open_settings) }, onAction = { errorAction?.invoke() },
+            )
+        }
         AnimatedVisibility(manual, enter = expandVertically(Motion.snappy()) + fadeIn(), exit = shrinkVertically(Motion.snappy()) + fadeOut()) {
             Column(Modifier.padding(top = 16.dp)) {
                 Field(url, { url = it }, stringResource(Res.string.pair_url), stringResource(Res.string.pair_url_hint), KeyboardType.Uri)
@@ -105,9 +144,6 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
                     onClick = { connect(url, token) },
                 )
             }
-        }
-        AnimatedVisibility(error != null) {
-            Banner(error.orEmpty(), Modifier.padding(top = 16.dp).fillMaxWidth(), color = Palette.danger)
         }
         AnimatedVisibility(forgotten != null && !settings.paired) {
             Banner(

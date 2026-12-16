@@ -38,6 +38,12 @@
             </intent-filter>
         </activity>
 
+        <!-- The library forces landscape, which rotates the screen and recreates the app behind the scanner. -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="screenOrientation" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

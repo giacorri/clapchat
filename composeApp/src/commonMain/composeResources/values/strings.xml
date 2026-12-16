@@ -15,6 +15,9 @@
     <string name="pair_connect">Connect</string>
     <string name="pair_connecting">Connecting…</string>
     <string name="pair_ok">Connected to %1$s</string>
+    <string name="pair_camera_denied">Clapchat needs the camera to read the code, and it is not allowed. Allow Camera in the app settings, or enter the server by hand below.</string>
+    <string name="pair_no_camera">This device has no camera to read the code. Enter the server address and token by hand below.</string>
+    <string name="pair_open_settings">Settings</string>
 
     <!-- Projects -->
     <string name="projects_title">Projects</string>

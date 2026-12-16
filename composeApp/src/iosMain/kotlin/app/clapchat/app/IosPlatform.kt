@@ -50,7 +50,8 @@ class IosPlatform : Platform {
     override fun deleteFile(name: String) { files.remove(name); defaults.removeObjectForKey("file:$name") }
 
     override fun pickMedia(kinds: Set<MediaKind>, onPicked: (List<LocalMedia>) -> Unit) = Unit // TODO: PHPickerViewController
-    override fun scanQr(onResult: (String?) -> Unit) = onResult(null) // TODO: AVCaptureMetadataOutput
+    override fun scanQr(onResult: (ScanResult) -> Unit) = onResult(ScanResult.NoCamera) // TODO: AVCaptureMetadataOutput
+    override fun openAppSettings() {}
     override fun upload(settings: ServerSettings, assetId: String, media: LocalMedia) = Unit // TODO: background URLSession
     override val uploads: StateFlow<Map<String, UploadProgress>> = MutableStateFlow(emptyMap())
     override suspend fun saveExportToGallery(client: ClapchatClient, exportId: String, fileName: String, progress: (Float) -> Unit): String =

@@ -258,18 +258,27 @@ data class Pairing(val serverUrls: List<String>, val token: String) {
     companion object {
         const val SCHEME = "clapchat"
 
-        fun parse(uri: String): Pairing? {
-            val prefix = "$SCHEME://pair?"
-            if (!uri.startsWith(prefix)) return null
-            val params = uri.removePrefix(prefix).split('&').mapNotNull {
+        fun parse(uri: String): Pairing? = (read(uri) as? PairingRead.Ok)?.pairing
+
+        /** Reads a scanned code or a deep link, saying what is wrong when it is not a usable pairing. */
+        fun read(text: String): PairingRead {
+            val t = text.trim()
+            if (t.isEmpty()) return PairingRead.Bad(PairingProblem.Empty)
+            val scheme = t.substringBefore("://", "").lowercase()
+            if (scheme == "http" || scheme == "https") return PairingRead.Bad(PairingProblem.WebAddress)
+            val rest = t.substringAfter("://")
+            if (!rest.startsWith("pair?")) return PairingRead.Bad(PairingProblem.NotPairing)
+            if (scheme != SCHEME) return PairingRead.Bad(PairingProblem.OldCode)
+            val params = rest.removePrefix("pair?").split('&').mapNotNull {
                 val i = it.indexOf('=')
                 if (i <= 0) null else it.substring(0, i) to decode(it.substring(i + 1))
             }
             val urls = params.filter { it.first == "url" }.map { it.second.trim().trimEnd('/') }
                 .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct()
-            val token = params.lastOrNull { it.first == "token" }?.second ?: return null
-            if (urls.isEmpty() || token.isBlank()) return null
-            return Pairing(urls, token)
+            val token = params.lastOrNull { it.first == "token" }?.second?.trim().orEmpty()
+            if (urls.isEmpty()) return PairingRead.Bad(PairingProblem.NoAddress)
+            if (token.isEmpty()) return PairingRead.Bad(PairingProblem.NoToken)
+            return PairingRead.Ok(Pairing(urls, token))
         }
 
         private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
@@ -295,4 +304,19 @@ data class Pairing(val serverUrls: List<String>, val token: String) {
             return out.toByteArray().decodeToString()
         }
     }
+}
+
+sealed interface PairingRead {
+    data class Ok(val pairing: Pairing) : PairingRead
+    data class Bad(val problem: PairingProblem) : PairingRead
+}
+
+/** Why a scanned code cannot pair the phone, in words that say what to do next. */
+enum class PairingProblem(val message: String) {
+    Empty("The code was read but holds nothing. Scan it again, closer and steady, or tap Enter by hand."),
+    WebAddress("This code holds a web address, not a Clapchat pairing code. Scan the code your Clapchat server prints, or tap Enter by hand."),
+    OldCode("This pairing code was made by an older version of the server. Print a new one with clapchat-server pair, then scan it."),
+    NoAddress("This pairing code has no server address the phone can use. Set CLAPCHAT_PUBLIC_URLS on the server, print a new code and scan it."),
+    NoToken("This pairing code has no token, so the server would refuse the phone. Print a new code on the server and scan it."),
+    NotPairing("This is not a Clapchat pairing code. Scan the code your Clapchat server prints, or tap Enter by hand."),
 }

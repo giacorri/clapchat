@@ -1,8 +1,10 @@
 package app.clapchat.app
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -10,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Size
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
@@ -17,12 +20,14 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.clapchat.shared.api.Addresses
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.MediaKind
+import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import io.ktor.client.HttpClient
@@ -43,7 +48,11 @@ fun probe(http: okhttp3.OkHttpClient, url: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 /** The Android side of [Platform]. Lives as long as the activity; launchers are registered at creation. */
-class AndroidPlatform(private val activity: ComponentActivity) : Platform {
+class AndroidPlatform(
+    private val activity: ComponentActivity,
+    /** Gets a scan whose screen is gone: the activity was recreated while the scanner was open. */
+    private val onLateScan: (String) -> Unit = {},
+) : Platform {
     private val context: Context = activity.applicationContext
     private val prefs = context.getSharedPreferences("clapchat", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -105,8 +114,22 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         activity.registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris -> deliver(uris) }
     private val audioPicker: ActivityResultLauncher<Array<String>> =
         activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> deliver(listOfNotNull(uri)) }
-    private var onScanned: ((String?) -> Unit)? = null
-    private val scanner = activity.registerForActivityResult(ScanContract()) { r -> onScanned?.invoke(r.contents); onScanned = null }
+    private var onScanned: ((ScanResult) -> Unit)? = null
+    private val scanner = activity.registerForActivityResult(ScanContract()) { r ->
+        val result = when {
+            r.contents != null -> ScanResult.Scanned(r.contents)
+            r.originalIntent?.hasExtra(Intents.Scan.MISSING_CAMERA_PERMISSION) == true -> ScanResult.NoCameraPermission
+            else -> ScanResult.Cancelled
+        }
+        val cb = onScanned
+        onScanned = null
+        // Never the text: a pairing code carries the token.
+        android.util.Log.i("ClapchatScan", "result=${result::class.simpleName} chars=${r.contents?.length ?: 0} screenAlive=${cb != null}")
+        if (cb != null) cb(result) else if (result is ScanResult.Scanned) onLateScan(result.text)
+    }
+    private val cameraPermission = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchScanner() else { onScanned?.invoke(ScanResult.NoCameraPermission); onScanned = null }
+    }
 
     private fun deliver(uris: List<Uri>) {
         val cb = onPicked ?: return
@@ -124,9 +147,23 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         else visualPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
     }
 
-    override fun scanQr(onResult: (String?) -> Unit) {
+    override fun scanQr(onResult: (ScanResult) -> Unit) {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return onResult(ScanResult.NoCamera)
         onScanned = onResult
-        scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Scan the code printed by your Clapchat server"))
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchScanner()
+        else cameraPermission.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun launchScanner() {
+        val options = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false)
+            .setPrompt("Scan the code printed by your Clapchat server")
+        DebugScan.activity(context)?.let { options.setCaptureActivity(it) }
+        scanner.launch(options)
+    }
+
+    override fun openAppSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+        runCatching { activity.startActivity(intent) }
     }
 
     /** Reads what the timeline needs to show the clip before the server has it. */
