@@ -6,7 +6,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.animation.core.AnimationVector1D
-import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -164,6 +164,8 @@ fun Timeline(
     val playhead by rememberUpdatedState(playheadUs)
     val selected by rememberUpdatedState(selectedId)
     val fling = remember { Animatable(0f) }
+    // The platform's own fling curve, so the timeline glides like any native list.
+    val flingDecay = rememberSplineBasedDecay<Float>()
 
     val clips = TimelineOps.clips(project)
     val total = TimelineOps.totalDurationUs(project)
@@ -319,10 +321,10 @@ fun Timeline(
                                     1 -> {
                                         val v = tracker.calculateVelocity().x
                                         actions.scrubEnd()
-                                        if (abs(v) > 200f) scope.launch {
+                                        if (abs(v) > 50f) scope.launch {
                                             fling.snapTo(0f)
                                             val base = playhead
-                                            fling.animateDecay(-v, exponentialDecay(1.6f)) {
+                                            fling.animateDecay(-v, flingDecay) {
                                                 scrubTo(base + (value / pxPerUs).toLong())
                                             }
                                             actions.gestureEnd()
