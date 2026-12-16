@@ -1,0 +1,85 @@
+package app.clapchat.app
+
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.TimelineOps
+import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * The app on a real phone against a real server: pair, import a clip, edit it, export it to the
+ * gallery. Opt-in and never in CI: it runs only when the server is given as instrumentation arguments
+ * (see docs/TESTING.md), so a plain connectedAndroidTest without them does nothing here.
+ */
+@RunWith(AndroidJUnit4::class)
+class PhoneEndToEndTest {
+    private val args = InstrumentationRegistry.getArguments()
+    private val url: String? = args.getString("clapchatUrl")
+    private val token: String? = args.getString("clapchatToken")
+
+    @Test fun pairImportEditExportToGallery() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // The platform registers its pickers, which Android allows only before the activity starts.
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+
+        // 1. Pair.
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+
+        // 2. Import a 3 s clip shipped with the test, as the picker would hand it over.
+        val file = File(target.cacheDir, "e2e-clip.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("e2e-clip.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val media = LocalMedia(Uri.fromFile(file).toString(), "e2e-clip.mp4", "video/mp4", file.length(), MediaKind.Video, 3_000_000, 320, 568, true)
+        val project = app.newProject("End-to-end ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        try {
+            editor.addMedia(listOf(media), null)
+            val assetId = editor.project.assets.single().id
+            waitFor(120_000, "upload") { platform.uploads.value[assetId]?.done == true }
+            assertTrue(platform.uploads.value[assetId]?.failed != true, "upload failed: ${platform.uploads.value[assetId]?.error}")
+
+            // 3. Edit: split at 1 s and drop the first part.
+            editor.edit { TimelineOps.split(it, 1_000_000) }
+            editor.edit { TimelineOps.delete(it, TimelineOps.clips(it).first().id) }
+            assertEquals(2_000_000, TimelineOps.totalDurationUs(editor.project))
+
+            // 4. Export to the gallery.
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val size = target.contentResolver.openFileDescriptor(Uri.parse(saved.uri), "r")!!.use { it.statSize }
+            assertTrue(size > 10_000, "the saved video is $size bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
+            app.deleteProject(project.id)
+            file.delete()
+            scenario.close()
+        }
+    }
+
+    private fun waitFor(timeoutMs: Long, what: String, done: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (!done()) {
+            if (System.currentTimeMillis() > end) fail("$what did not finish in ${timeoutMs / 1000} s")
+            Thread.sleep(500)
+        }
+    }
+}

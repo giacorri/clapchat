@@ -1,0 +1,199 @@
+package app.clapchat.app.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.clapchat.app.testing.EditorRobot
+import app.clapchat.app.testing.FakePlatform
+import app.clapchat.app.testing.Fixtures
+import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.model.TimelineOps
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.math.abs
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * Every gesture row of the feature map as a real touch on the real editor: the test injects the
+ * pointer events and checks what the user would see or what the editor stored.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(qualifiers = "w360dp-h760dp-mdpi")
+class EditorGesturesTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val platform = FakePlatform()
+    private val robot = EditorRobot(rule, platform, "p1")
+
+    private fun clips() = TimelineOps.clips(robot.project)
+    private fun near(expected: Long, actual: Long, tolerance: Long = 20_000) =
+        assertTrue(abs(expected - actual) <= tolerance, "expected $expected ± $tolerance, was $actual")
+
+    @Test fun CC_GEST_01_tapSelectsAClipAndTapAgainDeselects() {
+        robot.open(Fixtures.threeClips())
+        rule.onNodeWithText("Split").assertDoesNotExist()
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithText("Split").assertIsDisplayed()
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithText("Split").assertDoesNotExist()
+        rule.onNodeWithText("Add").assertIsDisplayed()
+    }
+
+    @Test fun CC_GEST_02_draggingTheLeftEdgeTrimsTheStart() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        // The left edge of the first clip sits under the playhead; drag it one second to the right.
+        robot.timeline().performTouchInput {
+            down(Offset(centerX + 4f, robot.mainLaneY))
+            repeat(8) { moveBy(Offset(robot.pxPerSecond / 8, 0f), delayMillis = 30) }
+            up()
+        }
+        val a = clips()[0]
+        near(1 * SECOND, a.sourceInUs)
+        near(3 * SECOND, a.durationUs)
+        assertEquals(4 * SECOND, a.sourceOutUs)
+    }
+
+    @Test fun CC_GEST_03_draggingATextsRightEdgeChangesItsLength() {
+        robot.open(Fixtures.threeClips())
+        robot.tool("Text")
+        rule.onNodeWithContentDescription("Keep changes").performClick()
+        val text = TimelineOps.textItems(robot.project).single()
+        // Bring the text's end on screen, select it on its lane (the first under the clips), drag its end.
+        robot.scrubBy(-2 * robot.pxPerSecond, y = 5f)
+        val playhead = platform.players.single().seeks.last()
+        robot.timeline().performTouchInput { click(Offset(with(robot) { xAt(text.startUs + text.durationUs / 2, playhead) }, robot.laneY(0))) }
+        rule.onNodeWithText("Edit").assertIsDisplayed()
+        robot.timeline().performTouchInput {
+            down(Offset(with(robot) { xAt(text.startUs + text.durationUs, playhead) }, robot.laneY(0)))
+            repeat(6) { moveBy(Offset(-robot.pxPerSecond / 6, 0f), delayMillis = 30) }
+            up()
+        }
+        val after = TimelineOps.textItems(robot.project).single()
+        assertEquals(text.startUs, after.startUs)
+        near(text.durationUs - SECOND, after.durationUs)
+    }
+
+    @Test fun CC_GEST_04_longPressThenDragReordersTheClips() {
+        robot.open(Fixtures.threeClips())
+        robot.timeline().performTouchInput { down(Offset(centerX + robot.pxPerSecond, robot.mainLaneY)) }
+        rule.mainClock.advanceTimeBy(1_000)
+        // Clips turn into 56 dp squares 6 dp apart: two slots to the right is 124 dp.
+        robot.timeline().performTouchInput {
+            repeat(4) { moveBy(Offset(31f * density, 0f), delayMillis = 40) }
+            up()
+        }
+        assertEquals(listOf("b", "c", "a"), clips().map { it.assetId })
+        assertTrue(HapticFeedbackType.LongPress in robot.haptics.ticks)
+    }
+
+    @Test fun CC_GEST_05_pinchingTheTimelineZoomsIt() {
+        robot.open(Fixtures.threeClips())
+        robot.timeline().performTouchInput {
+            pinch(Offset(centerX - 30f, robot.mainLaneY), Offset(centerX - 90f, robot.mainLaneY),
+                Offset(centerX + 30f, robot.mainLaneY), Offset(centerX + 90f, robot.mainLaneY), durationMillis = 400)
+        }
+        // Three times the zoom: the same finger travel now moves the playhead a third as far.
+        robot.scrubBy(-270f)
+        near(1_250_000, platform.players.single().seeks.last(), 60_000)
+    }
+
+    @Test fun CC_GEST_06_pinchAndDragOnThePreviewZoomAndMoveTheSelectedClip() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        robot.preview().performTouchInput {
+            pinch(center - Offset(20f, 0f), center - Offset(60f, 0f), center + Offset(20f, 0f), center + Offset(60f, 0f), durationMillis = 400)
+        }
+        // Fingers three times as far apart; the gesture only starts zooming past the touch slop.
+        val zoomed = clips()[0].transform
+        assertTrue(zoomed.scale in 1.8..3.0, "scale ${zoomed.scale}")
+        robot.preview().performTouchInput {
+            down(center); repeat(5) { moveBy(Offset(10f, 0f), delayMillis = 30) }; up()
+        }
+        assertTrue(clips()[0].transform.x > zoomed.x + 0.05, "x ${clips()[0].transform.x}")
+    }
+
+    @Test fun CC_GEST_07_draggingTheTimelineScrubsUnderTheFixedPlayhead() {
+        robot.open(Fixtures.threeClips())
+        rule.onNodeWithText("0:00.0 / 0:12.0").assertIsDisplayed()
+        robot.scrubBy(-270f)
+        rule.onNodeWithText("0:03.7 / 0:12.0").assertIsDisplayed()
+        near(3_750_000, platform.players.single().seeks.last(), 30_000)
+        robot.scrubBy(135f)
+        rule.onNodeWithText("0:01.8 / 0:12.0").assertIsDisplayed()
+    }
+
+    @Test fun CC_GEST_08_crossingAClipEdgeTicksAndTheTrimEdgeSnapsToThePlayhead() {
+        robot.open(Fixtures.threeClips())
+        robot.scrubBy(-324f, from = 350f) // 4.5 s, across the cut at 4 s
+        assertTrue(HapticFeedbackType.SegmentTick in robot.haptics.ticks)
+        robot.scrubBy(108f, from = 100f) // back to 3 s
+        val playhead = platform.players.single().seeks.last()
+        near(3 * SECOND, playhead)
+        robot.haptics.ticks.clear()
+        robot.tapClipAt(2 * SECOND, playheadUs = 3 * SECOND)
+        // The first clip ends one second right of the playhead; drag that edge to 6 px from it.
+        robot.timeline().performTouchInput {
+            down(Offset(with(robot) { xAt(4 * SECOND, 3 * SECOND) } - 4f, robot.mainLaneY))
+            repeat(6) { moveBy(Offset(-11f, 0f), delayMillis = 30) }
+            up()
+        }
+        assertEquals(playhead, clips()[0].durationUs)
+        assertTrue(HapticFeedbackType.SegmentTick in robot.haptics.ticks)
+    }
+
+    @Test fun CC_GEST_09_backClosesAToolPanelKeepingItsChange() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Speed")
+        rule.onNodeWithTag(TestTags.PANEL).assertIsDisplayed()
+        rule.onNodeWithText("2x").performClick()
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithTag(TestTags.PANEL).assertDoesNotExist()
+        rule.onNodeWithTag(TestTags.TIMELINE).assertIsDisplayed()
+        assertEquals(2.0, clips()[0].speed)
+    }
+
+    @Test fun CC_GEST_09_swipingTheExportSheetDownClosesIt() {
+        robot.open(Fixtures.threeClips())
+        rule.onNodeWithText("Export").performClick()
+        rule.onNodeWithText("Export video").assertIsDisplayed()
+        rule.onNodeWithText("Rendered on your server, saved to your gallery.").performTouchInput { swipeDown(endY = bottom + 700f, durationMillis = 200) }
+        rule.onNodeWithText("Export video").assertDoesNotExist()
+    }
+
+    @Test fun CC_GEST_11_swipingTheToolbarRevealsTheLastTools() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithText("Delete").assertIsNotDisplayed()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        rule.onNodeWithText("Delete").assertIsDisplayed().performClick()
+        assertEquals(listOf("b", "c"), clips().map { it.assetId })
+    }
+
+    @Test fun CC_GEST_12_aToolPanelTakesTheTimelinesPlaceAndThePictureStays() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Adjust")
+        rule.onNodeWithTag(TestTags.PANEL).assertIsDisplayed()
+        rule.onNodeWithTag(TestTags.PREVIEW).assertIsDisplayed()
+        rule.onNodeWithTag(TestTags.TIMELINE).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Keep changes").performClick()
+        rule.onNodeWithTag(TestTags.TIMELINE).assertIsDisplayed()
+    }
+}

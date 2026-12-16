@@ -1,0 +1,374 @@
+package app.clapchat.app.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.clapchat.app.testing.EditorRobot
+import app.clapchat.app.testing.FakePlatform
+import app.clapchat.app.testing.FakeServer
+import app.clapchat.app.testing.Fixtures
+import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.api.Caption
+import app.clapchat.shared.model.SourceRange
+import app.clapchat.shared.api.ToolResult
+import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.FilterEffect
+import app.clapchat.shared.model.FilterLook
+import app.clapchat.shared.model.Keyframe
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.model.TransitionKind
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * The feature rows of the feature map through the editor's own controls: tap the tool, use its
+ * panel, check the stored project. Server tools go through an in-memory server whose answer the test
+ * sets, so the whole path (request, wait, undoable edit) runs.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(qualifiers = "w360dp-h760dp-mdpi")
+class EditorFeaturesTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private fun editor(server: FakeServer? = null): EditorRobot {
+        val project = Fixtures.threeClips()
+        server?.projects?.put(project.id, project)
+        val robot = EditorRobot(rule, FakePlatform(server), project.id)
+        if (server != null) robot.connect()
+        robot.open(project)
+        return robot
+    }
+
+    private fun EditorRobot.clips() = TimelineOps.clips(project)
+    private fun EditorRobot.keep() = rule.onNodeWithContentDescription("Keep changes").performClick()
+    private fun EditorRobot.selectFirst() = tapClipAt(1 * SECOND)
+
+    // --- 1. Editing basics
+
+    @Test fun CC_EDIT_01_splitCutsTheSelectedClipAtThePlayhead() = with(editor()) {
+        scrubBy(-2 * pxPerSecond, y = 5f)
+        val playhead = platform.players.single().seeks.last()
+        tapClipAt(1 * SECOND, playheadUs = playhead)
+        tool("Split")
+        assertEquals(listOf("a", "a", "b", "c"), clips().map { it.assetId })
+        assertEquals(playhead, clips()[0].durationUs)
+    }
+
+    @Test fun CC_EDIT_04_speedPanelSetsTheClipSpeed() = with(editor()) {
+        selectFirst()
+        tool("Speed")
+        rule.onNodeWithText("2x").performClick()
+        // The chip, not the big readout that now also says 2x.
+        rule.onNode(androidx.compose.ui.test.hasText("2x") and androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Selected)).assertIsSelected()
+        keep()
+        assertEquals(2.0, clips()[0].speed)
+        assertEquals(2 * SECOND, clips()[0].durationUs)
+    }
+
+    @Test fun CC_EDIT_06_freezeAsksTheServerForTheStillAndInsertsIt() {
+        val server = FakeServer(tools = listOf(ToolKind.Freeze))
+        server.toolResult = { req, _ -> ToolResult(asset = AssetRef("still", "still.jpg", MediaKind.Image, 0, 1920, 1080, false)).takeIf { req.tool == ToolKind.Freeze } }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Freeze")
+            awaitProject { p -> TimelineOps.clips(p).any { it.assetId == "still" } }
+            assertEquals(ToolKind.Freeze, server.toolRequests.single().tool)
+            assertEquals(TimelineOps.FREEZE_DEFAULT_US, clips().first { it.assetId == "still" }.durationUs)
+        }
+    }
+
+    @Test fun CC_EDIT_07_reverseReplacesTheClipWithTheServersReversedCopy() {
+        val server = FakeServer(tools = listOf(ToolKind.Reverse))
+        server.toolResult = { req, _ -> ToolResult(asset = AssetRef("a-rev", "a-rev.mp4", MediaKind.Video, 4 * SECOND, 1920, 1080, true), sourceInUs = 0, sourceOutUs = 4 * SECOND) }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Reverse")
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-rev" }
+            assertEquals(clips()[0].id, server.toolRequests.single().clipId)
+            // One undoable step: undo brings the original back.
+            rule.onNodeWithContentDescription("Undo").performClick()
+            assertEquals("a", clips()[0].assetId)
+        }
+    }
+
+    @Test fun CC_EDIT_08_volumePanelMutesTheClip() = with(editor()) {
+        selectFirst()
+        tool("Volume")
+        rule.onNodeWithText("Mute").performClick()
+        keep()
+        assertTrue(clips()[0].muted)
+    }
+
+    @Test fun CC_EDIT_11_duplicateAddsACopyAfterTheClip() = with(editor()) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Duplicate")
+        assertEquals(listOf("a", "a", "b", "c"), clips().map { it.assetId })
+    }
+
+    @Test fun CC_EDIT_12_undoAndRedoInTheTopBar() = with(editor()) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Delete")
+        assertEquals(2, clips().size)
+        rule.onNodeWithContentDescription("Undo").performClick()
+        assertEquals(3, clips().size)
+        rule.onNodeWithContentDescription("Redo").performClick()
+        assertEquals(2, clips().size)
+    }
+
+    // --- 2. Canvas
+
+    @Test fun CC_CANVAS_01_formatPanelSwitchesTheProjectToSquare() = with(editor()) {
+        tool("Format")
+        rule.onNodeWithText("Square").performClick()
+        keep()
+        assertEquals(AspectFormat.Square, project.format)
+    }
+
+    @Test fun CC_CANVAS_01_cancellingThePanelPutsTheFormatBack() = with(editor()) {
+        tool("Format")
+        rule.onNodeWithText("Wide").performClick()
+        assertEquals(AspectFormat.Landscape, project.format)
+        rule.onNodeWithContentDescription("Cancel changes").performClick()
+        assertEquals(AspectFormat.Portrait, project.format)
+    }
+
+    @Test fun CC_CANVAS_03_draggingACropCornerOnThePictureCuts() = with(editor()) {
+        selectFirst()
+        tool("Crop")
+        // The crop frame takes the preview's place; drag its top-left corner towards the centre.
+        rule.onNodeWithContentDescription("Crop area: drag a corner or a side to cut, drag inside to move").performTouchInput {
+            // The 1920x1080 picture fits the frame less a 24 dp margin for the handles (CropFrame).
+            val margin = 2 * 24f * density
+            val k = minOf((width - margin) / 1920f, (height - margin) / 1080f)
+            val pw = 1920f * k; val ph = 1080f * k
+            val corner = Offset(centerX - pw / 2, centerY - ph / 2)
+            down(corner); repeat(6) { moveBy(Offset(pw * 0.2f / 6, ph * 0.2f / 6), delayMillis = 30) }; up()
+        }
+        val crop = assertNotNull(clips()[0].crop)
+        // A fifth of the picture, less the touch slop the drag spends before it starts.
+        assertTrue(crop.left in 0.1..0.2 && crop.top in 0.1..0.2, "crop $crop")
+        assertEquals(1.0, crop.right); assertEquals(1.0, crop.bottom)
+    }
+
+    @Test fun CC_CANVAS_02_blurredBackgroundSliderSetsTheFill() = with(editor()) {
+        selectFirst()
+        tool("Crop")
+        rule.onNodeWithText("Blurred background").performScrollTo()
+        // The slider right under its label.
+        rule.onNode(androidx.compose.ui.test.hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(0f, 0f..100f)))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(60f) }
+        keep()
+        assertEquals(60, clips()[0].blurFill)
+    }
+
+    @Test fun CC_CANVAS_04_rotateTurnsTheClipAQuarter() = with(editor()) {
+        selectFirst()
+        tool("Crop")
+        rule.onNodeWithText("Rotate").performScrollTo().performClick()
+        keep()
+        assertEquals(90.0, clips()[0].transform.rotation)
+    }
+
+    @Test fun CC_CANVAS_05_mirrorAsksTheServerForAFlippedCopy() {
+        val server = FakeServer(tools = listOf(ToolKind.FlipH, ToolKind.FlipV))
+        server.toolResult = { _, _ -> ToolResult(asset = AssetRef("a-flip", "a-flip.mp4", MediaKind.Video, 4 * SECOND, 1920, 1080, true), sourceInUs = 0, sourceOutUs = 4 * SECOND) }
+        with(editor(server)) {
+            selectFirst()
+            tool("Crop")
+            rule.onNodeWithText("Mirror").performScrollTo().performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-flip" }
+            assertEquals(ToolKind.FlipH, server.toolRequests.single().tool)
+        }
+    }
+
+    // --- 3. Overlays
+
+    @Test fun CC_OVER_01_overlayToolAddsPictureInPictureAndSelectsIt() = with(editor()) {
+        platform.nextPick = listOf(Fixtures.media("pip.mp4"))
+        tool("Overlay")
+        val overlay = TimelineOps.overlays(project).single()
+        assertEquals("pip.mp4", TimelineOps.asset(project, overlay.assetId)?.name)
+        assertEquals(setOf(MediaKind.Video, MediaKind.Image), platform.pickRequests.single())
+        // Selected: its own tools show, and dragging its bar on the lane moves it in time.
+        rule.onNodeWithText("Keyframe").assertIsDisplayed()
+        timeline().performTouchInput {
+            down(Offset(centerX + 0.5f * pxPerSecond, laneY(0))); repeat(6) { moveBy(Offset(pxPerSecond / 6, 0f), delayMillis = 30) }; up()
+        }
+        val moved = TimelineOps.overlays(project).single()
+        assertTrue(moved.startUs in 900_000L..1_100_000L, "start ${moved.startUs}")
+    }
+
+    @Test fun CC_OVER_03_textToolAddsTextThatIsTypedAndDraggedOnThePreview() = with(editor()) {
+        tool("Text")
+        rule.onNode(hasSetTextAction()).performTextReplacement("Hello")
+        rule.onNodeWithText("Box").performScrollTo().performClick()
+        keep()
+        val t = TimelineOps.textItems(project).single()
+        assertEquals("Hello", t.text)
+        assertNotNull(t.style.background, "box behind the text")
+        rule.onNodeWithText("Hello").performTouchInput { down(center); repeat(5) { moveBy(Offset(0f, -12f), delayMillis = 30) }; up() }
+        val y = TimelineOps.textItems(project).single().transform.y
+        assertTrue(y < t.transform.y - 0.03, "y ${t.transform.y} -> $y")
+    }
+
+    @Test fun CC_OVER_05_captionsPanelAsksTheServerAndAddsTimedCaptions() {
+        val server = FakeServer(tools = listOf(ToolKind.Captions))
+        server.toolResult = { _, _ -> ToolResult(captions = listOf(Caption("hello there", 500_000, 1_500_000), Caption("again", 2_000_000, 2_600_000))) }
+        with(editor(server)) {
+            tool("Captions")
+            rule.onNodeWithText("English").performScrollTo().performClick()
+            rule.onNodeWithText("Make captions").performScrollTo().performClick()
+            awaitProject { p -> TimelineOps.captions(p).size == 2 }
+            assertEquals("en", server.toolRequests.single().language)
+            assertEquals(listOf("hello there", "again"), TimelineOps.captions(project).map { it.text })
+        }
+    }
+
+    @Test fun CC_OVER_07_tappingAFilterTileAppliesTheLook() = with(editor()) {
+        selectFirst()
+        tool("Adjust")
+        rule.onNodeWithText("Mono").performClick()
+        rule.onNodeWithText("Mono").assertIsSelected()
+        keep()
+        assertEquals(FilterLook.Mono, clips()[0].effects.filterIsInstance<FilterEffect>().single().look)
+    }
+
+    @Test fun CC_OVER_08_adjustSliderChangesTheBrightness() = with(editor()) {
+        selectFirst()
+        tool("Adjust")
+        rule.onNode(androidx.compose.ui.test.hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(1f, 0.5f..1.5f)))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(1.3f) }
+        keep()
+        val color = clips()[0].effects.filterIsInstance<app.clapchat.shared.model.ColorEffect>().single()
+        assertEquals(1.3, color.brightness, 0.011)
+    }
+
+    @Test fun CC_OVER_10_tappingTheMarkBetweenClipsOpensTransitions() = with(editor()) {
+        // The mark sits on the cut at 4 s; scrub so it is on screen, then tap it.
+        scrubBy(-3 * pxPerSecond, y = 5f)
+        val playhead = platform.players.single().seeks.last()
+        timeline().performTouchInput { click(Offset(with(this@with) { xAt(4 * SECOND, playhead) }, mainLaneY)) }
+        rule.onNodeWithText("Crossfade").performClick()
+        keep()
+        assertEquals(TransitionKind.Crossfade, clips()[0].transitionOut?.kind)
+    }
+
+    // --- 4. Audio
+
+    @Test fun CC_AUDIO_01_addMusicOnTheTimelinePicksASongFromTheDevice() = with(editor()) {
+        platform.nextPick = listOf(Fixtures.media("song.m4a", MediaKind.Audio, seconds = 60))
+        timeline().performTouchInput { click(Offset(40f * density, laneY(0))) }
+        assertEquals(setOf(MediaKind.Audio), platform.pickRequests.single())
+        val music = assertNotNull(TimelineOps.music(project))
+        assertEquals(TimelineOps.totalDurationUs(project), music.durationUs)
+    }
+
+    @Test fun CC_AUDIO_05_cleanAudioSendsTheClipToTheServer() {
+        val server = FakeServer(tools = listOf(ToolKind.Denoise))
+        server.toolResult = { _, _ -> ToolResult(asset = AssetRef("a-clean", "a-clean.mp4", MediaKind.Video, 4 * SECOND, 1920, 1080, true), sourceInUs = 0, sourceOutUs = 4 * SECOND) }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Clean audio")
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-clean" }
+        }
+    }
+
+    @Test fun CC_AUDIO_07_soundFadeSliderSetsTheAudioFade() = with(editor()) {
+        selectFirst()
+        tool("Volume")
+        // Two 0-5 s sliders, "Sound fades in" then "Sound fades out".
+        rule.onAllNodes(androidx.compose.ui.test.hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(0f, 0f..5f)))[0]
+            .performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(1.5f) }
+        keep()
+        val fade = clips()[0].effects.filterIsInstance<app.clapchat.shared.model.AudioFadeEffect>().single()
+        assertEquals(1_500_000, fade.inUs)
+    }
+
+    @Test fun CC_AUDIO_08_cutSilencesAppliesTheServersCuts() {
+        val server = FakeServer(tools = listOf(ToolKind.CutSilences))
+        server.toolResult = { _, p -> ToolResult(cuts = mapOf(TimelineOps.clips(p)[0].id to listOf(SourceRange(1 * SECOND, 2 * SECOND)))) }
+        with(editor(server)) {
+            tool("Silences")
+            rule.onNodeWithText("Also cut “ehm” and “uh”").performScrollTo().performClick()
+            // The panel's title and its button read the same; the button comes last.
+            rule.onAllNodes(androidx.compose.ui.test.hasText("Cut silences")).let { it[it.fetchSemanticsNodes().size - 1] }.performScrollTo().performClick()
+            awaitProject { p -> TimelineOps.totalDurationUs(p) == 11 * SECOND }
+            assertTrue(server.toolRequests.single().fillers)
+        }
+    }
+
+    // --- 5. AI and pro tools
+
+    @Test fun CC_AI_05_reframeAppliesTheSubjectPath() {
+        val server = FakeServer(tools = listOf(ToolKind.Reframe))
+        server.toolResult = { _, p -> ToolResult(reframe = mapOf(TimelineOps.clips(p)[0].id to listOf(Keyframe(0, 0.3), Keyframe(2 * SECOND, 0.7))), reframeScale = 1.0) }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Reframe")
+            awaitProject { p -> TimelineOps.clips(p)[0].keyframes.any { it.property == AnimatedProperty.X } }
+        }
+    }
+
+    @Test fun CC_AI_08_slowMotionAsksForFourTimesSlower() {
+        val server = FakeServer(tools = listOf(ToolKind.SlowMotion))
+        server.toolResult = { _, _ -> ToolResult(asset = AssetRef("a-slow", "a-slow.mp4", MediaKind.Video, 16 * SECOND, 1920, 1080, true), sourceInUs = 0, sourceOutUs = 16 * SECOND, speed = 1.0) }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Slow-mo")
+            rule.onNodeWithText("0.25x").performClick()
+            rule.onNodeWithText("Make it slow").performScrollTo().performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-slow" }
+            assertEquals(4.0, server.toolRequests.single().factor)
+            assertEquals(16 * SECOND, clips()[0].durationUs)
+        }
+    }
+
+    @Test fun CC_AI_09_keyframeButtonAddsAndRemovesKeyframesAtThePlayhead() = with(editor()) {
+        selectFirst()
+        tool("Keyframe")
+        assertEquals(setOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale, AnimatedProperty.Opacity), clips()[0].keyframes.map { it.property }.toSet())
+        tool("Keyframe")
+        assertTrue(clips()[0].keyframes.all { it.keyframes.isEmpty() })
+    }
+
+    @Test fun CC_AI_11_anEditMadeByAnAgentOnTheServerShowsUpAsAnUndoableStep() {
+        val server = FakeServer()
+        with(editor(server)) {
+            val agentEdit = TimelineOps.setFormat(server.projects.getValue("p1"), AspectFormat.Square).let { it.copy(revision = it.revision + 1) }
+            synchronized(server) { server.projects["p1"] = agentEdit }
+            awaitProject(timeoutMs = 8_000) { it.format == AspectFormat.Square }
+            rule.waitUntil(3_000) { runCatching { rule.onNodeWithText("Updated by another editor. Undo to revert.").assertExists() }.isSuccess }
+        }
+    }
+}

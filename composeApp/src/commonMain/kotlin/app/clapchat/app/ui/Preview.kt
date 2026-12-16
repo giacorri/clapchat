@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
@@ -132,7 +133,7 @@ fun PreviewStage(
             }
         }
 
-        Box(Modifier.fillMaxSize().then(gestures)) {
+        Box(Modifier.fillMaxSize().testTag(TestTags.PREVIEW).then(gestures)) {
             if (clip != null) {
                 val asset = TimelineOps.asset(p, clip.assetId)
                 val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local)

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,6 +44,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -155,7 +157,8 @@ fun Timeline(
 
     /** Zoom: pixels per second of timeline. */
     var pxPerSec by remember { mutableFloatStateOf(with(density) { 72.dp.toPx() }) }
-    val pxPerUs = pxPerSec / 1_000_000f
+    // A state, not a plain value: the gesture handler below is created once and must see every zoom.
+    val pxPerUs by remember { derivedStateOf { pxPerSec / 1_000_000f } }
 
     var reorder by remember { mutableStateOf<Reorder?>(null) }
     val slotX = remember { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
@@ -257,7 +260,7 @@ fun Timeline(
 
     Box(modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() })) {
         Canvas(
-            Modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() })
+            Modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() }).testTag(TestTags.TIMELINE)
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     val longPress = viewConfiguration.longPressTimeoutMillis
@@ -319,6 +322,8 @@ fun Timeline(
                                         else -> actions.select(null)
                                     }
                                     1 -> {
+                                        // The lift counts as a sample: a finger held still before lifting must not fling.
+                                        tracker.addPosition(change.uptimeMillis, change.position)
                                         val v = tracker.calculateVelocity().x
                                         actions.scrubEnd()
                                         if (abs(v) > 50f) scope.launch {

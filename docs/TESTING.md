@@ -1,8 +1,52 @@
 # Testing
 
 ```sh
-./gradlew :shared:jvmTest :server:test :composeApp:assembleDebug
+./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug :composeApp:assembleDebug :composeApp:lintDebug
 ```
+
+## Layers, fastest first
+
+Every row of [FEATURE-MAP.md](FEATURE-MAP.md) has an id in its **Test** column (`CC-EDIT-01`). A test carries the
+id in its name with underscores (`CC_EDIT_01_splitCutsTheSelectedClipAtThePlayhead`); one test may cite more
+than one id. A row that is **missing** names, in that column, the test to write with the feature.
+
+| Layer | Where | Runs in | What it proves |
+|---|---|---|---|
+| Model | `shared/src/commonTest`, `composeApp/src/commonTest` | `:shared:jvmTest`, `testDebugUnitTest` | timeline operations behind each feature (split, trim, speed, freeze, crop, keyframes, captions…) |
+| UI on the JVM | `composeApp/src/androidUnitTest/.../ui` | `testDebugUnitTest` | each gesture as real pointer input on the real editor, each feature through its own tool and panel |
+| Screenshots | `EditorScreenshotTest`, goldens in `composeApp/src/androidUnitTest/screenshots` | `verifyRoborazziDebug` | the editor, every tool panel, landscape and the export sheet look as recorded |
+| Server | `server/src/test` | `:server:test` | the server tools on real media, the export mapping (no watermark), MCP |
+| Phone | `composeApp/src/androidInstrumentedTest` | `connectedDebugAndroidTest`, by hand | pair, import, edit and export to the gallery against a real server |
+| Trace | `FeatureMapTraceTest` | `testDebugUnitTest` | every done or partial row has a test with its id, and every id a test cites is in the map |
+
+**Why Robolectric and not `runComposeUiTest` in `commonTest`.** `composeApp` has Android and iOS targets but no
+desktop one, so a common UI test would run only through the Android unit tests anyway. On Android, Compose
+Multiplatform *is* Jetpack Compose: under Robolectric the androidx `createAndroidComposeRule` drives the real
+composables with `performTouchInput` (drag, long press, pinch, swipe), with a real activity for system back
+and recreation (`StateRestorationTester`). Roborazzi records screenshots from the same Robolectric run with
+native graphics; Paparazzi needs an Android library module and does not see through the KMP source sets.
+
+**How the UI tests see the app.** `FakePlatform` stands in for the phone (files, picker, uploads, gallery) and
+`FakeServer` for the companion server (Ktor `MockEngine`: projects, assets, exports that finish on the second
+poll, tools whose result the test sets). Assertions read what the user sees or the project the editor stored
+on the phone, never private state. Surfaces without text are found by `TestTags` (timeline, preview, tool row,
+tool panel), the only production change the tests need.
+
+**Screenshots.** The goldens are mdpi (360×760 dp) so they stay small. After a wanted visual change:
+`./gradlew :composeApp:recordRoborazziDebug`, look at the new images, commit them with the change.
+`verifyRoborazziDebug` fails on any other difference; in CI the diffs are uploaded as `ui-test-reports`.
+
+## Phone suite (opt-in, never in CI)
+`PhoneEndToEndTest` pairs with a real server, imports a 3 s clip shipped with the test, splits and trims it,
+exports and checks the file in the gallery, then deletes the video and the project. Without the server
+arguments it does nothing. Run it on the USB test phone only:
+
+```sh
+./gradlew :composeApp:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.clapchatUrl=http://<server>:8790 \
+  -Pandroid.testInstrumentationRunnerArguments.clapchatToken=<token>
+```
+With more than one device attached, pick the test phone with `ANDROID_SERIAL=<serial>`.
 
 - `shared` — timeline operations, undo/redo, JSON round-trip and schema checks, the geometry shared by the
   preview and the export, tool results becoming edits, address selection (`FeaturesTest`).

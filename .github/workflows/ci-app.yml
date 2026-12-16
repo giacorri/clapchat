@@ -2,9 +2,9 @@ name: Android app
 on:
   push:
     branches: [main]
-    paths: [composeApp/**, shared/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
+    paths: [composeApp/**, shared/**, server/src/test/**, docs/FEATURE-MAP.md, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
   pull_request:
-    paths: [composeApp/**, shared/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
+    paths: [composeApp/**, shared/**, server/src/test/**, docs/FEATURE-MAP.md, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
 
 jobs:
   build:
@@ -14,6 +14,15 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "21" }
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :shared:jvmTest :composeApp:assembleDebug :composeApp:lintDebug
+      # verifyRoborazziDebug is testDebugUnitTest with the screenshot goldens checked: model, UI gestures,
+      # screenshots and the feature-map trace check in one test run.
+      - run: ./gradlew :shared:jvmTest :composeApp:verifyRoborazziDebug :composeApp:assembleDebug :composeApp:lintDebug
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-reports
+          path: |
+            composeApp/build/reports/tests/
+            composeApp/build/outputs/roborazzi/
       - uses: actions/upload-artifact@v4
         with: { name: clapchat-debug-apk, path: composeApp/build/outputs/apk/debug/*.apk }

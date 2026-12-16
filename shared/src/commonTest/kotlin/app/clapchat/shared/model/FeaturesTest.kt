@@ -24,7 +24,7 @@ class FeaturesTest {
     private fun two() = TimelineOps.addMedia(Project(id = "p", name = "T", createdAt = 0, updatedAt = 0), listOf(a, b), id = ids)
     private fun first(p: Project) = TimelineOps.clips(p)[0]
 
-    @Test fun cropIsClampedAndFullCropIsRemoved() {
+    @Test fun CC_CANVAS_03_cropIsClampedAndFullCropIsRemoved() {
         var p = two()
         val id = first(p).id
         p = TimelineOps.updateClip(p, id) { it.copy(crop = Crop(0.9, -1.0, 0.2, 2.0)) }
@@ -34,14 +34,14 @@ class FeaturesTest {
         assertNull(first(p).crop)
     }
 
-    @Test fun rotateGoesRoundInQuarterTurns() {
+    @Test fun CC_CANVAS_04_rotateGoesRoundInQuarterTurns() {
         var p = two()
         val id = first(p).id
         repeat(5) { p = TimelineOps.rotateQuarter(p, id) }
         assertEquals(90.0, first(p).transform.rotation)
     }
 
-    @Test fun effectsReplaceTheirKindAndNeutralRemoves() {
+    @Test fun CC_OVER_08_effectsReplaceTheirKindAndNeutralRemoves() {
         var p = two()
         val id = first(p).id
         p = TimelineOps.setEffect(p, id, ColorEffect(saturation = 1.5))
@@ -55,7 +55,7 @@ class FeaturesTest {
         assertEquals(AudioFadeEffect(1_000_000, TimelineOps.MAX_FADE_US), TimelineOps.effect<AudioFadeEffect>(first(p)))
     }
 
-    @Test fun filterLookAndOwnAdjustmentsCombine() {
+    @Test fun CC_OVER_07_filterLookAndOwnAdjustmentsCombine() {
         val look = Looks.combined(listOf(FilterEffect(FilterLook.Mono), ColorEffect(brightness = 1.2)))
         assertEquals(0.0, look.color.saturation)
         assertEquals(1.2, look.color.brightness)
@@ -63,7 +63,7 @@ class FeaturesTest {
         assertEquals(Looks.of(FilterLook.Warm).color.temperature / 2, half.color.temperature)
     }
 
-    @Test fun keyframesInterpolateWithEasing() {
+    @Test fun CC_AI_09_keyframesInterpolateWithEasing() {
         var p = two()
         val id = first(p).id
         p = TimelineOps.setKeyframe(p, id, AnimatedProperty.Scale, 0, 1.0, Easing.Linear)
@@ -83,7 +83,7 @@ class FeaturesTest {
         assertTrue(first(p).keyframes.isEmpty())
     }
 
-    @Test fun overlaysGetTheirOwnLayerAndStayInsideTheVideo() {
+    @Test fun CC_OVER_01_overlaysGetTheirOwnLayerAndStayInsideTheVideo() {
         var p = two()
         p = TimelineOps.addOverlay(p, b, 8_000_000, ids)
         p = TimelineOps.addOverlay(p, still, 0, ids)
@@ -101,7 +101,7 @@ class FeaturesTest {
         assertEquals(2, TimelineOps.overlays(p).size)
     }
 
-    @Test fun replaceMediaKeepsThePlaceAndCanBakeSpeed() {
+    @Test fun CC_EDIT_10_replaceMediaKeepsThePlaceAndCanBakeSpeed() {
         var p = two()
         val id = first(p).id
         p = TimelineOps.setSpeed(p, id, 2.0)
@@ -112,7 +112,7 @@ class FeaturesTest {
         assertEquals(ToolKind.SlowMotion, TimelineOps.asset(p, "slow")?.origin?.tool)
     }
 
-    @Test fun freezeSplitsAndInsertsAStill() {
+    @Test fun CC_EDIT_06_freezeSplitsAndInsertsAStill() {
         var p = two()
         p = TimelineOps.insertFreeze(p, 3_000_000, still, id = ids)
         val clips = TimelineOps.clips(p)
@@ -123,7 +123,7 @@ class FeaturesTest {
         assertEquals(listOf("s", "a", "b"), TimelineOps.clips(p).map { it.assetId })
     }
 
-    @Test fun removingSilencesKeepsTheSpokenParts() {
+    @Test fun CC_AUDIO_08_removingSilencesKeepsTheSpokenParts() {
         var p = two()
         val id = first(p).id
         p = TimelineOps.removeSourceRanges(p, id, listOf(SourceRange(1_000_000, 2_000_000), SourceRange(4_000_000, 4_050_000), SourceRange(5_950_000, 9_000_000)), ids)
@@ -136,7 +136,7 @@ class FeaturesTest {
         assertEquals(listOf("b"), TimelineOps.clips(p).map { it.assetId })
     }
 
-    @Test fun captionsLiveOnTheirOwnTrackAndRestyle() {
+    @Test fun CC_OVER_05_captionsLiveOnTheirOwnTrackAndRestyle() {
         var p = two()
         p = TimelineOps.addText(p, "Title", 0, ids)
         val caps = listOf(TextItem("c1", "ciao a tutti", 0, 1_000_000), TextItem("c2", "come va", 1_000_000, 800_000))
@@ -207,7 +207,7 @@ class FeaturesTest {
         assertNull(Addresses.pick(listOf(home, vpn), null) { false })
     }
 
-    @Test fun geometryCoversContainsAndCrops() {
+    @Test fun CC_CANVAS_06_geometryCoversContainsAndCrops() {
         // A 1920x1080 source on a 1080x1920 frame.
         val cover = Geometry.place(1080.0, 1920.0, 1920.0, 1080.0, Transform(), null, contain = false)
         assertEquals(1920.0, cover.height, 1e-6); assertEquals(540.0, cover.centerX, 1e-6)
@@ -222,7 +222,7 @@ class FeaturesTest {
         assertEquals(m[0], m[5], 1e-6f); assertEquals(m[1], m[6], 1e-6f)
     }
 
-    @Test fun toolResultsBecomeEdits() {
+    @Test fun CC_EDIT_07_CC_OVER_05_CC_AI_05_toolResultsBecomeEdits() {
         val p = two()
         val clip = TimelineOps.clips(p).first()
         val copy = AssetRef("rev", "rev.mp4", MediaKind.Video, 4_000_000, 1920, 1080, true,
@@ -246,7 +246,7 @@ class FeaturesTest {
         assertEquals(p, TimelineOps.applyTool(p, ToolRequest(ToolKind.CutSilences), ToolResult()))
     }
 
-    @Test fun cuttingSilencesMovesCaptionsWithTheWords() {
+    @Test fun CC_AUDIO_08_cuttingSilencesMovesCaptionsWithTheWords() {
         val p = two()
         val clip = TimelineOps.clips(p).first()
         val captioned = TimelineOps.applyTool(p, ToolRequest(ToolKind.Captions), ToolResult(captions = listOf(
@@ -272,7 +272,7 @@ class FeaturesTest {
         assertEquals(5, h.redo(back.copy(revision = 5))!!.revision)
     }
 
-    @Test fun freezeKeepsTheAnimatedFraming() {
+    @Test fun CC_EDIT_06_freezeKeepsTheAnimatedFraming() {
         val p = two()
         val clip = TimelineOps.clips(p).first()
         val moving = TimelineOps.setKeyframes(p, clip.id, AnimatedProperty.X, listOf(Keyframe(0, 0.2), Keyframe(2_000_000, 0.8)))

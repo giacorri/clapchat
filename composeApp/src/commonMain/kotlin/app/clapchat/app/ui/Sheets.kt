@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.clapchat.app.AppModel
@@ -94,7 +95,7 @@ fun ToolPanel(
         Sheet.SlowMotion -> Res.string.slowmo_title
         else -> null
     }
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Palette.surfaceRaised)) {
+    Column(modifier.fillMaxWidth().testTag(TestTags.PANEL).clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Palette.surfaceRaised)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             PanelIcon(Icons.Close, stringResource(Res.string.panel_cancel), onCancel, filled = false)
             Text(title?.let { stringResource(it) } ?: "", style = Type.heading, textAlign = TextAlign.Center, maxLines = 1, modifier = Modifier.weight(1f))

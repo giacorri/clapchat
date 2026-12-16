@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.multiplatform)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.roborazzi)
 }
 
 kotlin {
@@ -28,6 +29,28 @@ kotlin {
             implementation(libs.compose.ui.backhandler)
         }
         commonTest.dependencies { implementation(kotlin("test")) }
+        // UI tests run on the JVM under Robolectric: Compose Multiplatform on Android is Jetpack Compose,
+        // so the androidx test APIs drive the real composables (see docs/TESTING.md).
+        val androidUnitTest by getting {
+            dependencies {
+                implementation(libs.compose.ui.test.junit4)
+                implementation(libs.robolectric)
+                implementation(libs.roborazzi)
+                implementation(libs.roborazzi.compose)
+                implementation(libs.roborazzi.junit.rule)
+                implementation(libs.androidx.test.junit)
+                implementation(libs.ktor.client.mock)
+                implementation(libs.kotlinx.coroutines.test)
+            }
+        }
+        val androidInstrumentedTest by getting {
+            dependencies {
+                implementation(libs.androidx.test.junit)
+                implementation(libs.androidx.test.runner)
+                implementation(libs.junit)
+                implementation(kotlin("test"))
+            }
+        }
         androidMain.dependencies {
             implementation(libs.activity.compose)
             implementation(libs.core.ktx)
@@ -58,6 +81,19 @@ android {
         targetSdk = 36
         versionCode = versionCodeEnv.getOrElse(3)
         versionName = versionNameEnv.getOrElse("0.2.0")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    testOptions {
+        unitTests {
+            // Robolectric reads the merged manifest and the Compose resources packed as assets.
+            isIncludeAndroidResources = true
+            all {
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+                it.maxHeapSize = "2g"
+            }
+        }
     }
 
     signingConfigs {
@@ -86,7 +122,25 @@ android {
     packaging { resources { excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/INDEX.LIST", "/META-INF/io.netty.versions.properties") } }
 }
 
+dependencies {
+    // The activity createComposeRule starts; debug builds only, never in a release.
+    debugImplementation(libs.compose.ui.test.manifest)
+}
+
 compose.resources {
     publicResClass = false
     packageOfResClass = "app.clapchat.app.generated"
+}
+
+// Screenshot goldens are committed next to the tests that make them.
+roborazzi {
+    outputDir.set(file("src/androidUnitTest/screenshots"))
+}
+
+// FeatureMapTraceTest reads the feature map and every module's test sources as plain files: declared
+// here so a change to either reruns the unit tests instead of coming back from the build cache.
+tasks.withType<Test>().configureEach {
+    inputs.file(rootProject.file("docs/FEATURE-MAP.md")).withPropertyName("featureMap").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(rootProject.fileTree(rootProject.projectDir) { include("*/src/*Test/**/*.kt", "*/src/test/**/*.kt") })
+        .withPropertyName("testSources").withPathSensitivity(PathSensitivity.RELATIVE)
 }

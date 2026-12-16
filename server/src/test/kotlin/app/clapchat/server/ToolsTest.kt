@@ -105,7 +105,7 @@ class ToolsTest {
 
     // --- reverse, flips, freeze ---------------------------------------------------------------
 
-    @Test fun reversePlaysTheWindowBackwardsAndTogglesBack() = withServer {
+    @Test fun CC_EDIT_07_reversePlaysTheWindowBackwardsAndTogglesBack() = withServer {
         val src = upload(testClip(dir, "in.mp4", 3), "a")
         var p = project(src)
         val clip = TimelineOps.clips(p)[0]
@@ -132,7 +132,7 @@ class ToolsTest {
         assertEquals(1_500_000L to 2_300_000L, back.sourceInUs to back.sourceOutUs)
     }
 
-    @Test fun reverseRefusesLongClips() = withServer {
+    @Test fun CC_EDIT_07_reverseRefusesLongClips() = withServer {
         val long = upload(testClip(dir, "long.mp4", 62, "160x120"), "long")
         val p = api.save(project(long))
         val e = assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reverse, TimelineOps.clips(p)[0].id)) }
@@ -140,7 +140,7 @@ class ToolsTest {
         assertTrue("60 s" in e.error.message, e.error.message)
     }
 
-    @Test fun flipsMirrorThePictureAndToggleBack() = withServer {
+    @Test fun CC_CANVAS_05_flipsMirrorThePictureAndToggleBack() = withServer {
         val src = upload(testClip(dir, "in.mp4", 2), "a")
         var p = api.save(project(src))
         val clip = TimelineOps.clips(p)[0]
@@ -159,7 +159,7 @@ class ToolsTest {
         assertEquals("a", run(p.id, ToolRequest(ToolKind.FlipH, clip.id)).asset?.id)
     }
 
-    @Test fun freezeTakesTheFrameUnderThePlayhead() = withServer {
+    @Test fun CC_EDIT_06_freezeTakesTheFrameUnderThePlayhead() = withServer {
         val first = upload(testClip(dir, "one.mp4", 1), "one")
         val src = upload(testClip(dir, "in.mp4", 4), "a")
         var p = project(first, src)
@@ -180,7 +180,7 @@ class ToolsTest {
 
     // --- sound ---------------------------------------------------------------------------------
 
-    @Test fun denoiseLowersTheNoiseAndCopiesThePicture() = withServer {
+    @Test fun CC_AUDIO_05_denoiseLowersTheNoiseAndCopiesThePicture() = withServer {
         val f = dir.resolve("noisy.mp4")
         // A tone for 2 s over steady noise, then noise alone.
         ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=4",
@@ -202,7 +202,7 @@ class ToolsTest {
         assertEquals(res.sourceOutUs, TimelineOps.clips(p)[0].sourceOutUs)
     }
 
-    @Test fun cutsTheSilenceBetweenSounds() = withServer {
+    @Test fun CC_AUDIO_08_cutsTheSilenceBetweenSounds() = withServer {
         val f = dir.resolve("pause.mp4")
         ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=160x120:rate=30:duration=4.5",
             "-f", "lavfi", "-i", "aevalsrc='if(between(t,1.5,3),0,0.4*sin(2*PI*440*t))':s=48000:d=4.5",
@@ -217,7 +217,7 @@ class ToolsTest {
         assertTrue(res.summary.startsWith("Removes 1.2 s in 1 place") || res.summary.startsWith("Removes 1.3 s in 1 place"), res.summary)
     }
 
-    @Test fun cutsFillerWordsWithSpeechRecognition() = withServer {
+    @Test fun CC_AUDIO_08_cutsFillerWordsWithSpeechRecognition() = withServer {
         needAi()
         val f = speechClip(dir, "So, um, I think, uh, we should go now.", "fillers.mp4")
         val src = upload(f, "a")
@@ -233,7 +233,7 @@ class ToolsTest {
 
     // --- slow motion ---------------------------------------------------------------------------
 
-    @Test fun slowMotionMakesNewFramesNotCopies() = withServer {
+    @Test fun CC_AI_08_slowMotionMakesNewFramesNotCopies() = withServer {
         val f = dir.resolve("pan.mp4")
         // Stripes moving sideways: every frame differs, so duplicated frames would show as zero difference.
         ffmpeg("-f", "lavfi", "-i", "color=c=black:size=320x240:rate=30:duration=3",
@@ -258,7 +258,7 @@ class ToolsTest {
         assertTrue(durationS(file(slow), "a:0") in 7.8..8.2)
     }
 
-    @Test fun slowMotionChecksItsLimits() = withServer {
+    @Test fun CC_AI_08_slowMotionChecksItsLimits() = withServer {
         val src = upload(testClip(dir, "long.mp4", 16, "160x120"), "a")
         val p = api.save(project(src))
         val id = TimelineOps.clips(p)[0].id
@@ -268,7 +268,7 @@ class ToolsTest {
 
     // --- captions and reframe -------------------------------------------------------------------
 
-    @Test fun captionsFollowTheTimeline() = withServer {
+    @Test fun CC_OVER_05_captionsFollowTheTimeline() = withServer {
         needAi()
         val still = dir.resolve("title.jpg").also { ffmpeg("-f", "lavfi", "-i", "color=c=blue:size=320x240", "-frames:v", "1", it.toString()) }
         val photo = upload(still, "photo", "image/jpeg")
@@ -296,7 +296,7 @@ class ToolsTest {
         assertTrue("English" in res.summary, res.summary)
     }
 
-    @Test fun reframeFollowsAMovingSubject() = withServer {
+    @Test fun CC_AI_05_reframeFollowsAMovingSubject() = withServer {
         needAi()
         val f = dir.resolve("blob.mp4")
         // A bright disc crossing a dark 16:9 frame from left (x=40) to right (x=600) in 6 s.
@@ -323,7 +323,7 @@ class ToolsTest {
         assertTrue(abs(mid.value - 0.5) < 0.2, "middle ${mid.value}")
     }
 
-    @Test fun reframeNeedsAVerticalProject() = withServer {
+    @Test fun CC_AI_05_reframeNeedsAVerticalProject() = withServer {
         needAi()
         val src = upload(testClip(dir, "in.mp4", 1), "a")
         val p = api.save(project(src, format = AspectFormat.Landscape))

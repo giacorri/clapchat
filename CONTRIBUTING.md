@@ -8,7 +8,7 @@ discretion, so a short conversation first saves everyone time.
    a go-ahead before writing a large change.
 2. Fork, branch, and keep the change focused: one concern per pull request.
 3. Follow the [style guide](docs/STYLE.md) — it is **mandatory** for UI, animations and wording.
-4. Run the checks: `./gradlew :shared:jvmTest :server:test :composeApp:assembleDebug`.
+4. Run the checks: `./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug :composeApp:assembleDebug :composeApp:lintDebug`.
 5. Open a pull request that says what changes and why, with screenshots or a short video for UI work.
 
 ## Commits

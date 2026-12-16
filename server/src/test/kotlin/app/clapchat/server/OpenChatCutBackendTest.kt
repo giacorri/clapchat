@@ -94,6 +94,15 @@ class OpenChatCutBackendTest {
     private fun request(p: Project, vararg media: RenderAsset) =
         RenderRequest(p, media.associateBy { it.asset.id }, 1080, 30, output = dir.resolve("out-${System.nanoTime()}.mp4"))
 
+    @Test fun CC_EXPORT_04_theRenderHoldsOnlyTheUsersOwnItemsNoWatermark() = runBlocking {
+        val a = phoneClip("w1"); val b = phoneClip("w2")
+        backend.render(request(project(a, b), a, b)) { }
+        // Two clips in, two pictures out: no end card, logo or caption the user did not put there.
+        val types = fake.adds.map { it["type"]?.jsonPrimitive?.contentOrNull }
+        assertEquals(2, types.count { it == "video" }, "$types")
+        assertTrue(types.none { it == "text" || it == "image" }, "$types")
+    }
+
     @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {
         val clip = phoneClip("a1")
         val p = project(clip)

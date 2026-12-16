@@ -73,7 +73,7 @@ JDK 21 and the Android SDK (API 36).
 
 ```sh
 ./gradlew :composeApp:assembleDebug        # app
-./gradlew :shared:jvmTest :server:test     # tests
+./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug   # tests
 ```
 
 Pair the app by scanning the QR code from the server log, or enter the server address and token by hand.

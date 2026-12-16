@@ -27,7 +27,7 @@ class TimelineOpsTest {
         assertEquals(10_000_000, TimelineOps.totalDurationUs(p))
     }
 
-    @Test fun imageGetsDefaultLengthAndAudioBecomesMusic() {
+    @Test fun CC_AUDIO_01_imageGetsDefaultLengthAndAudioBecomesMusic() {
         val p = TimelineOps.addMedia(empty(), listOf(img, song), id = ids)
         assertEquals(Limits.IMAGE_DEFAULT_US, TimelineOps.totalDurationUs(p))
         val music = assertNotNull(TimelineOps.music(p))
@@ -35,7 +35,7 @@ class TimelineOpsTest {
         assertEquals(Limits.IMAGE_DEFAULT_US, music.durationUs)
     }
 
-    @Test fun trimClampsToMediaAndMinimumLength() {
+    @Test fun CC_EDIT_02_trimClampsToMediaAndMinimumLength() {
         var p = withTwo()
         val id = TimelineOps.clips(p)[0].id
         p = TimelineOps.trimClip(p, id, 1_000_000, 4_000_000)
@@ -74,7 +74,7 @@ class TimelineOpsTest {
         assertEquals(Limits.MIN_CLIP_US, c.durationUs)
     }
 
-    @Test fun splitCutsAtPlayheadRespectingSpeed() {
+    @Test fun CC_EDIT_01_splitCutsAtPlayheadRespectingSpeed() {
         var p = withTwo()
         val first = TimelineOps.clips(p)[0].id
         p = TimelineOps.setSpeed(p, first, 2.0) // 6 s of source -> 3 s on the timeline
@@ -87,13 +87,13 @@ class TimelineOpsTest {
         assertEquals(7_000_000, TimelineOps.totalDurationUs(p))
     }
 
-    @Test fun splitTooCloseToAnEdgeIsRefused() {
+    @Test fun CC_EDIT_01_splitTooCloseToAnEdgeIsRefused() {
         val p = withTwo()
         assertEquals(p, TimelineOps.split(p, 50_000, ids))
         assertEquals(p, TimelineOps.split(p, 5_990_000, ids))
     }
 
-    @Test fun speedIsClampedAndChangesDuration() {
+    @Test fun CC_EDIT_04_speedIsClampedAndChangesDuration() {
         var p = withTwo()
         val id = TimelineOps.clips(p)[1].id
         p = TimelineOps.setSpeed(p, id, 10.0)
@@ -104,7 +104,7 @@ class TimelineOpsTest {
         assertEquals(16_000_000, TimelineOps.clips(p)[1].durationUs)
     }
 
-    @Test fun reorderDeleteDuplicate() {
+    @Test fun CC_EDIT_03_CC_EDIT_11_reorderDeleteDuplicate() {
         var p = withTwo()
         p = TimelineOps.moveClip(p, 1, 0)
         assertEquals(listOf("b", "a"), TimelineOps.clips(p).map { it.assetId })
@@ -117,7 +117,7 @@ class TimelineOpsTest {
         assertEquals(p, TimelineOps.moveClip(p, 7, 0))
     }
 
-    @Test fun volumeAndMute() {
+    @Test fun CC_EDIT_08_volumeAndMute() {
         var p = withTwo()
         val id = TimelineOps.clips(p)[0].id
         p = TimelineOps.setVolume(p, id, 3.0)
@@ -126,7 +126,7 @@ class TimelineOpsTest {
         assertTrue(TimelineOps.clips(p)[0].muted)
     }
 
-    @Test fun transitionsAreClampedAndNeverOnLastClip() {
+    @Test fun CC_OVER_10_transitionsAreClampedAndNeverOnLastClip() {
         var p = withTwo()
         val (c1, c2) = TimelineOps.clips(p)
         p = TimelineOps.setTransition(p, c1.id, TransitionKind.Crossfade, 9_000_000)
@@ -146,7 +146,7 @@ class TimelineOpsTest {
         assertEquals(TransitionKind.Slide, TimelineOps.clips(p)[1].transitionOut?.kind)
     }
 
-    @Test fun textStaysInsideTheVideo() {
+    @Test fun CC_OVER_03_textStaysInsideTheVideo() {
         var p = TimelineOps.addText(withTwo(), "Hello", 9_500_000, ids)
         val t = TimelineOps.textItems(p).single()
         assertEquals(9_500_000, t.startUs)
@@ -158,14 +158,14 @@ class TimelineOpsTest {
         assertTrue(TimelineOps.textItems(p).single().let { it.startUs + it.durationUs <= 4_000_000 })
     }
 
-    @Test fun musicFollowsTheVideoLength() {
+    @Test fun CC_AUDIO_01_musicFollowsTheVideoLength() {
         var p = TimelineOps.setMusic(withTwo().copy(assets = withTwo().assets + song), "m", 0.5, ids)
         assertEquals(10_000_000, TimelineOps.music(p)?.durationUs)
         p = TimelineOps.setSpeed(p, TimelineOps.clips(p)[0].id, 0.25)
         assertEquals(20_000_000, TimelineOps.music(p)?.durationUs) // capped by the song
     }
 
-    @Test fun undoRedoRestoresEveryStep() {
+    @Test fun CC_EDIT_12_undoRedoRestoresEveryStep() {
         val h = History()
         var p = withTwo()
         val start = p
@@ -181,7 +181,7 @@ class TimelineOpsTest {
         assertFalse(h.canRedo)
     }
 
-    @Test fun coalescedGestureUndoesAsOneStep() {
+    @Test fun CC_EDIT_12_coalescedGestureUndoesAsOneStep() {
         val h = History()
         var p = withTwo()
         val start = p

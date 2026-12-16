@@ -171,7 +171,7 @@ class ServerTest {
         assertTrue("broken.mp4" in e.error.message)
     }
 
-    @Test fun exportsThroughTheBackendAndServesTheFile() = withServer(FakeBackend(byteArrayOf(1, 2, 3))) { api, dir ->
+    @Test fun CC_EXPORT_05_exportsThroughTheBackendAndServesTheFile() = withServer(FakeBackend(byteArrayOf(1, 2, 3))) { api, dir ->
         val clip = testClip(dir, "in.mp4", 1).readBytes()
         val up = api.createUpload(CreateUpload("a1", "a.mp4", clip.size.toLong(), "video/mp4"))
         api.uploadChunk(up.id, 0, clip)
@@ -256,7 +256,7 @@ class ServerTest {
         assertEquals(ErrorCodes.EMPTY_TIMELINE, e.error.code)
     }
 
-    @Test fun exposesTheTimelineOverMcp() = withServer { api, _ ->
+    @Test fun CC_AI_11_exposesTheTimelineOverMcp() = withServer { api, _ ->
         val p = TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000)))
         api.save(p)
         suspend fun rpc(body: String) = Json.parseToJsonElement(client.post("/mcp") {

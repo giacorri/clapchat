@@ -28,12 +28,12 @@ Everything in this repository is in **English**: code, comments, commit messages
 ## Two-level git
 - Messy work happens on **local branches** (`wip/*`), which are **never pushed**.
 - `main` receives only **clean, squashed Conventional Commits**, one per coherent change, each building and
-  passing `./gradlew :shared:jvmTest :server:test :composeApp:assembleDebug`.
+  passing the checks below.
 - Only `main` and release tags are ever pushed to the public repository.
 - No AI attribution in commits, PRs or files.
 
 ## Checks before a commit on main
 ```sh
-./gradlew :shared:jvmTest :server:test :composeApp:assembleDebug
+./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug :composeApp:assembleDebug :composeApp:lintDebug
 ```
 The end-to-end export test needs a real backend; see [docs/TESTING.md](docs/TESTING.md).
