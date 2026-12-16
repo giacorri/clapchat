@@ -33,11 +33,12 @@ def icon(kind, cx, cy, c):
         return "".join(f'<rect x="{cx-20}" y="{cy-19+i*14}" width="40" height="11" rx="3" {s}/>'
                        f'<circle cx="{cx+13}" cy="{cy-13.5+i*14}" r="1.6" fill="{c["accent"]}"/>' for i in range(3))
     if kind == "engine":
-        # A generic render icon on purpose: OpenChatCut's own mark is AGPL-licensed, so the README links to
-        # it in OpenChatCut's repository instead of copying it here.
-        return (f'<rect x="{cx-21}" y="{cy-15}" width="42" height="30" rx="4" {s}/>'
-                f'<path d="M{cx-21} {cy-7} H{cx+21} M{cx-21} {cy+7} H{cx+21}" {s}/>'
-                f'<path d="M{cx-4} {cy-4} L{cx+5} {cy} L{cx-4} {cy+4} Z" fill="{c["orange"]}"/>')
+        # OpenChatCut's own mark, from assets/favicon.svg in its repository (AGPL-3.0, (c) its authors),
+        # used only to name the project; see the README's licence note.
+        return (f'<g transform="translate({cx-22},{cy-24}) scale(1.85)">'
+                '<path d="M22 13.5a4 4 0 0 1-4 4H9.8l-4.2 3.4c-.7.57-1.6.06-1.6-.83V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z" fill="#dc7036"/>'
+                '<path d="M11 7.9v4.7c0 .7.76 1.13 1.36.78l4.05-2.35c.6-.35.6-1.21 0-1.56L12.36 7.1c-.6-.34-1.36.09-1.36.8Z" fill="#ffffff"/>'
+                '</g>')
     # The app's own Chat icon (Icons.Chat), drawn at twice its 24 px grid.
     return (f'<g transform="translate({cx-24},{cy-24}) scale(2)" fill="none" stroke="{c["accent"]}" stroke-width="1.3" '
             f'stroke-linecap="round" stroke-linejoin="round">'

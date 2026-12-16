@@ -77,8 +77,8 @@ Every server tool is an ordinary edit: it shows up on the timeline and undo take
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg?v=2">
-  <img src="docs/readme/how-it-works-light.svg?v=2" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone. AI agents (the in-app chat, Claude Code, Codex) edit the same timeline over MCP, and the phone shows each edit live." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg?v=3">
+  <img src="docs/readme/how-it-works-light.svg?v=3" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone. AI agents (the in-app chat, Claude Code, Codex) edit the same timeline over MCP, and the phone shows each edit live." width="900">
 </picture>
 
 The app and the server share one project model, so timeline rules (trim limits, transitions, speed) are the
@@ -118,4 +118,5 @@ How the tests are layered, and the end-to-end export test, are in [docs/TESTING.
 - [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
 Licensed under the [Apache License 2.0](LICENSE). OpenChatCut is AGPL-3.0; Clapchat contains none of its code
-and talks to it only over its MCP and HTTP endpoints.
+and talks to it only over its MCP and HTTP endpoints. The OpenChatCut mark in the diagram belongs to its
+authors (AGPL-3.0) and only names the project.
