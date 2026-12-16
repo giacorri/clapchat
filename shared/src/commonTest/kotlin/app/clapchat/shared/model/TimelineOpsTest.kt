@@ -47,6 +47,33 @@ class TimelineOpsTest {
         assertEquals(Limits.MIN_CLIP_US, TimelineOps.clips(p)[0].durationUs)
     }
 
+    @Test fun fitToMediaPullsWindowsInsideTheMeasuredLength() {
+        // The phone measured 2.023 s (its audio); the picture the server measured is 2.000 s.
+        val phone = AssetRef("v", "VID.mp4", MediaKind.Video, durationUs = 2_023_000, hasAudio = true)
+        var p = TimelineOps.addMedia(empty(), listOf(phone, phone.copy(id = "w")), id = ids)
+        p = TimelineOps.split(p, 1_500_000, id = ids)
+        p = TimelineOps.addOverlay(p, phone.copy(id = "o"), 0, id = ids)
+        val clips = TimelineOps.clips(p)
+        assertEquals(2_023_000, clips[1].sourceOutUs)
+
+        val fitted = TimelineOps.fitToMedia(p, mapOf("v" to 2_000_000, "w" to 2_000_000, "o" to 2_000_000))
+        val after = TimelineOps.clips(fitted)
+        assertEquals(listOf(0L to 1_500_000L, 1_500_000L to 2_000_000L, 0L to 2_000_000L), after.map { it.sourceInUs to it.sourceOutUs })
+        assertEquals(2_000_000, fitted.assets.first { it.id == "v" }.durationUs)
+        assertTrue(TimelineOps.overlays(fitted).single().sourceOutUs <= 2_000_000)
+        // Windows already inside the media are left alone.
+        assertEquals(fitted, TimelineOps.fitToMedia(fitted, mapOf("v" to 2_000_000, "w" to 2_000_000, "o" to 2_000_000)))
+    }
+
+    @Test fun fitToMediaKeepsTheMinimumLengthAtTheEnd() {
+        val phone = AssetRef("v", "VID.mp4", MediaKind.Video, durationUs = 3_000_000)
+        var p = TimelineOps.addMedia(empty(), listOf(phone), id = ids)
+        p = TimelineOps.trimClip(p, TimelineOps.clips(p)[0].id, 2_950_000, 3_000_000)
+        val c = TimelineOps.clips(TimelineOps.fitToMedia(p, mapOf("v" to 2_900_000))).single()
+        assertEquals(2_900_000, c.sourceOutUs)
+        assertEquals(Limits.MIN_CLIP_US, c.durationUs)
+    }
+
     @Test fun splitCutsAtPlayheadRespectingSpeed() {
         var p = withTwo()
         val first = TimelineOps.clips(p)[0].id

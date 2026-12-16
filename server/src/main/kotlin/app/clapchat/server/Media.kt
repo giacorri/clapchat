@@ -41,7 +41,12 @@ class Media(private val config: Config) {
             video == null && audio -> Probe(MediaKind.Audio, (duration * 1e6).toLong(), 0, 0, true)
             video == null -> throw MediaException("No video or audio found in the file")
             isImage -> Probe(MediaKind.Image, 0, w, h, false)
-            else -> Probe(MediaKind.Video, (duration * 1e6).toLong(), w, h, audio)
+            // A video lasts as long as its picture: phones often record audio a few ms past the last
+            // frame, and the container then reports the longer track, which no renderer can show.
+            else -> {
+                val picture = video.str("duration")?.toDoubleOrNull()?.takeIf { it > 0 }
+                Probe(MediaKind.Video, ((if (picture != null && duration > 0) minOf(picture, duration) else picture ?: duration) * 1e6).toLong(), w, h, audio)
+            }
         }
     }
 

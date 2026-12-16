@@ -1,0 +1,255 @@
+package app.clapchat.server
+
+import app.clapchat.server.backend.BackendException
+import app.clapchat.server.backend.OpenChatCutBackend
+import app.clapchat.server.backend.RenderAsset
+import app.clapchat.server.backend.RenderRequest
+import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.http.ContentType
+import io.ktor.server.engine.EmbeddedServer
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.netty.NettyApplicationEngine
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.fileSize
+import kotlin.io.path.readBytes
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/**
+ * The OpenChatCut adapter against a stand-in that keeps the rules the real v0.2.18 enforces and that
+ * broke exports of clips shot on a phone: a source end past the asset's last frame is refused, and
+ * media imported during an edit session disappear when that session is discarded.
+ */
+class OpenChatCutBackendTest {
+    private val dir: Path = Files.createTempDirectory("clapchat-occ")
+    private val fake = FakeOpenChatCut(dir)
+    private val server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> =
+        embeddedServer(Netty, port = 0) { fake.install(this) }.start(wait = false)
+    private val port = runBlocking { server.engine.resolvedConnectors().first().port }
+    private val http = HttpClient(CIO)
+    private val backend = OpenChatCutBackend(
+        OpenChatCutConfig(url = "http://127.0.0.1:$port", token = "t", mediaDir = dir.toString(), exportTimeoutSeconds = 30),
+        http, Files.createDirectories(dir.resolve("state")),
+    )
+
+    @AfterTest fun stop() {
+        http.close(); server.stop(100, 500); dir.toFile().deleteRecursively()
+    }
+
+    /** A phone clip: 2.000 s of picture and 2.023 s of sound, as the Xperia records them. */
+    private fun phoneClip(id: String): RenderAsset {
+        val f = dir.resolve("$id.mp4")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30:duration=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=2.023:sample_rate=48000",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", f.toString())
+        return RenderAsset(Asset(id, "VID_$id.mp4", MediaKind.Video, f.fileSize(), AssetState.Ready, 2_023_000, 1080, 1920, true), f, "mp4")
+    }
+
+    /** The project as the phone builds it: the clip as long as Android measured it, i.e. the sound. */
+    private fun project(vararg media: RenderAsset): Project {
+        val refs = media.map { AssetRef(it.asset.id, it.asset.name, it.asset.kind, it.asset.durationUs, it.asset.width, it.asset.height, it.asset.hasAudio) }
+        return TimelineOps.addMedia(Project(id = "p1", name = "Phone", createdAt = 0, updatedAt = 0), refs)
+    }
+
+    private fun request(p: Project, vararg media: RenderAsset) =
+        RenderRequest(p, media.associateBy { it.asset.id }, 1080, 30, output = dir.resolve("out-${System.nanoTime()}.mp4"))
+
+    @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {
+        val clip = phoneClip("a1")
+        val p = project(clip)
+        assertEquals(2_023_000, TimelineOps.clips(p).single().sourceOutUs)
+
+        val req = request(p, clip)
+        backend.render(req) { }
+
+        assertTrue(req.output.readBytes().contentEquals(FakeOpenChatCut.RENDER))
+        val end = fake.adds.single { it["type"]?.jsonPrimitive?.contentOrNull == "video" }["sourceEndSeconds"]!!.jsonPrimitive.doubleOrNull!!
+        assertEquals(2.0, end, 1e-9)
+    }
+
+    @Test fun mediaDiscardedWithAFailedExportAreImportedAgain() = runBlocking {
+        val clip = phoneClip("a2")
+        val p = project(clip)
+        fake.failNextEdit = "simulated failure after the import"
+        val first = assertFailsWith<BackendException> { backend.render(request(p, clip)) { } }
+        assertContains(first.message.orEmpty(), "simulated failure")
+        assertEquals(1, fake.discards, "the failed export discards its edit session")
+        assertTrue(fake.committedNames.isEmpty(), "and OpenChatCut drops what that session imported")
+
+        val req = request(p, clip)
+        backend.render(req) { }
+
+        assertTrue(req.output.readBytes().contentEquals(FakeOpenChatCut.RENDER))
+        assertEquals(2, fake.imports, "the medium is imported again instead of using the discarded id")
+    }
+
+    @Test fun aStaleRenderFailsAtOnce() = runBlocking {
+        val clip = phoneClip("a3")
+        fake.staleRender = true
+        val started = System.currentTimeMillis()
+        val e = assertFailsWith<BackendException> { backend.render(request(project(clip), clip)) { } }
+        assertContains(e.message.orEmpty(), "stale")
+        assertTrue(System.currentTimeMillis() - started < 10_000, "did not wait for the export deadline")
+    }
+
+    @Test fun sourceWindowStaysInsideTheFramesOpenChatCutCounted() {
+        assertEquals(0.0 to 2.0, OpenChatCutBackend.sourceWindowSeconds(0, 2_023_000, 60, 30))
+        assertEquals(1.5 to 2.0, OpenChatCutBackend.sourceWindowSeconds(1_500_000, 2_023_000, 60, 30))
+        // A start in the last frame moves back one frame so the window is never empty.
+        val (s, e) = OpenChatCutBackend.sourceWindowSeconds(1_990_000, 2_023_000, 60, 30)
+        assertEquals(2.0, e); assertEquals(59, Math.round(s * 30).toInt())
+        assertEquals(0.5 to 1.5, OpenChatCutBackend.sourceWindowSeconds(500_000, 1_500_000, 60, 30))
+        assertEquals(0.0 to 3.0, OpenChatCutBackend.sourceWindowSeconds(0, 3_000_000, null, 30))
+    }
+
+    @Test fun aVideoLastsAsLongAsItsPicture() = runBlocking {
+        val clip = phoneClip("a4")
+        val probe = Media(Config(dataDir = dir)).probe(clip.original)
+        assertEquals(2_000_000, probe.durationUs)
+        assertTrue(probe.hasAudio)
+    }
+}
+
+/**
+ * Just enough of OpenChatCut's external MCP endpoint for one export. Asset lengths are counted in
+ * frames from the file's video stream, as OpenChatCut does.
+ */
+class FakeOpenChatCut(private val mediaDir: Path) {
+    var failNextEdit: String? = null
+    var staleRender = false
+    val adds = mutableListOf<JsonObject>()
+    var imports = 0; private set
+    var discards = 0; private set
+
+    private data class PoolAsset(val id: String, val name: String, val frames: Int)
+    val committedNames get() = synchronized(this) { committed.map { it.name } }
+    private val created = mutableListOf<String>()
+    private val committed = mutableListOf<PoolAsset>()
+    private val drafted = mutableListOf<PoolAsset>()
+    private var items = 0
+    private var projects = 0
+
+    fun install(app: io.ktor.server.application.Application) = app.routing {
+        post("/api/external-mcp/mcp") {
+            val req = Json.parseToJsonElement(call.receiveText()).jsonObject
+            val id = req["id"] ?: run { call.respondText(""); return@post }
+            val method = req["method"]!!.jsonPrimitive.content
+            val result = when (method) {
+                "initialize" -> buildJsonObject { put("serverInfo", buildJsonObject { put("name", "fake") }) }
+                "tools/list" -> buildJsonObject {
+                    put("tools", buildJsonArray { (OpenChatCutBackend.REQUIRED_TOOLS + setOf("read_project", "list_projects")).forEach { add(buildJsonObject { put("name", it) }) } })
+                }
+                else -> {
+                    val p = req["params"]!!.jsonObject
+                    val body = tool(p["name"]!!.jsonPrimitive.content, p["arguments"]?.jsonObject ?: JsonObject(emptyMap()))
+                    buildJsonObject { put("content", buildJsonArray { add(buildJsonObject { put("type", "text"); put("text", body.toString()) }) }) }
+                }
+            }
+            call.respondText(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("result", result) }.toString(), ContentType.Application.Json)
+        }
+        get("/renders/out.mp4") { call.respondBytes(RENDER) }
+    }
+
+    private fun failed(msg: String) = buildJsonObject { put("outcome", "failed"); put("message", msg) }
+
+    private fun tool(name: String, a: JsonObject): JsonObject = synchronized(this) {
+        when (name) {
+            "list_projects" -> buildJsonObject { put("result", buildJsonArray { created.forEach { add(buildJsonObject { put("id", it) }) } }) }
+            "create_project" -> buildJsonObject { put("id", "occ-${++projects}".also { created += it }) }
+            "target_project" -> buildJsonObject { put("ok", true) }
+            "begin_edit_session" -> buildJsonObject { put("editSessionId", "es") }
+            "discard_edit_session" -> { discards++; drafted.clear(); buildJsonObject { put("status", "cancelled") } }
+            "review_edit_session" -> { committed += drafted; drafted.clear(); buildJsonObject { put("status", "applied") } }
+            "import_assets" -> {
+                imports++
+                val imported = a["paths"]!!.jsonArray.map { it.jsonPrimitive.content }.mapNotNull { path ->
+                    val file = mediaDir.resolve(path.substringAfterLast('/'))
+                    val name = file.fileName.toString()
+                    if ((committed + drafted).any { it.name == name }) return@mapNotNull null
+                    PoolAsset("pool-${name.hashCode()}-$imports", name, frames(file)).also { drafted += it }
+                }
+                buildJsonObject { put("imported", buildJsonArray { imported.forEach { add(buildJsonObject { put("id", it.id); put("name", it.name) }) } }) }
+            }
+            "read_project" -> buildJsonObject {
+                put("timelines", buildJsonArray { add(buildJsonObject { put("fps", 30); put("active", true) }) })
+                put("mediaPool", buildJsonObject {
+                    put("assets", buildJsonArray { (committed + drafted).forEach { add(buildJsonObject { put("id", it.id); put("name", it.name); put("durationInFrames", it.frames); put("offline", false) }) } })
+                })
+            }
+            "clear_timeline", "set_aspect_ratio" -> buildJsonObject { put("ok", true) }
+            "edit_track" -> buildJsonObject {
+                put("result", buildJsonArray {
+                    add(buildJsonObject { put("id", "v1"); put("trackType", "video"); put("order", 0) })
+                    add(buildJsonObject { put("id", "v2"); put("trackType", "video"); put("order", 1) })
+                    add(buildJsonObject { put("id", "v3"); put("trackType", "video"); put("order", 2) })
+                    add(buildJsonObject { put("id", "a1"); put("trackType", "audio"); put("order", 3) })
+                })
+            }
+            "edit_item" -> editItem(a)
+            "read_timeline" -> buildJsonObject { put("items", JsonArray(emptyList())) }
+            "export_video" -> if (staleRender) buildJsonObject { put("outcome", "stale"); put("message", "Offline Agent run is owned by another active process.") }
+                else buildJsonObject { put("renderId", "r1"); put("status", "completed"); put("path", "/renders/out.mp4") }
+            else -> failed("unknown tool $name")
+        }
+    }
+
+    private fun editItem(a: JsonObject): JsonObject {
+        failNextEdit?.let { failNextEdit = null; return failed(it) }
+        val list = a["adds"]?.jsonArray ?: return buildJsonObject { put("ok", true) }
+        val pool = committed + drafted
+        val results = list.mapIndexed { i, e ->
+            val add = e.jsonObject
+            val type = add["type"]!!.jsonPrimitive.content
+            add["assetId"]?.jsonPrimitive?.content?.let { assetId ->
+                val asset = pool.firstOrNull { it.id == assetId } ?: return failed("adds[$i]: no pool asset matching \"$assetId\"")
+                add["sourceEndSeconds"]?.jsonPrimitive?.doubleOrNull?.let { end ->
+                    if (Math.round(end * 30) > asset.frames) return failed("adds[$i]: source end ${end}s exceeds the asset length (${"%.2f".format(asset.frames / 30.0)}s)")
+                }
+            }
+            adds += add
+            buildJsonObject { put("kind", type); put("placed", buildJsonObject { put("itemId", "item-${++items}") }) }
+        }
+        return buildJsonObject { put("results", JsonArray(results)) }
+    }
+
+    private fun frames(file: Path): Int {
+        val p = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", file.toString()).start()
+        val out = p.inputStream.bufferedReader().readText().trim(); p.waitFor(30, TimeUnit.SECONDS)
+        return Math.round(out.toDouble() * 30).toInt()
+    }
+
+    companion object {
+        val RENDER = "rendered".toByteArray()
+    }
+}

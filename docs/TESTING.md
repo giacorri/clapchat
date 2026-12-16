@@ -7,6 +7,8 @@
 - `shared` — timeline operations, undo/redo, JSON round-trip and schema checks, the geometry shared by the
   preview and the export, tool results becoming edits, address selection (`FeaturesTest`).
 - `server` — API, resumable uploads with real ffmpeg proxies, exports through a fake backend, the MCP endpoint.
+- OpenChatCut adapter (`OpenChatCutBackendTest`) — exports against a stand-in that keeps OpenChatCut's own rules:
+  a source end past the asset's last frame is refused, and media imported in a discarded edit session disappear.
   Needs `ffmpeg` and `ffprobe` on `PATH`. Without an Android SDK, add `-Pclapchat.serverOnly=true`.
 - server tools (`ToolsTest`) — every tool on real media. Captions, filler words and reframe need the Python
   helper's packages (`server/tools/setup-venv.sh` makes `server/tools/.venv`, which the tests pick up; or set

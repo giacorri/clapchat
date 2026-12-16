@@ -28,6 +28,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -44,6 +45,7 @@ import kotlin.io.path.outputStream
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.math.max
+import kotlin.math.min
 
 /** What this adapter remembers per Clapchat project: the matching OpenChatCut project and imported media. */
 @Serializable
@@ -170,15 +172,44 @@ class OpenChatCutBackend(
         client.call("list_projects", JsonObject(emptyMap()))["result"]?.jsonArray?.any { it.jsonObject["id"].str() == id } == true
     }.getOrDefault(false)
 
+    /** Imported media: Clapchat asset id to OpenChatCut pool id, and what OpenChatCut measured. */
+    private data class OccAssets(val ids: Map<String, String>, val pool: Pool) {
+        fun id(assetId: String) = ids.getValue(assetId)
+        fun frames(assetId: String) = pool.frames[ids.getValue(assetId)]
+    }
+
+    /** The project's media pool: pool id to file name and length in frames, at the timeline's fps. */
+    private data class Pool(val names: Map<String, String>, val frames: Map<String, Int>, val fps: Int?)
+
+    private suspend fun readPool(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject): Pool {
+        val r = client.call("read_project", args { put("view", "assets") })
+        val assets = r["mediaPool"]?.jsonObject?.get("assets")?.jsonArray?.map { it.jsonObject }.orEmpty()
+            .filter { it["offline"]?.jsonPrimitive?.contentOrNull != "true" }
+        val fps = r["timelines"]?.jsonArray?.map { it.jsonObject }?.let { t -> t.firstOrNull { it["active"]?.jsonPrimitive?.contentOrNull == "true" } ?: t.firstOrNull() }
+            ?.get("fps")?.jsonPrimitive?.intOrNull
+        return Pool(
+            names = assets.mapNotNull { a -> a["id"].str()?.let { id -> a["name"].str()?.let { id to it } } }.toMap(),
+            frames = assets.mapNotNull { a -> a["id"].str()?.let { id -> a["durationInFrames"]?.jsonPrimitive?.intOrNull?.let { id to it } } }.toMap(),
+            fps = fps,
+        )
+    }
+
+    /**
+     * Makes sure every medium of the render is in the project's pool. Remembered ids are checked
+     * against the pool first: a failed export discards its edit session, and with it the media it
+     * imported, so an id saved during that session points at nothing.
+     */
     private suspend fun importAssets(
         client: McpClient,
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
         projectId: String,
         link: OccLink,
         request: RenderRequest,
-    ): Map<String, String> {
+    ): OccAssets {
         val media = requireNotNull(config.mediaDir)
-        val known = link.assets.toMutableMap()
+        var pool = readPool(client, args)
+        val known = link.assets.filterValues { it in pool.names }.toMutableMap()
+        if (known.size < link.assets.size) log.info("Re-importing {} medium(s) OpenChatCut no longer has", link.assets.size - known.size)
         val needed = request.assets.values.filter { it.asset.id !in known }
         if (needed.isNotEmpty()) {
             val result = client.call("import_assets", args {
@@ -188,14 +219,9 @@ class OpenChatCutBackend(
                 val name = e.jsonObject["name"].str() ?: return@forEach
                 known[name.substringBeforeLast('.')] = e.jsonObject["id"].str() ?: return@forEach
             }
-            // Media imported in an earlier session comes back as a skipped duplicate: find it by file name.
-            if (needed.any { it.asset.id !in known }) {
-                client.call("read_project", args { put("view", "assets") })["mediaPool"]?.jsonObject?.get("assets")?.jsonArray?.forEach { e ->
-                    val name = e.jsonObject["name"].str() ?: return@forEach
-                    val id = e.jsonObject["id"].str() ?: return@forEach
-                    known.putIfAbsent(name.substringBeforeLast('.'), id)
-                }
-            }
+            pool = readPool(client, args)
+            // Media already in the pool comes back as a skipped duplicate: find it by file name.
+            pool.names.forEach { (id, name) -> if (needed.any { it.asset.id == name.substringBeforeLast('.') }) known.putIfAbsent(name.substringBeforeLast('.'), id) }
             // OpenChatCut skips a file whose bytes it already has (the same clip picked twice, say as
             // an overlay too) and names only the first copy: reuse that copy's id.
             needed.filter { it.asset.id !in known }.forEach { m ->
@@ -207,9 +233,9 @@ class OpenChatCutBackend(
             val missing = needed.filter { it.asset.id !in known }
             if (missing.isNotEmpty()) throw BackendException(ErrorCodes.BACKEND_FAILED,
                 "OpenChatCut could not import ${missing.joinToString { it.asset.name }}. Check that OPENCHATCUT_MEDIA_DIR points at the shared media folder.")
-            saveLink(projectId, link.copy(assets = known))
         }
-        return known
+        if (known != link.assets) saveLink(projectId, link.copy(assets = known))
+        return OccAssets(known, pool)
     }
 
     /** OpenChatCut tracks, bottom-up: the main video, one per overlay layer, text boxes, then text on top. */
@@ -256,7 +282,7 @@ class OpenChatCutBackend(
         client: McpClient,
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
         request: RenderRequest,
-        occAssets: Map<String, String>,
+        occAssets: OccAssets,
         tracks: Tracks,
         fps: Int,
         warnings: MutableList<String>,
@@ -275,10 +301,10 @@ class OpenChatCutBackend(
                 val a = request.assets.getValue(c.assetId).asset
                 add(buildJsonObject {
                     put("type", if (a.kind == MediaKind.Image) "image" else "video")
-                    put("assetId", occAssets.getValue(c.assetId))
+                    put("assetId", occAssets.id(c.assetId))
                     put("track", tracks.video)
                     if (a.kind == MediaKind.Image) put("durationInFrames", frames(c.durationUs).coerceAtLeast(1))
-                    else { put("sourceStartSeconds", c.sourceInUs / 1e6); put("sourceEndSeconds", c.sourceOutUs / 1e6) }
+                    else sourceWindow(this, c.sourceInUs, c.sourceOutUs, occAssets.frames(c.assetId), occAssets.pool.fps ?: fps)
                 })
             }
         }
@@ -315,9 +341,9 @@ class OpenChatCutBackend(
                     val a = request.assets.getValue(o.assetId).asset
                     add(buildJsonObject {
                         put("type", if (a.kind == MediaKind.Image) "image" else "video")
-                        put("assetId", occAssets.getValue(o.assetId)); put("track", track); put("fromFrame", frames(o.startUs))
+                        put("assetId", occAssets.id(o.assetId)); put("track", track); put("fromFrame", frames(o.startUs))
                         if (a.kind == MediaKind.Image) put("durationInFrames", frames(o.durationUs).coerceAtLeast(1))
-                        else { put("sourceStartSeconds", o.sourceInUs / 1e6); put("sourceEndSeconds", o.sourceOutUs / 1e6) }
+                        else sourceWindow(this, o.sourceInUs, o.sourceOutUs, occAssets.frames(o.assetId), occAssets.pool.fps ?: fps)
                     })
                 }
             }
@@ -369,9 +395,9 @@ class OpenChatCutBackend(
             }
             music?.let { m ->
                 add(buildJsonObject {
-                    put("type", "audio"); put("assetId", occAssets.getValue(m.assetId)); put("track", tracks.audio)
+                    put("type", "audio"); put("assetId", occAssets.id(m.assetId)); put("track", tracks.audio)
                     put("fromFrame", frames(m.startUs))
-                    put("sourceStartSeconds", m.sourceInUs / 1e6); put("sourceEndSeconds", m.sourceOutUs / 1e6)
+                    sourceWindow(this, m.sourceInUs, m.sourceOutUs, occAssets.frames(m.assetId), occAssets.pool.fps ?: fps)
                 })
             }
         }
@@ -414,6 +440,11 @@ class OpenChatCutBackend(
         }
 
         verifyLayout(client, args, clips, itemOf, ::frames, warnings)
+    }
+
+    private fun sourceWindow(out: JsonObjectBuilder, inUs: Long, outUs: Long, assetFrames: Int?, fps: Int) {
+        val (start, end) = sourceWindowSeconds(inUs, outUs, assetFrames, fps)
+        out.put("sourceStartSeconds", start); out.put("sourceEndSeconds", end)
     }
 
     private fun transitionAdd(out: Clip, outId: String, inId: String, frames: (Long) -> Int): JsonObject? {
@@ -473,6 +504,10 @@ class OpenChatCutBackend(
                 put("timeoutSeconds", 2)
             })
             renderId = r["renderId"].str() ?: renderId
+            // A stale or rejected answer carries no status: without this the loop would wait for the deadline.
+            r["outcome"].str()?.takeIf { it == "stale" || it == "rejected" }?.let {
+                throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut stopped the render ($it): ${r["message"].str() ?: r}")
+            }
             when (r["status"].str()) {
                 "completed" -> return r["path"].str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut finished without a file")
                 "failed", "cancelled" -> throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut render failed: ${r["error"] ?: r["message"] ?: r}")
@@ -503,6 +538,18 @@ class OpenChatCutBackend(
     private fun saveLink(projectId: String, link: OccLink) = linkFile(projectId).writeText(json.encodeToString(OccLink.serializer(), link))
 
     companion object {
+        /**
+         * The source window in seconds, kept inside the length OpenChatCut measured ([assetFrames] at
+         * [fps]): it refuses an end past its last frame, and its count can be a frame shorter than ours.
+         */
+        fun sourceWindowSeconds(inUs: Long, outUs: Long, assetFrames: Int?, fps: Int): Pair<Double, Double> {
+            val start = inUs / 1e6; val end = outUs / 1e6
+            if (assetFrames == null || assetFrames <= 0 || fps <= 0) return start to end
+            val last = assetFrames.toDouble() / fps
+            if (end <= last) return start to end
+            return min(start, last - 1.0 / fps).coerceAtLeast(0.0) to last
+        }
+
         const val TESTED_VERSION = "OpenChatCut v0.2.18"
         val REQUIRED_TOOLS = setOf(
             "create_project", "target_project", "begin_edit_session", "review_edit_session", "discard_edit_session",

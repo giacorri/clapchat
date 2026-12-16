@@ -193,15 +193,16 @@ class ExportService(private val store: Store, private val backend: EditingBacken
 
     private suspend fun run(id: String) {
         var job = store.export(id) ?: return
-        val project = store.project(job.projectId)
-        if (project == null) { store.saveExport(job.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.NOT_FOUND, "Project deleted"))); return }
+        val stored = store.project(job.projectId)
+        if (stored == null) { store.saveExport(job.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.NOT_FOUND, "Project deleted"))); return }
         val started = System.currentTimeMillis()
         try {
-            val needed = neededAssets(project)
+            val needed = neededAssets(stored)
             val assets = needed.associateWith { a ->
                 val r = store.asset(a) ?: throw BackendException(ErrorCodes.ASSETS_NOT_READY, "A clip's media is missing on the server")
                 RenderAsset(r.asset, store.original(r), r.ext)
             }
+            val project = TimelineOps.fitToMedia(stored, assets.mapValues { it.value.asset.durationUs })
             job = job.copy(state = ExportState.Preparing, message = "Preparing")
             store.saveExport(job)
             val output = store.exportFile(id)

@@ -568,6 +568,35 @@ object TimelineOps {
         return p.copy(tracks = tracks.filterNot { it.id.startsWith(OVERLAY_TRACK_PREFIX) && it.items.isEmpty() })
     }
 
+    /**
+     * Adopts media lengths measured by the server ([durationsUs] by asset id) and pulls every source
+     * window back inside them. The phone measures a clip before upload, and Android reports the
+     * longest track: a clip whose audio runs past its picture would otherwise ask the renderer for
+     * frames that do not exist.
+     */
+    fun fitToMedia(p: Project, durationsUs: Map<String, Long>): Project {
+        val q = p.copy(assets = p.assets.map { a ->
+            durationsUs[a.id]?.takeIf { it > 0 && a.kind != MediaKind.Image }?.let { a.copy(durationUs = it) } ?: a
+        })
+        return normalize(q.copy(tracks = q.tracks.map { t ->
+            t.copy(items = t.items.map { item ->
+                when (item) {
+                    is Clip -> fitClip(q, item)
+                    is OverlayItem -> clampOverlay(q, item)
+                    else -> item
+                }
+            })
+        }))
+    }
+
+    private fun fitClip(p: Project, c: Clip): Clip {
+        val maxOut = sourceMaxUs(p, c)
+        if (c.sourceOutUs <= maxOut) return c
+        val minLen = (Limits.MIN_CLIP_US * c.speed).toLong()
+        val inUs = c.sourceInUs.coerceIn(0, max(0, maxOut - minLen))
+        return c.copy(sourceInUs = inUs, sourceOutUs = max(maxOut, inUs + minLen))
+    }
+
     private fun fitText(t: TextItem, total: Long): TextItem? {
         if (total <= 0) return t
         val start = t.startUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
