@@ -22,7 +22,7 @@
 
 Clapchat is a phone video editor that stays light. You cut, trim and caption on the phone, like a good mobile
 video editor; a small server of yours keeps the media, runs the heavy tools and asks
-[OpenChatCut](https://github.com/0xsline/OpenChatCut) to render the final video. Nothing is encoded on the phone.
+<img src="https://raw.githubusercontent.com/0xsline/OpenChatCut/main/public/openchatcut-icon.png" width="16" alt=""> [OpenChatCut](https://github.com/0xsline/OpenChatCut) to render the final video. Nothing is encoded on the phone.
 
 <table>
   <tr>
@@ -77,8 +77,8 @@ Every server tool is an ordinary edit: it shows up on the timeline and undo take
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg">
-  <img src="docs/readme/how-it-works-light.svg" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg?v=2">
+  <img src="docs/readme/how-it-works-light.svg?v=2" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone. AI agents (the in-app chat, Claude Code, Codex) edit the same timeline over MCP, and the phone shows each edit live." width="900">
 </picture>
 
 The app and the server share one project model, so timeline rules (trim limits, transitions, speed) are the

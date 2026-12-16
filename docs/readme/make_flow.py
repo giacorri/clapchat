@@ -2,9 +2,11 @@
 """Writes the README's "how it works" diagram, light and dark: how-it-works-light.svg and how-it-works-dark.svg."""
 from pathlib import Path
 
-W, H = 900, 262
-BOX_W, BOX_H, TOP = 170, 130, 28
+W, H = 900, 470
+BOX_W, BOX_H, TOP = 190, 168, 24
 GAP = (W - 40 - 3 * BOX_W) / 2
+AGENT_W, AGENT_H, AGENT_TOP = 300, 112, 300
+FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
 
 THEMES = {
     "light": dict(bg="#f6f8fa", border="#d0d7de", card="#ffffff", text="#1f2328", muted="#59636e",
@@ -14,12 +16,12 @@ THEMES = {
 }
 
 STEPS = [
-    ("phone", "Your phone", "Clapchat app", ["Cut, trim, captions", "Finished video in the gallery"]),
+    ("phone", "Your phone", "Clapchat app", ["Cut, trim, captions", "Video lands in the gallery"]),
     ("server", "Your server", "Clapchat server", ["Keeps the media", "Runs the AI tools"]),
     ("engine", "Render engine", "OpenChatCut", ["Turns the timeline", "into an MP4"]),
 ]
 # (forward label, return label) between neighbouring boxes: everything comes back to the phone.
-ARROWS = [("edits, uploads", "previews, finished MP4"), ("timeline (MCP)", "MP4")]
+ARROWS = [("edits, uploads", "previews, agent edits, MP4"), ("timeline (MCP)", "MP4")]
 
 
 def icon(kind, cx, cy, c):
@@ -31,47 +33,72 @@ def icon(kind, cx, cy, c):
         return "".join(f'<rect x="{cx-20}" y="{cy-19+i*14}" width="40" height="11" rx="3" {s}/>'
                        f'<circle cx="{cx+13}" cy="{cy-13.5+i*14}" r="1.6" fill="{c["accent"]}"/>' for i in range(3))
     if kind == "engine":
+        # A generic render icon on purpose: OpenChatCut's own mark is AGPL-licensed, so the README links to
+        # it in OpenChatCut's repository instead of copying it here.
         return (f'<rect x="{cx-21}" y="{cy-15}" width="42" height="30" rx="4" {s}/>'
                 f'<path d="M{cx-21} {cy-7} H{cx+21} M{cx-21} {cy+7} H{cx+21}" {s}/>'
                 f'<path d="M{cx-4} {cy-4} L{cx+5} {cy} L{cx-4} {cy+4} Z" fill="{c["orange"]}"/>')
-    return (f'<circle cx="{cx}" cy="{cy}" r="19" {s}/>'
-            f'<path d="M{cx-6} {cy-9} L{cx+10} {cy} L{cx-6} {cy+9} Z" fill="{c["accent"]}"/>')
+    # The app's own Chat icon (Icons.Chat), drawn at twice its 24 px grid.
+    return (f'<g transform="translate({cx-24},{cy-24}) scale(2)" fill="none" stroke="{c["accent"]}" stroke-width="1.3" '
+            f'stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>'
+            '<path d="M8.5 12h.01M12 12h.01M15.5 12h.01" stroke-width="2.2"/></g>')
 
 
-def arrow(x_from, x_to, y, colour):
-    """A horizontal arrow with a drawn head: SVG markers are skipped by some renderers."""
-    d = 1 if x_to > x_from else -1
-    tip, base = x_to, x_to - d * 10
-    return (f'<line x1="{x_from}" y1="{y}" x2="{base}" y2="{y}" stroke="{colour}" stroke-width="2"/>'
-            f'<path d="M{tip} {y} L{base} {y - 5} L{base} {y + 5} Z" fill="{colour}"/>')
+def arrow(x1, y1, x2, y2, colour):
+    """A straight arrow with a drawn head: SVG markers are skipped by some renderers."""
+    dx, dy = x2 - x1, y2 - y1
+    n = (dx * dx + dy * dy) ** 0.5
+    ux, uy = dx / n, dy / n
+    bx, by = x2 - ux * 10, y2 - uy * 10
+    return (f'<line x1="{x1}" y1="{y1}" x2="{bx}" y2="{by}" stroke="{colour}" stroke-width="2"/>'
+            f'<path d="M{x2} {y2} L{bx - uy * 5} {by + ux * 5} L{bx + uy * 5} {by - ux * 5} Z" fill="{colour}"/>')
+
+
+def text(x, y, s, size, fill, anchor="middle", weight="400"):
+    return f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" font-weight="{weight}" fill="{fill}">{s}</text>'
+
+
+def card(x, y, w, h, kind, label, name, lines, c, highlight=False):
+    out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="12" fill="{c["card"]}" '
+           f'stroke="{c["orange"] if highlight else c["border"]}" stroke-width="1.5"/>',
+           icon(kind, x + w / 2, y + 36, c),
+           text(x + w / 2, y + 86, label, 17, c["text"], weight="700"),
+           text(x + w / 2, y + 106, name, 13, c["orange"] if highlight else c["accent"])]
+    out += [text(x + w / 2, y + 132 + j * 18, line, 12.5, c["muted"]) for j, line in enumerate(lines)]
+    return out
 
 
 def svg(theme):
     c = THEMES[theme]
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-           f'font-family="-apple-system, BlinkMacSystemFont, \'Segoe UI\', Helvetica, Arial, sans-serif">',
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" font-family="{FONT}">',
            f'<rect x="1" y="1" width="{W-2}" height="{H-2}" rx="14" fill="{c["bg"]}" stroke="{c["border"]}" stroke-width="2"/>']
     for i, (kind, label, name, lines) in enumerate(STEPS):
         x = 20 + i * (BOX_W + GAP)
-        out.append(f'<rect x="{x}" y="{TOP}" width="{BOX_W}" height="{BOX_H}" rx="12" fill="{c["card"]}" '
-                   f'stroke="{c["orange"] if kind == "engine" else c["border"]}" stroke-width="1.5"/>')
-        out.append(icon(kind, x + BOX_W / 2, TOP + 36, c))
-        out.append(f'<text x="{x + BOX_W/2}" y="{TOP + 84}" text-anchor="middle" font-size="17" font-weight="700" '
-                   f'fill="{c["text"]}">{label}</text>')
-        out.append(f'<text x="{x + BOX_W/2}" y="{TOP + 104}" text-anchor="middle" font-size="13" '
-                   f'fill="{c["orange"] if kind == "engine" else c["accent"]}">{name}</text>')
-        for j, line in enumerate(lines):
-            out.append(f'<text x="{x + BOX_W/2}" y="{TOP + BOX_H + 26 + j*19}" text-anchor="middle" font-size="13.5" '
-                       f'fill="{c["muted"]}">{line}</text>')
+        out += card(x, TOP, BOX_W, BOX_H, kind, label, name, lines, c, highlight=kind == "engine")
         if i < 2:
             x1, x2, y = x + BOX_W + 6, x + BOX_W + GAP - 6, TOP + BOX_H / 2
             fwd, back = ARROWS[i]
-            out.append(arrow(x1, x2, y - 9, c["line"]))
-            out.append(f'<text x="{(x1+x2)/2}" y="{y - 19}" text-anchor="middle" font-size="11.5" fill="{c["muted"]}">{fwd}</text>')
-            out.append(arrow(x2, x1, y + 9, c["accent"]))
-            out.append(f'<text x="{(x1+x2)/2}" y="{y + 30}" text-anchor="middle" font-size="11.5" fill="{c["accent"]}">{back}</text>')
-    out.append(f'<text x="{W/2}" y="{H - 14}" text-anchor="middle" font-size="12.5" fill="{c["muted"]}">'
-               f'Nothing is encoded on the phone. AI agents can edit the same timeline over MCP, and the phone shows their edits live.</text>')
+            out.append(arrow(x1, y - 9, x2, y - 9, c["line"]))
+            out.append(text((x1 + x2) / 2, y - 19, fwd, 11.5, c["muted"]))
+            out.append(arrow(x2, y + 9, x1, y + 9, c["accent"]))
+            out.append(text((x1 + x2) / 2, y + 30, back, 11.5, c["accent"]))
+
+    # The agents' loop: they edit the server's timeline, and the phone sees each edit live.
+    sx = 20 + BOX_W + GAP + BOX_W / 2
+    ax = sx - AGENT_W / 2
+    out += card(ax, AGENT_TOP, AGENT_W, AGENT_H, "agent", "AI agents", "In-app chat · Claude Code · Codex", [], c)
+    y_top, y_bot = TOP + BOX_H + 8, AGENT_TOP - 8
+    out.append(arrow(sx + 14, y_bot, sx + 14, y_top, c["line"]))
+    out.append(text(sx + 26, (y_top + y_bot) / 2 + 4, "edit the timeline (MCP)", 11.5, c["muted"], anchor="start"))
+    out.append(arrow(sx - 14, y_top, sx - 14, y_bot, c["accent"]))
+    out.append(text(sx - 26, (y_top + y_bot) / 2 + 4, "project, media, tools", 11.5, c["accent"], anchor="end"))
+    out.append(text(ax - 24, AGENT_TOP + 50, "Ask by text or voice:", 13, c["text"], anchor="end", weight="600"))
+    out.append(text(ax - 24, AGENT_TOP + 70, "“cut the shaky bit”", 13, c["muted"], anchor="end"))
+    out.append(text(ax + AGENT_W + 24, AGENT_TOP + 50, "Every agent edit plays out", 13, c["text"], anchor="start", weight="600"))
+    out.append(text(ax + AGENT_W + 24, AGENT_TOP + 70, "on the phone; undo takes it back", 13, c["muted"], anchor="start"))
+
+    out.append(text(W / 2, H - 14, "Nothing is encoded on the phone.", 12.5, c["muted"]))
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
