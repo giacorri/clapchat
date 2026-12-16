@@ -207,7 +207,8 @@ private class FakePlatform(url: String, private val files: MutableMap<String, St
     override fun writeFile(name: String, text: String) = synchronized(files) { files[name] = text }
     override fun deleteFile(name: String) { synchronized(files) { files.remove(name) } }
     override fun pickMedia(kinds: Set<MediaKind>, onPicked: (List<LocalMedia>) -> Unit) = error("not in tests")
-    override fun scanQr(onResult: (String?) -> Unit) = error("not in tests")
+    override fun scanQr(onResult: (ScanResult) -> Unit) = error("not in tests")
+    override fun openAppSettings() = error("not in tests")
     override fun upload(settings: ServerSettings, assetId: String, media: LocalMedia) = error("not in tests")
     override val uploads: StateFlow<Map<String, UploadProgress>> = MutableStateFlow(emptyMap())
     override suspend fun saveExportToGallery(client: ClapchatClient, exportId: String, fileName: String, progress: (Float) -> Unit) = error("not in tests")
