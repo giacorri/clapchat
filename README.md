@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/readme-hero-dark.svg">
-  <img src="docs/readme/readme-hero-light.svg" alt="Clapchat: cut video on your phone, and let your own server render it." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/header-dark.svg">
+  <img src="docs/readme/header-light.svg" alt="Clapchat: cut video on your phone, and let your own server render it." width="900">
 </picture>
 
 <p align="center">
@@ -77,8 +77,8 @@ Every server tool is an ordinary edit: it shows up on the timeline and undo take
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-dark.svg">
-  <img src="docs/readme/flow-light.svg" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4, which lands in the phone's gallery." width="900">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/how-it-works-dark.svg">
+  <img src="docs/readme/how-it-works-light.svg" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4; previews and the finished video come back to the phone." width="900">
 </picture>
 
 The app and the server share one project model, so timeline rules (trim limits, transitions, speed) are the

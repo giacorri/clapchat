@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the README's "how it works" diagram, light and dark: flow-light.svg and flow-dark.svg."""
+"""Writes the README's "how it works" diagram, light and dark: how-it-works-light.svg and how-it-works-dark.svg."""
 from pathlib import Path
 
 W, H = 900, 262
@@ -79,4 +79,4 @@ def svg(theme):
 if __name__ == "__main__":
     here = Path(__file__).parent
     for theme in THEMES:
-        (here / f"flow-{theme}.svg").write_text(svg(theme))
+        (here / f"how-it-works-{theme}.svg").write_text(svg(theme))
