@@ -232,6 +232,8 @@ object ErrorCodes {
     /** The editor holds the project (a browser tab is open on it): export tools are hidden. */
     const val BACKEND_PROJECT_OPEN = "backend_project_open"
     const val BACKEND_FAILED = "backend_failed"
+    /** An export stopped on request: a failed job with this code, so older apps still read it. */
+    const val EXPORT_CANCELLED = "export_cancelled"
     const val TOOL_UNAVAILABLE = "tool_unavailable"
     const val TOOL_FAILED = "tool_failed"
     const val INTERNAL = "internal"

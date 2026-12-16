@@ -13,13 +13,18 @@ import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
 import io.ktor.client.HttpClient
+import io.ktor.client.request.delete
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.jvm.javaio.copyTo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -139,10 +144,13 @@ class OpenChatCutBackend(
                 runCatching { client.call("review_edit_session", args { put("summary", "Timeline from the Clapchat app") }) }
                     .onFailure { warnings += "The OpenChatCut project was not updated (${it.message}); the video is fine." }
             } catch (e: Exception) {
-                runCatching { client.call("discard_edit_session", args { }) }
+                // Also on cancellation, so the draft does not lock the project for the next export.
+                withContext(NonCancellable) { runCatching { client.call("discard_edit_session", args { }) } }
                 throw e
             }
             return RenderResult(warnings)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: BackendException) {
             throw e
         } catch (e: McpToolError) {
@@ -494,6 +502,45 @@ class OpenChatCutBackend(
         }
         var renderId: String? = null
         val deadline = System.currentTimeMillis() + config.exportTimeoutSeconds * 1000
+        try {
+            return pollExport(client, args, request, progress, resolution, deadline) { renderId = it }
+        } catch (e: CancellationException) {
+            renderId?.let { withContext(NonCancellable) { cancelRender(it) } }
+            throw e
+        }
+    }
+
+    /**
+     * Stops a render inside OpenChatCut. Its MCP `export_video` has no cancel, but the export job route
+     * that `export_video` shares with the editor does (`DELETE /export/job/{id}`, v0.2.18). Writes outside
+     * MCP pass its local-device gate only as a same-origin request on its loopback host, as the editor
+     * page sends them: without Origin and Sec-Fetch-Site the cancel is refused with 403.
+     */
+    private suspend fun cancelRender(renderId: String) {
+        val host = config.hostHeader ?: io.ktor.http.Url(config.url).let { "${it.host}:${it.port}" }
+        val r = runCatching {
+            withTimeoutOrNull(CANCEL_TIMEOUT_MS) {
+                http.delete(config.url + "/export/job/" + renderId) {
+                    config.hostHeader?.let { header(HttpHeaders.Host, it) }
+                    header(HttpHeaders.Origin, "http://$host")
+                    header("Sec-Fetch-Site", "same-origin")
+                }.status
+            }
+        }
+        r.onSuccess { log.info("OpenChatCut render {} cancelled: {}", renderId, it?.value ?: "timed out") }
+            .onFailure { log.warn("OpenChatCut render {} could not be cancelled: {}", renderId, it.message) }
+    }
+
+    private suspend fun pollExport(
+        client: McpClient,
+        args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        request: RenderRequest,
+        progress: suspend (RenderProgress) -> Unit,
+        resolution: String,
+        deadline: Long,
+        started: (String) -> Unit,
+    ): String {
+        var renderId: String? = null
         while (true) {
             val r = client.call("export_video", args {
                 if (renderId == null) {
@@ -504,6 +551,7 @@ class OpenChatCutBackend(
                 put("timeoutSeconds", 2)
             })
             renderId = r["renderId"].str() ?: renderId
+            renderId?.let(started)
             // A stale or rejected answer carries no status: without this the loop would wait for the deadline.
             r["outcome"].str()?.takeIf { it == "stale" || it == "rejected" }?.let {
                 throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut stopped the render ($it): ${r["message"].str() ?: r}")
@@ -538,6 +586,9 @@ class OpenChatCutBackend(
     private fun saveLink(projectId: String, link: OccLink) = linkFile(projectId).writeText(json.encodeToString(OccLink.serializer(), link))
 
     companion object {
+        /** OpenChatCut itself waits up to a few seconds for an aborted render to settle. */
+        const val CANCEL_TIMEOUT_MS = 15_000L
+
         /**
          * The source window in seconds, kept inside the length OpenChatCut measured ([assetFrames] at
          * [fps]): it refuses an end past its last frame, and its count can be a frame shorter than ours.

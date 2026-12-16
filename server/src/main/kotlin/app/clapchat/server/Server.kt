@@ -172,6 +172,7 @@ fun Application.clapchat(s: Services) {
                 call.respond(HttpStatusCode.Accepted, s.exports.start(project, req))
             }
             get("${ApiPaths.EXPORTS}/{id}") { call.respond(s.store.export(call.id()) ?: throw notFound("Export")) }
+            delete("${ApiPaths.EXPORTS}/{id}") { call.respond(s.exports.cancel(call.id())) }
             get("${ApiPaths.EXPORTS}/{id}/file") {
                 val job = s.store.export(call.id()) ?: throw notFound("Export")
                 if (job.state != ExportState.Done) throw ApiFailure(409, ApiError(ErrorCodes.BAD_REQUEST, "The export is not finished yet"))

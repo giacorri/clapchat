@@ -34,6 +34,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class SaveState { Saved, Saving, Offline }
 
@@ -61,11 +63,41 @@ data class EditorState(
 data class ToolUi(val kind: ToolKind, val progress: Double, val message: String)
 
 /**
+ * The editor that is open, kept for the whole process rather than one activity. Rotation and other
+ * configuration changes rebuild the activity, its [AppModel] and the screen; reopening the editor from
+ * the phone's cached copy then ran a second editor on the project next to the first one, still saving,
+ * and the new one took the first one's save for another editor's change. The screen asks here instead
+ * and gets the same live editor back.
+ */
+object EditorSessions {
+    private var current: EditorModel? = null
+
+    /** The live editor of [initial]'s project, rebound to [app]; a new one if that project is not open. */
+    fun open(app: AppModel, initial: Project): EditorModel {
+        current?.takeIf { it.project.id == initial.id }?.let { it.attach(app); return it }
+        current?.close()
+        return EditorModel(app, initial).also { current = it }
+    }
+
+    /** The project as the open editor holds it, newer than any cached copy. */
+    fun live(id: String): Project? = current?.project?.takeIf { it.id == id }
+
+    /** Closes the open editor unless it edits [projectId]: called when the screen changes. */
+    fun keepOnly(projectId: String?) {
+        if (current?.project?.id == projectId) return
+        current?.close()
+        current = null
+    }
+}
+
+/**
  * The editor's logic, free of UI: every edit goes through [edit] so it is undoable, saved locally at
  * once and to the server shortly after. Changes made on the server (by an agent over MCP) are pulled in
  * as undoable steps.
  */
-class EditorModel(private val app: AppModel, initial: Project) {
+class EditorModel(app: AppModel, initial: Project) {
+    /** Rebound by [EditorSessions] when the activity is recreated. */
+    private var app: AppModel = app
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val history = History()
     private val _state = MutableStateFlow(EditorState(initial))
@@ -74,7 +106,17 @@ class EditorModel(private val app: AppModel, initial: Project) {
     val export: StateFlow<ExportUi> = _export
 
     private var saveJob: Job? = null
-    private var dirty = false
+    /** One save at a time: two in flight with the same revision would conflict with each other. */
+    private val saveLock = Mutex()
+    private var dirty = initial.revision == 0L
+
+    /**
+     * True once this copy is known to descend from the server's latest revision: read from or accepted
+     * by the server, or a project the server does not have yet. A copy from the phone's cache is not,
+     * until checked. Replacing an unconfirmed copy with a newer server one must not be undoable: Undo
+     * would push the stale copy back over the newer revision.
+     */
+    private var confirmed = initial.revision == 0L
 
     val project: Project get() = _state.value.project
 
@@ -84,9 +126,22 @@ class EditorModel(private val app: AppModel, initial: Project) {
         if (initial.revision == 0L) scheduleSave(0)
     }
 
-    fun close() {
-        if (dirty) runCatching { app.cacheProject(project) }
+    internal fun attach(app: AppModel) {
+        this.app = app
+        // The new AppModel knows no media yet: without this the preview stays black until the next check.
+        scope.launch { app.refreshAssets(project.assets.map { it.id }) }
+    }
+
+    /** The screen went away, maybe only for a rotation: keep the latest edits safe, keep running. */
+    fun flush() {
+        if (!dirty) return
+        runCatching { app.cacheProject(project) }
         saveNow()
+    }
+
+    /** The user left the editor: save what is pending, then stop. */
+    fun close() {
+        flush()
         scope.launch { delay(5_000); scope.cancel() }
     }
 
@@ -198,45 +253,67 @@ class EditorModel(private val app: AppModel, initial: Project) {
 
     private fun saveNow() {
         val c = app.client() ?: return
-        val toSave = project
         _state.update { it.copy(save = SaveState.Saving) }
-        scope.launch {
-            try {
-                val saved = c.save(toSave)
-                // Keep edits made while the request was in flight; adopt only the new revision.
-                _state.update { s ->
-                    val p = if (s.project == toSave) saved else s.project.copy(revision = saved.revision)
-                    s.copy(project = p, save = SaveState.Saved)
-                }
-                if (project == saved) dirty = false else scheduleSave(200)
-                app.cacheProject(project)
-            } catch (e: ApiException) {
-                if (e.error.code == ErrorCodes.CONFLICT) adoptServer(c.project(toSave.id), "Updated from the server")
-                else _state.update { it.copy(save = SaveState.Offline) }
-            } catch (e: Exception) {
-                _state.update { it.copy(save = SaveState.Offline) }
-                // Probably the network changed: find the address that answers now and retry soon.
-                app.connectionLost()
-                scheduleSave(3_000)
+        scope.launch { saveLock.withLock { save(c) } }
+    }
+
+    private suspend fun save(c: app.clapchat.shared.api.ClapchatClient) {
+        if (!dirty) { _state.update { it.copy(save = SaveState.Saved) }; return }
+        val toSave = project
+        try {
+            val saved = c.save(toSave)
+            confirmed = true
+            // Keep edits made while the request was in flight; adopt only the new revision.
+            _state.update { s ->
+                val p = if (s.project == toSave) saved else s.project.copy(revision = saved.revision)
+                s.copy(project = p, save = SaveState.Saved)
             }
+            if (project == saved) dirty = false else scheduleSave(200)
+            app.cacheProject(project)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            val server = if (e.error.code == ErrorCodes.CONFLICT) runCatching { c.project(toSave.id) }.getOrNull() else null
+            if (server != null) adoptServer(server, "Updated from the server")
+            else _state.update { it.copy(save = SaveState.Offline) }
+        } catch (e: Exception) {
+            _state.update { it.copy(save = SaveState.Offline) }
+            // Probably the network changed: find the address that answers now and retry soon.
+            app.connectionLost()
+            scheduleSave(3_000)
         }
     }
 
     private fun adoptServer(server: Project, notice: String) {
-        history.record(project)
-        _state.update { it.copy(project = server, canUndo = history.canUndo, canRedo = history.canRedo, save = SaveState.Saved, notice = notice) }
+        val undoable = confirmed
+        // Every step of an unconfirmed copy builds on the stale one: none may be pushed back.
+        if (undoable) history.record(project) else history.clear()
+        _state.update {
+            it.copy(project = server, canUndo = history.canUndo, canRedo = history.canRedo, save = SaveState.Saved,
+                notice = notice.takeIf { undoable || dirty })
+        }
+        confirmed = true
         dirty = false
         app.cacheProject(server)
     }
 
-    /** Picks up edits made elsewhere (an agent over MCP) when nothing local is pending. */
+    /**
+     * Checks the copy against the server at once, then picks up edits made elsewhere (an agent over MCP)
+     * when nothing local is pending.
+     */
     private suspend fun pollServer() {
+        var first = true
         while (scope.isActive) {
-            delay(2_500)
+            if (!first) delay(2_500)
+            first = false
             val c = app.client() ?: continue
             if (dirty || saveJob?.isActive == true) continue
             val server = runCatching { c.project(project.id) }.getOrNull() ?: continue
-            if (server.revision > project.revision && !dirty) adoptServer(server, "Updated by another editor. Undo to revert.")
+            saveLock.withLock {
+                if (dirty) return@withLock
+                if (server.revision > project.revision) adoptServer(server, "Updated by another editor. Undo to revert.")
+                else if (server.revision == project.revision) confirmed = true
+            }
         }
     }
 
@@ -269,12 +346,14 @@ class EditorModel(private val app: AppModel, initial: Project) {
                     break
                 }
                 var job = startWhenReady(c)
+                serverExportId = job.id
                 _export.value = ExportUi.Server(job)
                 while (job.state != ExportState.Done && job.state != ExportState.Failed) {
                     delay(1000)
                     job = runCatching { c.export(job.id) }.getOrElse { job }
                     _export.value = ExportUi.Server(job)
                 }
+                serverExportId = null
                 if (job.state == ExportState.Failed) { _export.value = ExportUi.Failed(job.error?.message ?: "The export failed."); return@launch }
                 _export.value = ExportUi.Downloading(0f)
                 val uri = app.platform.saveExportToGallery(c, job.id, job.fileName ?: "clapchat.mp4") { f -> if (isActive) _export.value = ExportUi.Downloading(f) }
@@ -352,15 +431,18 @@ class EditorModel(private val app: AppModel, initial: Project) {
     }
 
     private var exportJob: Job? = null
+    /** The server's job while it renders, so Cancel can stop it there too. */
+    private var serverExportId: String? = null
 
-    /**
-     * Stops following the export and drops a half-saved file. The server has no cancel yet: its
-     * render runs to the end and the result is simply never fetched.
-     */
+    /** Stops the export on the phone and on the server, which stops its render and deletes the file. */
     fun cancelExport() {
         exportJob?.cancel()
         exportJob = null
         _export.value = ExportUi.Idle
+        val id = serverExportId ?: return
+        serverExportId = null
+        val c = app.client() ?: return
+        scope.launch { runCatching { c.cancelExport(id) } }
     }
 
     fun dismissExport() {

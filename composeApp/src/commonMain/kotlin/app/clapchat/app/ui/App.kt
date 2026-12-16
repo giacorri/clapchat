@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import app.clapchat.app.AppModel
+import app.clapchat.app.EditorSessions
 import app.clapchat.shared.model.Project
 
 sealed interface Screen {
@@ -35,8 +36,9 @@ sealed interface Screen {
 }
 
 /**
- * Keeps the current screen across activity recreation (rotation, text size, dark mode): the editor is
- * saved as its project id and reopened from the phone's cached copy, which the editor refreshes anyway.
+ * Keeps the current screen across activity recreation (rotation, text size, dark mode). The editor is
+ * saved as its project id and comes back as the editor still open on it ([EditorSessions]); the cached
+ * copy is only for a process the system restarted, and the editor checks it against the server.
  */
 internal fun screenSaver(model: AppModel): Saver<Screen, String> = Saver(
     save = {
@@ -53,7 +55,7 @@ internal fun screenSaver(model: AppModel): Saver<Screen, String> = Saver(
             text == "settings" -> Screen.Settings
             text.startsWith("editor:") -> {
                 val id = text.removePrefix("editor:")
-                val project = model.cachedProject(id) ?: Project(id = id, name = "", createdAt = 0, updatedAt = 0, revision = -1)
+                val project = EditorSessions.live(id) ?: model.cachedProject(id) ?: Project(id = id, name = "", createdAt = 0, updatedAt = 0, revision = -1)
                 Screen.Editor(project)
             }
             else -> Screen.Projects
@@ -71,6 +73,8 @@ fun App(model: AppModel, pendingPairUri: String? = null, onPairUriConsumed: () -
     val settings by model.settings.collectAsState()
     var screen by rememberSaveable(stateSaver = screenSaver(model)) { mutableStateOf<Screen>(if (settings.paired) Screen.Projects else Screen.Pairing) }
     var pairMessage by remember { mutableStateOf<String?>(null) }
+    // The editor lives until its screen is left, not until the activity is rebuilt.
+    LaunchedEffect(screen) { EditorSessions.keepOnly((screen as? Screen.Editor)?.project?.id) }
 
     LaunchedEffect(pendingPairUri) {
         val uri = pendingPairUri ?: return@LaunchedEffect

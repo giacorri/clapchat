@@ -20,10 +20,19 @@ import io.ktor.server.netty.NettyApplicationEngine
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.response.respond
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -123,6 +132,17 @@ class OpenChatCutBackendTest {
         assertTrue(System.currentTimeMillis() - started < 10_000, "did not wait for the export deadline")
     }
 
+    @Test fun cancellingTheExportStopsTheRenderInOpenChatCut() = runBlocking {
+        val clip = phoneClip("a4")
+        fake.endlessRender = true
+        val rendering = CompletableDeferred<Unit>()
+        val render = launch(Dispatchers.IO) { backend.render(request(project(clip), clip)) { if (it.message.startsWith("Rendering frame")) rendering.complete(Unit) } }
+        withTimeout(20_000) { rendering.await() }
+        render.cancelAndJoin()
+        assertEquals(listOf("r1"), fake.cancelledRenders, "the render job is deleted in OpenChatCut")
+        assertEquals(1, fake.discards, "the draft does not lock the project for the next export")
+    }
+
     @Test fun sourceWindowStaysInsideTheFramesOpenChatCutCounted() {
         assertEquals(0.0 to 2.0, OpenChatCutBackend.sourceWindowSeconds(0, 2_023_000, 60, 30))
         assertEquals(1.5 to 2.0, OpenChatCutBackend.sourceWindowSeconds(1_500_000, 2_023_000, 60, 30))
@@ -148,6 +168,9 @@ class OpenChatCutBackendTest {
 class FakeOpenChatCut(private val mediaDir: Path) {
     var failNextEdit: String? = null
     var staleRender = false
+    /** The render never finishes until it is cancelled through the export job route. */
+    var endlessRender = false
+    val cancelledRenders = java.util.Collections.synchronizedList(mutableListOf<String>())
     val adds = mutableListOf<JsonObject>()
     var imports = 0; private set
     var discards = 0; private set
@@ -179,6 +202,15 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             call.respondText(buildJsonObject { put("jsonrpc", "2.0"); put("id", id); put("result", result) }.toString(), ContentType.Application.Json)
         }
         get("/renders/out.mp4") { call.respondBytes(RENDER) }
+        delete("/export/job/{id}") {
+            // OpenChatCut's gate for writes outside MCP: same-origin on its own host, marked by the browser header.
+            val host = call.request.headers[HttpHeaders.Host]
+            if (call.request.headers[HttpHeaders.Origin] != "http://$host" || call.request.headers["Sec-Fetch-Site"] != "same-origin") {
+                call.respond(HttpStatusCode.Forbidden); return@delete
+            }
+            cancelledRenders += call.parameters["id"]!!
+            call.respond(HttpStatusCode.NoContent)
+        }
     }
 
     private fun failed(msg: String) = buildJsonObject { put("outcome", "failed"); put("message", msg) }
@@ -218,7 +250,10 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             }
             "edit_item" -> editItem(a)
             "read_timeline" -> buildJsonObject { put("items", JsonArray(emptyList())) }
-            "export_video" -> if (staleRender) buildJsonObject { put("outcome", "stale"); put("message", "Offline Agent run is owned by another active process.") }
+            "export_video" -> if (endlessRender) buildJsonObject {
+                    put("renderId", "r1"); put("status", "running"); put("progress", 30); put("processedFrames", 9); put("totalFrames", 30)
+                }
+                else if (staleRender) buildJsonObject { put("outcome", "stale"); put("message", "Offline Agent run is owned by another active process.") }
                 else buildJsonObject { put("renderId", "r1"); put("status", "completed"); put("path", "/renders/out.mp4") }
             else -> failed("unknown tool $name")
         }

@@ -8,11 +8,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.backhandler.BackHandler
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,6 +61,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import app.clapchat.app.AppModel
 import app.clapchat.app.EditorModel
+import app.clapchat.app.EditorSessions
 import app.clapchat.app.ExportUi
 import app.clapchat.app.MediaSource
 import app.clapchat.app.SaveState
@@ -118,9 +114,10 @@ fun EditorScreen(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Trans
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Transitions, onClose: () -> Unit) {
-    val model = remember(initial.id) { EditorModel(app, initial) }
+    val model = remember(initial.id) { EditorSessions.open(app, initial) }
     val player = remember { app.platform.createPlayer() }
-    DisposableEffect(model) { onDispose { model.close(); player.release() } }
+    // Leaving the editor closes it (App.kt); a rotation only rebuilds this screen around the same model.
+    DisposableEffect(model) { onDispose { model.flush(); player.release() } }
 
     val state by model.state.collectAsState()
     val export by model.export.collectAsState()
@@ -250,7 +247,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             }
         }
         state.notice?.let { n ->
-            Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = stringResource(Res.string.undo), onAction = { model.undo(); model.clearNotice() })
+            Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = if (state.canUndo) stringResource(Res.string.undo) else null, onAction = { model.undo(); model.clearNotice() })
             LaunchedEffect(n) { kotlinx.coroutines.delay(5000); model.clearNotice() }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -345,24 +342,12 @@ private fun TopBar(app: AppModel, model: EditorModel, p: Project, state: app.cla
 private fun SaveMark(save: SaveState) {
     AnimatedContent(save, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "save") { s ->
         val (icon, label, tint) = when (s) {
-            SaveState.Saved -> Triple(SaveIcons.Saved, Res.string.saved, Palette.textSecondary)
-            SaveState.Saving -> Triple(SaveIcons.Saving, Res.string.saving, Palette.accent)
-            SaveState.Offline -> Triple(SaveIcons.Offline, Res.string.offline, Palette.warning)
+            SaveState.Saved -> Triple(Icons.Saved, Res.string.saved, Palette.textSecondary)
+            SaveState.Saving -> Triple(Icons.Saving, Res.string.saving, Palette.accent)
+            SaveState.Offline -> Triple(Icons.Offline, Res.string.offline, Palette.warning)
         }
         Icon(icon, stringResource(label), tint = tint, modifier = Modifier.size(20.dp))
     }
-}
-
-private object SaveIcons {
-    private const val CLOUD = "M7 19a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 19z"
-    private fun icon(name: String, vararg paths: String): ImageVector {
-        val b = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
-        for (d in paths) b.addPath(addPathNodes(d), stroke = SolidColor(Color.White), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
-        return b.build()
-    }
-    val Saved = icon("saved", CLOUD, "M9.5 14.5l2 2 3.5-3.5")
-    val Saving = icon("saving", CLOUD, "M12 17v-5M9.8 14.2l2.2-2.2 2.2 2.2")
-    val Offline = icon("offline", CLOUD, "M3 3l18 18")
 }
 
 /** What applies to the selection, or to the whole project; with a selection a leading arrow goes back to the project tools. */

@@ -68,4 +68,10 @@ object Icons {
     val Silence = icon("silence", "M3 12h3M18 12h3", "M8 8v8M16 8v8M11 12h2")
     val Overlay = icon("overlay", "M3 4h18v16H3z", "M12 12h7v6h-7z")
     val Cloud = icon("cloud", "M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 18z")
+
+    // Save state by shape, not words: a cloud with a check, an arrow while saving, struck through when offline.
+    private const val SAVE_CLOUD = "M7 19a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 19z"
+    val Saved = icon("saved", SAVE_CLOUD, "M9.5 14.5l2 2 3.5-3.5")
+    val Saving = icon("saving", SAVE_CLOUD, "M12 17v-5M9.8 14.2l2.2-2.2 2.2 2.2")
+    val Offline = icon("offline", SAVE_CLOUD, "M3 3l18 18")
 }

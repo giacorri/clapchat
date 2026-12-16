@@ -120,6 +120,9 @@ class ClapchatClient(
 
     suspend fun export(id: String): ExportJob = http.get(ApiPaths.export(id).drop(1)) { bearerAuth(token) }.ok()
 
+    /** Stops a queued or running export on the server; returns the job as it ended. */
+    suspend fun cancelExport(id: String): ExportJob = http.delete(ApiPaths.export(id).drop(1)) { bearerAuth(token) }.ok()
+
     /** Streams the finished file to [sink], reporting (bytes so far, total or -1). */
     suspend fun downloadExport(id: String, sink: suspend (ByteArray, Int) -> Unit, progress: (Long, Long) -> Unit = { _, _ -> }) {
         http.prepareGet(ApiPaths.exportFile(id).drop(1)) { bearerAuth(token) }.execute { resp ->

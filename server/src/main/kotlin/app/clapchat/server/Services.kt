@@ -17,7 +17,13 @@ import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.newId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
@@ -25,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.io.InputStream
 import java.nio.file.Files
@@ -168,7 +175,48 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         store.exports().filter { it.state != ExportState.Done && it.state != ExportState.Failed }.forEach {
             store.saveExport(it.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.INTERNAL, "The server restarted during the export. Export again.")))
         }
-        scope.launch { for (id in queue) run(id) }
+        scope.launch {
+            for (id in queue) {
+                // Lazy, so the job is in [running] before it can read the store: cancel() always finds one or the other.
+                val render = scope.launch(start = CoroutineStart.LAZY) { run(id) }
+                running[id] = render
+                render.join()
+                running.remove(id)
+            }
+        }
+    }
+
+    /** The render under way, by export id; queued jobs are only in the store. */
+    private val running = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    /**
+     * Stops a queued or running export: the backend's render is cancelled (it stops its own work, see
+     * [EditingBackend.render]) and any partial file is deleted. A finished job is returned unchanged.
+     */
+    suspend fun cancel(id: String): ExportJob {
+        val job = store.export(id) ?: throw notFound("Export")
+        if (job.state == ExportState.Done || job.state == ExportState.Failed) return job
+        requests.remove(id)
+        running[id]?.let { render ->
+            if (withTimeoutOrNull(CANCEL_WAIT_MS) { render.cancelAndJoin() } == null) log.warn("Export {} did not stop within {} ms", id, CANCEL_WAIT_MS)
+        }
+        // Still queued, or the backend is slow to stop: the job ends here either way.
+        val now = store.export(id) ?: job
+        if (now.state != ExportState.Done && now.state != ExportState.Failed) store.saveExport(cancelled(now))
+        deleteOutput(id)
+        log.info("Export {} cancelled", id)
+        return store.export(id) ?: job
+    }
+
+    private fun cancelled(job: ExportJob) = job.copy(
+        state = ExportState.Failed, message = "Cancelled", etaSeconds = null,
+        error = ApiError(ErrorCodes.EXPORT_CANCELLED, "The export was cancelled."),
+    )
+
+    private fun deleteOutput(id: String) {
+        val output = store.exportFile(id)
+        output.deleteIfExists()
+        output.resolveSibling(output.fileName.toString() + ".part").deleteIfExists()
     }
 
     fun start(project: Project, req: ExportRequest): ExportJob {
@@ -193,6 +241,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
 
     private suspend fun run(id: String) {
         var job = store.export(id) ?: return
+        if (job.state != ExportState.Queued) return
         val stored = store.project(job.projectId)
         if (stored == null) { store.saveExport(job.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.NOT_FOUND, "Project deleted"))); return }
         val started = System.currentTimeMillis()
@@ -210,6 +259,8 @@ class ExportService(private val store: Store, private val backend: EditingBacken
             val fps = req.fps ?: project.fps
             val bitrate = req.videoBitrate ?: req.targetSizeBytes?.let { bitrateFor(it, TimelineOps.totalDurationUs(project)) }
             val result = backend.render(RenderRequest(project, assets, req.shortSide.coerceIn(360, 1080), fps, videoBitrate = bitrate, output = output)) { p ->
+                // A cancelled job must not write progress over its cancelled state.
+                currentCoroutineContext().ensureActive()
                 val elapsed = (System.currentTimeMillis() - started) / 1000.0
                 val eta = if (p.fraction > 0.2) ((elapsed / p.fraction) * (1 - p.fraction)).toLong() else null
                 job = job.copy(
@@ -224,6 +275,10 @@ class ExportService(private val store: Store, private val backend: EditingBacken
                 fileName = fileName(project), warnings = result.warnings,
             )
             log.info("Export {} done in {} s", id, (System.currentTimeMillis() - started) / 1000)
+        } catch (e: CancellationException) {
+            deleteOutput(id)
+            store.saveExport(cancelled(job))
+            throw e
         } catch (e: BackendException) {
             log.warn("Export {} failed: {} {}", id, e.code, e.message)
             store.exportFile(id).deleteIfExists()
@@ -237,6 +292,9 @@ class ExportService(private val store: Store, private val backend: EditingBacken
     }
 
     companion object {
+        /** How long a cancel waits for the backend to stop before it gives up waiting. */
+        const val CANCEL_WAIT_MS = 20_000L
+
         /** Every asset the render reads: clips, overlays and music. */
         fun neededAssets(p: Project): Set<String> =
             (TimelineOps.clips(p).map { it.assetId } + TimelineOps.overlays(p).map { it.assetId } + listOfNotNull(TimelineOps.music(p)?.assetId)).toSet()

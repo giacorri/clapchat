@@ -53,6 +53,23 @@ class FakeBackend(private val bytes: ByteArray) : EditingBackend {
     }
 }
 
+/** A backend whose render runs until it is cancelled, leaving a partial file like a real one. */
+class EndlessBackend : EditingBackend {
+    val started = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var stopped = false
+    override val kind = "endless"
+    override suspend fun status() = BackendStatus(kind, true, "endless")
+    override suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult {
+        started.incrementAndGet()
+        request.output.writeBytes(byteArrayOf(9, 9))
+        try {
+            while (true) { progress(RenderProgress(0.3, "Rendering")); delay(50) }
+        } finally {
+            stopped = true
+        }
+    }
+}
+
 fun ffmpeg(vararg args: String) {
     val p = ProcessBuilder(listOf("ffmpeg", "-y", "-v", "error") + args).redirectErrorStream(true).start()
     val out = p.inputStream.bufferedReader().readText()
@@ -171,6 +188,66 @@ class ServerTest {
         val out = ByteArrayOutputStream()
         api.downloadExport(j.id, { b, n -> out.write(b, 0, n) })
         assertEquals(listOf<Byte>(1, 2, 3), out.toByteArray().toList())
+    }
+
+    /** A saved project whose one clip is ready on the server, so it can be exported. */
+    private suspend fun exportable(api: ClapchatClient, dir: Path): Project {
+        val clip = testClip(dir, "in.mp4", 1).readBytes()
+        val up = api.createUpload(CreateUpload("a1", "a.mp4", clip.size.toLong(), "video/mp4"))
+        api.uploadChunk(up.id, 0, clip)
+        repeat(120) { if (api.asset("a1").state == AssetState.Ready) return@repeat; delay(250) }
+        assertEquals(AssetState.Ready, api.asset("a1").state)
+        return api.save(TimelineOps.addMedia(project(), listOf(AssetRef("a1", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 1_000_000))))
+    }
+
+    @Test fun cancellingARunningExportStopsTheRenderAndDeletesItsFile() {
+        val backend = EndlessBackend()
+        withServer(backend) { api, dir ->
+            val p = exportable(api, dir)
+            var j = api.startExport(p.id)
+            repeat(100) { if (j.state == ExportState.Rendering) return@repeat; delay(50); j = api.export(j.id) }
+            assertEquals(ExportState.Rendering, j.state)
+            val output = dir.resolve("exports").resolve("${j.id}.mp4")
+            assertTrue(Files.exists(output), "the render has started writing")
+
+            val ended = api.cancelExport(j.id)
+            assertEquals(ExportState.Failed, ended.state)
+            assertEquals(ErrorCodes.EXPORT_CANCELLED, ended.error?.code)
+            assertTrue(backend.stopped, "the backend's render was stopped, not left running")
+            assertTrue(!Files.exists(output), "the partial file is deleted")
+            // It stays cancelled: no late progress update brings it back.
+            delay(300)
+            assertEquals(ErrorCodes.EXPORT_CANCELLED, api.export(j.id).error?.code)
+            assertEquals(HttpStatusCode.Conflict, client.get("/api/v1/exports/${j.id}/file") { bearerAuth(token) }.status)
+        }
+    }
+
+    @Test fun aCancelledQueuedExportIsNeverRendered() {
+        val backend = EndlessBackend()
+        withServer(backend) { api, dir ->
+            val p = exportable(api, dir)
+            val first = api.startExport(p.id)
+            val second = api.startExport(p.id)
+            repeat(100) { if (backend.started.get() == 1) return@repeat; delay(50) }
+            assertEquals(ExportState.Queued, api.export(second.id).state)
+
+            assertEquals(ErrorCodes.EXPORT_CANCELLED, api.cancelExport(second.id).error?.code)
+            api.cancelExport(first.id)
+            delay(500)
+            assertEquals(1, backend.started.get(), "the cancelled job never reached the backend")
+            assertEquals(ErrorCodes.EXPORT_CANCELLED, api.export(second.id).error?.code)
+        }
+    }
+
+    @Test fun cancellingAFinishedExportKeepsIt() = withServer(FakeBackend(byteArrayOf(1, 2, 3))) { api, dir ->
+        val p = exportable(api, dir)
+        var j = api.startExport(p.id)
+        repeat(80) { if (j.state == ExportState.Done) return@repeat; delay(100); j = api.export(j.id) }
+        assertEquals(ExportState.Done, api.cancelExport(j.id).state)
+        val out = ByteArrayOutputStream()
+        api.downloadExport(j.id, { b, n -> out.write(b, 0, n) })
+        assertEquals(3, out.size())
+        assertEquals(ErrorCodes.NOT_FOUND, assertFailsWith<ApiException> { api.cancelExport("nope") }.error.code)
     }
 
     @Test fun refusesToExportAnEmptyTimeline() = withServer { api, _ ->

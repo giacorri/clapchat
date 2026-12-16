@@ -35,6 +35,10 @@ interface EditingBackend {
 
     suspend fun status(): BackendStatus
 
+    /**
+     * Renders [request] to [RenderRequest.output]. Cancelling the calling coroutine cancels the export:
+     * the backend must stop its own render too, not only stop waiting for it.
+     */
     suspend fun render(request: RenderRequest, progress: suspend (RenderProgress) -> Unit): RenderResult
 }
 
