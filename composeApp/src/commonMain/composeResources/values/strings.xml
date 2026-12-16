@@ -91,6 +91,13 @@
     <string name="export_open">Open</string>
     <string name="export_eta">About %1$s left</string>
     <string name="export_failed">Export failed</string>
+    <string name="export_body_server">Rendered on your server, saved to your gallery.</string>
+    <string name="export_cancel">Cancel export</string>
+    <string name="timeline_add_music">Add music</string>
+    <string name="tools_back">Back to all tools</string>
+    <string name="panel_cancel">Cancel changes</string>
+    <string name="panel_done">Keep changes</string>
+    <string name="transition_panel_title">Transition</string>
 
     <!-- Agent -->
     <string name="chat_title">Talk to the editor</string>

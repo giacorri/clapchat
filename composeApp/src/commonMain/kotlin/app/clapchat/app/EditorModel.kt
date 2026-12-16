@@ -22,6 +22,7 @@ import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.newId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -256,7 +257,7 @@ class EditorModel(private val app: AppModel, initial: Project) {
     fun startExport() {
         val c = app.client() ?: return
         if (_export.value is ExportUi.Server || _export.value is ExportUi.Downloading || _export.value is ExportUi.Waiting) return
-        scope.launch {
+        exportJob = scope.launch {
             try {
                 if (TimelineOps.clips(project).isEmpty()) { _export.value = ExportUi.Failed("Add a clip before exporting."); return@launch }
                 // Wait for local edits to reach the server and for uploads to finish.
@@ -276,8 +277,10 @@ class EditorModel(private val app: AppModel, initial: Project) {
                 }
                 if (job.state == ExportState.Failed) { _export.value = ExportUi.Failed(job.error?.message ?: "The export failed."); return@launch }
                 _export.value = ExportUi.Downloading(0f)
-                val uri = app.platform.saveExportToGallery(c, job.id, job.fileName ?: "clapchat.mp4") { f -> _export.value = ExportUi.Downloading(f) }
+                val uri = app.platform.saveExportToGallery(c, job.id, job.fileName ?: "clapchat.mp4") { f -> if (isActive) _export.value = ExportUi.Downloading(f) }
                 _export.value = ExportUi.Saved(uri, job.warnings)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _export.value = ExportUi.Failed(e.plain())
             }
@@ -346,6 +349,18 @@ class EditorModel(private val app: AppModel, initial: Project) {
                 delay(1500)
             }
         }
+    }
+
+    private var exportJob: Job? = null
+
+    /**
+     * Stops following the export and drops a half-saved file. The server has no cancel yet: its
+     * render runs to the end and the result is simply never fetched.
+     */
+    fun cancelExport() {
+        exportJob?.cancel()
+        exportJob = null
+        _export.value = ExportUi.Idle
     }
 
     fun dismissExport() {

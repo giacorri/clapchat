@@ -25,6 +25,7 @@ kotlin {
             implementation(compose.ui)
             implementation(compose.components.resources)
             implementation(libs.lifecycle.runtime.compose)
+            implementation(libs.compose.ui.backhandler)
         }
         commonTest.dependencies { implementation(kotlin("test")) }
         androidMain.dependencies {

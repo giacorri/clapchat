@@ -3,6 +3,17 @@ package app.clapchat.app.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -32,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -164,6 +176,23 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     // Server tools show only when this server can run them.
     val tools = info?.tools?.toSet() ?: emptySet()
 
+    // A panel puts back what it changed when cancelled: the project as it was when the panel opened.
+    var panelStart by remember { mutableStateOf<Project?>(null) }
+    val cropFrame = remember { mutableStateOf<(@Composable (Modifier) -> Unit)?>(null) }
+    fun open(s: Sheet) { panelStart = if (s.isPanel()) model.project else null; sheet = s }
+    fun closePanel(keep: Boolean) {
+        val start = panelStart
+        if (!keep && start != null) model.edit { cur -> start.copy(revision = cur.revision) }
+        model.endGesture()
+        panelStart = null
+        sheet = Sheet.None
+    }
+    // System back closes the panel (keeping its changes) or clears the selection before it leaves the editor.
+    @OptIn(ExperimentalComposeUiApi::class)
+    BackHandler(sheet.isPanel() || state.selectedId != null) {
+        if (sheet.isPanel()) closePanel(keep = true) else model.select(null)
+    }
+
     val actions = remember(model) {
         object : TimelineActions {
             override fun scrub(us: Long) { playhead = us; player.seekTo(us) }
@@ -178,40 +207,16 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             }
             override fun gestureEnd() { scrubbing = false; model.endGesture() }
             override fun move(from: Int, to: Int) = model.edit { TimelineOps.moveClip(it, from, to) }
-            override fun transitionTap(clipId: String) { transitionClip = clipId; sheet = Sheet.Transition }
+            override fun transitionTap(clipId: String) { transitionClip = clipId; open(Sheet.Transition) }
+            override fun addMusic() = pickMusic(app, model)
         }
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-        // --- top bar
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(Res.string.back), onClose)
-            Column(Modifier.weight(1f)) {
-                with(tr.shared) {
-                    Text(p.name, style = Type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.sharedBounds(rememberSharedContentState("title-${p.id}"), tr.visibility))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val reach by app.reach.collectAsState()
-                    ConnectionDot(reach)
-                    Spacer(Modifier.width(8.dp))
-                    AnimatedContent(state.save, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "save") { s ->
-                        Text(
-                            stringResource(when (s) { SaveState.Saved -> Res.string.saved; SaveState.Saving -> Res.string.saving; SaveState.Offline -> Res.string.offline }),
-                            style = Type.caption.copy(color = if (s == SaveState.Offline) Palette.warning else Palette.textSecondary),
-                        )
-                    }
-                }
-            }
-            IconButton(Icons.Undo, stringResource(Res.string.undo), model::undo, enabled = state.canUndo)
-            IconButton(Icons.Redo, stringResource(Res.string.redo), model::redo, enabled = state.canRedo)
-            Spacer(Modifier.width(4.dp))
-            PrimaryButton(stringResource(Res.string.export), { sheet = Sheet.Export }, enabled = TimelineOps.clips(p).isNotEmpty())
-            Spacer(Modifier.width(8.dp))
-        }
-
-        // --- preview
-        Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+    val previewArea: @Composable (Modifier) -> Unit = { modifier ->
+        // Cropping works on the whole source picture, with handles, in the preview's own space.
+        val crop = cropFrame.value?.takeIf { sheet == Sheet.Crop }
+        if (crop != null) crop(modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+        else Box(modifier.padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             val ratio = p.format.ratioWidth.toFloat() / p.format.ratioHeight
             val animatedRatio by animateFloatAsState(ratio, Motion.bouncy(), label = "ratio")
             with(tr.shared) {
@@ -231,6 +236,9 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                 }
             }
         }
+    }
+
+    val statusAndTransport: @Composable () -> Unit = {
         state.tool?.let { t ->
             // A server tool at work: a thin progress line, the editor stays usable.
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -245,98 +253,202 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = stringResource(Res.string.undo), onAction = { model.undo(); model.clearNotice() })
             LaunchedEffect(n) { kotlinx.coroutines.delay(5000); model.clearNotice() }
         }
-
-        // --- transport
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Text("${formatTime(playhead)} / ${formatTime(total)}", style = Type.timecode, modifier = Modifier.align(Alignment.CenterStart))
             PressScale({ if (playing) player.pause() else { if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->
-                Box(m.size(44.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
+                Box(m.size(48.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
                     AnimatedContent(playing, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "play") { pl ->
                         Icon(if (pl) Icons.Pause else Icons.Play, stringResource(if (pl) Res.string.pause else Res.string.play), tint = Palette.text, modifier = Modifier.size(22.dp))
                     }
                 }
             }
         }
+    }
 
-        Timeline(p, playhead, state.selectedId, images, uploads, assetStates, actions, Modifier.padding(top = 8.dp))
-
-        // --- tools: what applies to the selection, or to the whole project
+    // Under the preview: the timeline and its tools, or a tool panel in their place.
+    val workArea: @Composable (Modifier, Dp) -> Unit = { modifier, panelMax ->
         AnimatedContent(
-            targetState = when { selectedClip != null -> 1; selectedText != null || selectedCaption != null -> 2; selectedMusic != null -> 3; selectedOverlay != null -> 4; else -> 0 },
-            transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { it / 2 } + fadeOut()) },
-            label = "tools",
-        ) { kind ->
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                when (kind) {
-                    1 -> selectedClip?.let { c ->
-                        ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.split(it, playhead) } })
-                        ToolButton(Icons.Speed, stringResource(Res.string.tool_speed), { sheet = Sheet.Speed })
-                        ToolButton(if (c.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { sheet = Sheet.Volume })
-                        ToolButton(Icons.Transition, stringResource(Res.string.tool_transition), { transitionClip = c.id; sheet = Sheet.Transition },
-                            enabled = TimelineOps.clips(p).lastOrNull()?.id != c.id)
-                        ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { sheet = Sheet.Adjust })
-                        ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { sheet = Sheet.Crop })
-                        val local = (TimelineOps.clipAt(p, playhead)?.takeIf { it.first.id == c.id }?.second) ?: 0L
-                        ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(c.id, local) },
-                            active = c.keyframes.any { k -> k.keyframes.any { kotlin.math.abs(it.atUs - local) < TimelineOps.KEYFRAME_SNAP_US } })
-                        val video = model.mediaKind(c.assetId) == MediaKind.Video
-                        if (ToolKind.Reverse in tools && video) ToolButton(Icons.Reverse, stringResource(Res.string.tool_reverse), { model.runTool(ToolRequest(ToolKind.Reverse, clipId = c.id)) })
-                        if (ToolKind.Freeze in tools && video) ToolButton(Icons.Freeze, stringResource(Res.string.tool_freeze), { model.runTool(ToolRequest(ToolKind.Freeze, clipId = c.id, atUs = playhead)) })
-                        if (ToolKind.SlowMotion in tools && video) ToolButton(Icons.SlowMo, stringResource(Res.string.tool_slowmo), { sheet = Sheet.SlowMotion })
-                        if (ToolKind.Denoise in tools && video) ToolButton(Icons.Denoise, stringResource(Res.string.tool_denoise), { model.runTool(ToolRequest(ToolKind.Denoise, clipId = c.id)) })
-                        if (ToolKind.Reframe in tools && video) ToolButton(Icons.Reframe, stringResource(Res.string.tool_reframe), { model.runTool(ToolRequest(ToolKind.Reframe, clipId = c.id)) })
-                        ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
-                        ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
-                    }
-                    4 -> selectedOverlay?.let { o ->
-                        ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { sheet = Sheet.Adjust })
-                        ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { sheet = Sheet.Crop })
-                        ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(o.id, playhead - o.startUs) })
-                        if (model.mediaKind(o.assetId) == MediaKind.Video) ToolButton(if (o.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { sheet = Sheet.Volume })
-                        ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, o.id) } })
-                    }
-                    2 -> (selectedText ?: selectedCaption)?.let { t ->
-                        ToolButton(Icons.Text, stringResource(Res.string.tool_edit), { sheet = Sheet.Text })
-                        if (selectedCaption != null) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { sheet = Sheet.Captions })
-                        ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(t.id, playhead - t.startUs) })
-                        ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { pr -> TimelineOps.addText(pr, t.text, t.startUs + t.durationUs) } })
-                        ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, t.id) } })
-                    }
-                    3 -> selectedMusic?.let { m ->
-                        ToolButton(if (m.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { sheet = Sheet.Music })
-                        ToolButton(Icons.Music, stringResource(Res.string.music_replace), { pickMusic(app, model) })
-                        ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, m.id) } })
-                    }
-                    else -> {
-                        ToolButton(Icons.Plus, stringResource(Res.string.add_media), {
-                            app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, TimelineOps.clipAt(p, playhead)?.first?.id) }
-                        })
-                        ToolButton(Icons.Text, stringResource(Res.string.tool_text), { model.edit { pr -> TimelineOps.addText(pr, defaultText, playhead) }; sheet = Sheet.Text },
-                            enabled = TimelineOps.clips(p).isNotEmpty())
-                        ToolButton(Icons.Overlay, stringResource(Res.string.tool_overlay), {
-                            app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { list -> list.firstOrNull()?.let { model.addOverlay(it, playhead) } }
-                        }, enabled = TimelineOps.clips(p).isNotEmpty())
-                        ToolButton(Icons.Music, stringResource(Res.string.tool_music), { if (TimelineOps.music(p) == null) pickMusic(app, model) else sheet = Sheet.Music })
-                        if (ToolKind.Captions in tools) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { sheet = Sheet.Captions }, enabled = TimelineOps.clips(p).isNotEmpty())
-                        if (ToolKind.CutSilences in tools) ToolButton(Icons.Silence, stringResource(Res.string.tool_silences), { sheet = Sheet.Silences }, enabled = TimelineOps.clips(p).isNotEmpty())
-                        ToolButton(Icons.Format, stringResource(Res.string.tool_format), { sheet = Sheet.Format })
-                    }
-                }
+            sheet.isPanel(), modifier,
+            transitionSpec = { (fadeIn(tween(Motion.MEDIUM)) + slideInVertically { it / 3 }) togetherWith fadeOut(tween(Motion.SHORT)) },
+            contentAlignment = Alignment.BottomCenter, label = "work",
+        ) { panel ->
+            if (panel) CompositionLocalProvider(LocalCropFrameSlot provides cropFrame) {
+                ToolPanel(
+                    sheet = sheet, onCancel = { closePanel(keep = false) }, onDone = { closePanel(keep = true) },
+                    app = app, model = model, project = p, clip = selectedClip, overlay = selectedOverlay,
+                    text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
+                    transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } },
+                    modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
+                )
+            } else Column {
+                Timeline(p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp))
+                ToolRow(app, model, p, playhead, selectedClip, selectedText, selectedCaption, selectedMusic, selectedOverlay, tools, defaultText,
+                    open = { s -> open(s) }, transitionFor = { transitionClip = it })
             }
         }
     }
 
-    // A text just added gets selected so the sheet edits it.
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+        val width = maxWidth
+        val height = maxHeight
+        val landscape = width > height
+        Column(Modifier.fillMaxSize()) {
+            TopBar(app, model, p, state, tr, onClose, onExport = { open(Sheet.Export) })
+            if (landscape) {
+                // Side by side, so neither the picture nor the timeline is squashed into a strip.
+                Row(Modifier.fillMaxWidth().weight(1f)) {
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        previewArea(Modifier.fillMaxWidth().weight(1f))
+                        statusAndTransport()
+                    }
+                    workArea(Modifier.width(width * 0.55f).fillMaxHeight(), height)
+                }
+            } else {
+                previewArea(Modifier.fillMaxWidth().weight(1f))
+                statusAndTransport()
+                workArea(Modifier.fillMaxWidth(), height * 0.5f)
+            }
+        }
+    }
+
+    // A text just added gets selected so the panel edits it.
     LaunchedEffect(sheet) {
         if (sheet == Sheet.Text && selectedText == null) TimelineOps.textItems(p).lastOrNull()?.let { model.select(it.id) }
     }
 
-    EditorSheets(
-        sheet = sheet, onDismiss = { sheet = Sheet.None; model.endGesture(); model.dismissExport() },
-        app = app, model = model, project = p, clip = selectedClip, overlay = selectedOverlay,
-        text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
-        transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } }, export = export,
-    )
+    EditorModalSheets(sheet = sheet, onDismiss = { sheet = Sheet.None; model.dismissExport() }, app = app, model = model, export = export)
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun TopBar(app: AppModel, model: EditorModel, p: Project, state: app.clapchat.app.EditorState, tr: Transitions, onClose: () -> Unit, onExport: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(Icons.Back, stringResource(Res.string.back), onClose)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            with(tr.shared) {
+                Text(p.name, style = Type.heading, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).sharedBounds(rememberSharedContentState("title-${p.id}"), tr.visibility))
+            }
+            Spacer(Modifier.width(6.dp))
+            SaveMark(state.save)
+        }
+        IconButton(Icons.Undo, stringResource(Res.string.undo), model::undo, enabled = state.canUndo)
+        IconButton(Icons.Redo, stringResource(Res.string.redo), model::redo, enabled = state.canRedo)
+        Spacer(Modifier.width(4.dp))
+        PrimaryButton(stringResource(Res.string.export), onExport, enabled = TimelineOps.clips(p).isNotEmpty())
+        Spacer(Modifier.width(8.dp))
+    }
+}
+
+/** Save state by shape, not words: a cloud with a check, an arrow while saving, struck through when offline. */
+@Composable
+private fun SaveMark(save: SaveState) {
+    AnimatedContent(save, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "save") { s ->
+        val (icon, label, tint) = when (s) {
+            SaveState.Saved -> Triple(SaveIcons.Saved, Res.string.saved, Palette.textSecondary)
+            SaveState.Saving -> Triple(SaveIcons.Saving, Res.string.saving, Palette.accent)
+            SaveState.Offline -> Triple(SaveIcons.Offline, Res.string.offline, Palette.warning)
+        }
+        Icon(icon, stringResource(label), tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+private object SaveIcons {
+    private const val CLOUD = "M7 19a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 19z"
+    private fun icon(name: String, vararg paths: String): ImageVector {
+        val b = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        for (d in paths) b.addPath(addPathNodes(d), stroke = SolidColor(Color.White), strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        return b.build()
+    }
+    val Saved = icon("saved", CLOUD, "M9.5 14.5l2 2 3.5-3.5")
+    val Saving = icon("saving", CLOUD, "M12 17v-5M9.8 14.2l2.2-2.2 2.2 2.2")
+    val Offline = icon("offline", CLOUD, "M3 3l18 18")
+}
+
+/** What applies to the selection, or to the whole project; with a selection a leading arrow goes back to the project tools. */
+@Composable
+private fun ToolRow(
+    app: AppModel, model: EditorModel, p: Project, playhead: Long,
+    selectedClip: app.clapchat.shared.model.Clip?, selectedText: TextItem?, selectedCaption: TextItem?,
+    selectedMusic: app.clapchat.shared.model.AudioItem?, selectedOverlay: app.clapchat.shared.model.OverlayItem?,
+    tools: Set<ToolKind>, defaultText: String, open: (Sheet) -> Unit, transitionFor: (String) -> Unit,
+) {
+    AnimatedContent(
+        targetState = when { selectedClip != null -> 1; selectedText != null || selectedCaption != null -> 2; selectedMusic != null -> 3; selectedOverlay != null -> 4; else -> 0 },
+        transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { it / 2 } + fadeOut()) },
+        label = "tools",
+    ) { kind ->
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (kind != 0) BackToTools { model.select(null) }
+            when (kind) {
+                1 -> selectedClip?.let { c ->
+                    ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.split(it, playhead) } })
+                    ToolButton(Icons.Speed, stringResource(Res.string.tool_speed), { open(Sheet.Speed) })
+                    ToolButton(if (c.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
+                    ToolButton(Icons.Transition, stringResource(Res.string.tool_transition), { transitionFor(c.id); open(Sheet.Transition) },
+                        enabled = TimelineOps.clips(p).lastOrNull()?.id != c.id)
+                    ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })
+                    ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { open(Sheet.Crop) })
+                    val local = (TimelineOps.clipAt(p, playhead)?.takeIf { it.first.id == c.id }?.second) ?: 0L
+                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(c.id, local) },
+                        active = c.keyframes.any { k -> k.keyframes.any { kotlin.math.abs(it.atUs - local) < TimelineOps.KEYFRAME_SNAP_US } })
+                    val video = model.mediaKind(c.assetId) == MediaKind.Video
+                    if (ToolKind.Reverse in tools && video) ToolButton(Icons.Reverse, stringResource(Res.string.tool_reverse), { model.runTool(ToolRequest(ToolKind.Reverse, clipId = c.id)) })
+                    if (ToolKind.Freeze in tools && video) ToolButton(Icons.Freeze, stringResource(Res.string.tool_freeze), { model.runTool(ToolRequest(ToolKind.Freeze, clipId = c.id, atUs = playhead)) })
+                    if (ToolKind.SlowMotion in tools && video) ToolButton(Icons.SlowMo, stringResource(Res.string.tool_slowmo), { open(Sheet.SlowMotion) })
+                    if (ToolKind.Denoise in tools && video) ToolButton(Icons.Denoise, stringResource(Res.string.tool_denoise), { model.runTool(ToolRequest(ToolKind.Denoise, clipId = c.id)) })
+                    if (ToolKind.Reframe in tools && video) ToolButton(Icons.Reframe, stringResource(Res.string.tool_reframe), { model.runTool(ToolRequest(ToolKind.Reframe, clipId = c.id)) })
+                    ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
+                }
+                4 -> selectedOverlay?.let { o ->
+                    ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })
+                    ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { open(Sheet.Crop) })
+                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(o.id, playhead - o.startUs) })
+                    if (model.mediaKind(o.assetId) == MediaKind.Video) ToolButton(if (o.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, o.id) } })
+                }
+                2 -> (selectedText ?: selectedCaption)?.let { t ->
+                    ToolButton(Icons.Text, stringResource(Res.string.tool_edit), { open(Sheet.Text) })
+                    if (selectedCaption != null) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { open(Sheet.Captions) })
+                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(t.id, playhead - t.startUs) })
+                    ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { pr -> TimelineOps.addText(pr, t.text, t.startUs + t.durationUs) } })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, t.id) } })
+                }
+                3 -> selectedMusic?.let { m ->
+                    ToolButton(if (m.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Music) })
+                    ToolButton(Icons.Music, stringResource(Res.string.music_replace), { pickMusic(app, model) })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, m.id) } })
+                }
+                else -> {
+                    ToolButton(Icons.Plus, stringResource(Res.string.add_media), {
+                        app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, TimelineOps.clipAt(p, playhead)?.first?.id) }
+                    })
+                    ToolButton(Icons.Text, stringResource(Res.string.tool_text), { model.edit { pr -> TimelineOps.addText(pr, defaultText, playhead) }; open(Sheet.Text) },
+                        enabled = TimelineOps.clips(p).isNotEmpty())
+                    ToolButton(Icons.Overlay, stringResource(Res.string.tool_overlay), {
+                        app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { list -> list.firstOrNull()?.let { model.addOverlay(it, playhead) } }
+                    }, enabled = TimelineOps.clips(p).isNotEmpty())
+                    ToolButton(Icons.Music, stringResource(Res.string.tool_music), { if (TimelineOps.music(p) == null) pickMusic(app, model) else open(Sheet.Music) })
+                    if (ToolKind.Captions in tools) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { open(Sheet.Captions) }, enabled = TimelineOps.clips(p).isNotEmpty())
+                    if (ToolKind.CutSilences in tools) ToolButton(Icons.Silence, stringResource(Res.string.tool_silences), { open(Sheet.Silences) }, enabled = TimelineOps.clips(p).isNotEmpty())
+                    ToolButton(Icons.Format, stringResource(Res.string.tool_format), { open(Sheet.Format) })
+                }
+            }
+        }
+    }
+}
+
+/** The way out of the selection's tools: a round chevron, 48 dp to touch. */
+@Composable
+private fun BackToTools(onClick: () -> Unit) {
+    PressScale(onClick) { m ->
+        Box(m.size(48.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
+                Icon(Icons.Back, stringResource(Res.string.tools_back), tint = Palette.text, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
 }
 
 private fun pickMusic(app: AppModel, model: EditorModel) {

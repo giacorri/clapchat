@@ -20,6 +20,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import kotlin.math.max
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -60,16 +67,40 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Where the crop tool puts its frame: the editor draws it over the preview instead of inside the panel. */
+val LocalCropFrameSlot = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.MutableState<(@Composable (Modifier) -> Unit)?>?> { null }
+
+/** Tools that change the picture open as a panel in the timeline's place: the preview stays live and undimmed. */
+fun Sheet.isPanel() = this != Sheet.None && this != Sheet.Export && this != Sheet.Chat
+
+/** A tool panel under the preview, with ✕ (put back what the panel changed) and ✓ (keep it). */
 @Composable
-fun EditorSheets(
-    sheet: Sheet, onDismiss: () -> Unit, app: AppModel, model: EditorModel, project: Project,
-    clip: Clip?, overlay: app.clapchat.shared.model.OverlayItem?, text: TextItem?, flipAvailable: Boolean, transitionClip: Clip?, export: ExportUi,
+fun ToolPanel(
+    sheet: Sheet, onCancel: () -> Unit, onDone: () -> Unit, app: AppModel, model: EditorModel, project: Project,
+    clip: Clip?, overlay: app.clapchat.shared.model.OverlayItem?, text: TextItem?, flipAvailable: Boolean, transitionClip: Clip?,
+    modifier: Modifier = Modifier,
 ) {
-    if (sheet == Sheet.None) return
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.surfaceRaised, scrimColor = Palette.background.copy(alpha = 0.5f)) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+    val title = when (sheet) {
+        Sheet.Speed -> Res.string.speed_title
+        Sheet.Volume -> Res.string.volume_title
+        Sheet.Music -> Res.string.music_title
+        Sheet.Text -> Res.string.text_title
+        Sheet.Transition -> Res.string.transition_panel_title
+        Sheet.Format -> Res.string.format_title
+        Sheet.Adjust -> Res.string.adjust_title
+        Sheet.Crop -> Res.string.crop_title
+        Sheet.Captions -> Res.string.captions_title
+        Sheet.Silences -> Res.string.silences_title
+        Sheet.SlowMotion -> Res.string.slowmo_title
+        else -> null
+    }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Palette.surfaceRaised)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            PanelIcon(Icons.Close, stringResource(Res.string.panel_cancel), onCancel, filled = false)
+            Text(title?.let { stringResource(it) } ?: "", style = Type.heading, textAlign = TextAlign.Center, maxLines = 1, modifier = Modifier.weight(1f))
+            PanelIcon(Icons.Check, stringResource(Res.string.panel_done), onDone, filled = true)
+        }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             when (sheet) {
                 Sheet.Speed -> clip?.let { SpeedSheet(model, it) }
                 Sheet.Volume -> (clip ?: overlay)?.let { item ->
@@ -81,9 +112,8 @@ fun EditorSheets(
                 }
                 Sheet.Music -> {
                     val m = TimelineOps.music(project)
-                    Title(stringResource(Res.string.music_title))
                     if (m == null) Text(stringResource(Res.string.music_none), style = Type.caption)
-                    else VolumeSheet(m.volume, m.muted, showTitle = false,
+                    else VolumeSheet(m.volume, m.muted,
                         onVolume = { v -> model.edit("volume:${m.id}") { TimelineOps.setVolume(it, m.id, v) } },
                         onMute = { mute -> model.edit { TimelineOps.setMuted(it, m.id, mute) } })
                     if (m != null) AudioFadeControls(model, m)
@@ -91,15 +121,41 @@ fun EditorSheets(
                 Sheet.Text -> text?.let { TextSheet(model, it) }
                 Sheet.Transition -> transitionClip?.let { TransitionSheet(model, it) }
                 Sheet.Format -> FormatSheet(project.format) { f -> model.edit { TimelineOps.setFormat(it, f) } }
-                Sheet.Export -> ExportSheet(app, model, export)
-                Sheet.Chat -> ChatSheet(app)
                 Sheet.Adjust -> (clip ?: overlay)?.let { AdjustSheet(model, it) }
                 Sheet.Crop -> (clip ?: overlay)?.let { CropSheet(model, project, it, flipAvailable) }
-                Sheet.Captions -> CaptionsSheet(model, project, onDismiss)
-                Sheet.Silences -> SilencesSheet(model, onDismiss)
-                Sheet.SlowMotion -> clip?.let { SlowMotionSheet(model, it, onDismiss) }
-                Sheet.None -> Unit
+                Sheet.Captions -> CaptionsSheet(model, project, onDone)
+                Sheet.Silences -> SilencesSheet(model, onDone)
+                Sheet.SlowMotion -> clip?.let { SlowMotionSheet(model, it, onDone) }
+                Sheet.None, Sheet.Export, Sheet.Chat -> Unit
             }
+        }
+    }
+}
+
+/** 48 dp to touch; ✓ is the one filled action of the panel. */
+@Composable
+private fun PanelIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, onClick: () -> Unit, filled: Boolean) {
+    PressScale(onClick) { m ->
+        Box(m.size(48.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(if (filled) Palette.accent else Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, description, tint = if (filled) Palette.onAccent else Palette.text, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+/** Export and the agent stay modal: they are about the whole project, not the picture being edited. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EditorModalSheets(sheet: Sheet, onDismiss: () -> Unit, app: AppModel, model: EditorModel, export: ExportUi) {
+    if (sheet != Sheet.Export && sheet != Sheet.Chat) return
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.surfaceRaised, scrimColor = Palette.background.copy(alpha = 0.5f)) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            if (sheet == Sheet.Export) ExportSheet(app, model, export) else ChatSheet(app)
         }
     }
 }
@@ -114,7 +170,6 @@ private fun SpeedSheet(model: EditorModel, c: Clip) {
     val haptics = LocalHapticFeedback.current
     // A log scale: 1x sits in the middle, 0.25x and 4x at the ends; it snaps to 0.5x, 1x and 2x.
     var lastSnap by remember { mutableStateOf<Int?>(null) }
-    Title(stringResource(Res.string.speed_title))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(formatSpeed(c.speed), style = Type.title.copy(fontFeatureSettings = "tnum"), modifier = Modifier.width(80.dp))
         Text("${formatTime(c.durationUs)}", style = Type.timecode.copy(color = Palette.textSecondary))
@@ -141,9 +196,8 @@ private fun SpeedSheet(model: EditorModel, c: Clip) {
 }
 
 @Composable
-private fun VolumeSheet(volume: Double, muted: Boolean, showTitle: Boolean = true, onVolume: (Double) -> Unit, onMute: (Boolean) -> Unit) {
+private fun VolumeSheet(volume: Double, muted: Boolean, onVolume: (Double) -> Unit, onMute: (Boolean) -> Unit) {
     val haptics = LocalHapticFeedback.current
-    if (showTitle) Title(stringResource(Res.string.volume_title))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("${(volume * 100).roundToInt()}%", style = Type.title.copy(fontFeatureSettings = "tnum"), modifier = Modifier.weight(1f))
         Chip(stringResource(if (muted) Res.string.unmute else Res.string.mute), muted, { onMute(!muted) }, icon = if (muted) Icons.Mute else Icons.Volume)
@@ -163,7 +217,6 @@ private fun VolumeSheet(volume: Double, muted: Boolean, showTitle: Boolean = tru
 
 @Composable
 private fun TextSheet(model: EditorModel, t: TextItem) {
-    Title(stringResource(Res.string.text_title))
     Field(t.text, { v -> model.edit("text:${t.id}") { pr -> TimelineOps.updateText(pr, t.id) { it.copy(text = v) } } },
         stringResource(Res.string.text_hint), "", KeyboardType.Text)
     Spacer(Modifier.height(12.dp))
@@ -191,7 +244,6 @@ private fun TextSheet(model: EditorModel, t: TextItem) {
 
 @Composable
 private fun TransitionSheet(model: EditorModel, c: Clip) {
-    Title(stringResource(Res.string.transition_title))
     val current = c.transitionOut?.kind ?: TransitionKind.Cut
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
@@ -218,7 +270,6 @@ private fun TransitionSheet(model: EditorModel, c: Clip) {
 
 @Composable
 private fun FormatSheet(current: AspectFormat, onPick: (AspectFormat) -> Unit) {
-    Title(stringResource(Res.string.format_title))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         listOf(AspectFormat.Portrait to Res.string.format_portrait, AspectFormat.Landscape to Res.string.format_landscape, AspectFormat.Square to Res.string.format_square)
             .forEach { (f, label) ->
@@ -239,25 +290,44 @@ private fun FormatSheet(current: AspectFormat, onPick: (AspectFormat) -> Unit) {
     }
 }
 
+/** Share of the one export ring given to rendering on the server; saving to the gallery fills the rest. */
+private const val RENDER_SHARE = 0.85f
+
+/** One number for the whole export, so the ring runs once from empty to full. Null when no export is running. */
+private fun exportFraction(e: ExportUi): Float? = when (e) {
+    is ExportUi.Waiting -> 0f
+    is ExportUi.Server -> e.job.progress.toFloat().coerceIn(0f, 1f) * RENDER_SHARE
+    is ExportUi.Downloading -> RENDER_SHARE + (1f - RENDER_SHARE) * e.fraction.coerceIn(0f, 1f)
+    else -> null
+}
+
 @Composable
 private fun ExportSheet(app: AppModel, model: EditorModel, export: ExportUi) {
     Title(stringResource(Res.string.export_title))
-    AnimatedContent(export, contentKey = { it::class }, transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.96f)) togetherWith fadeOut() }, label = "export") { e ->
+    // Waiting, rendering and saving share one key: the ring stays the same ring across the phases.
+    AnimatedContent(export, contentKey = { if (exportFraction(it) != null) "running" else it::class }, transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.96f)) togetherWith fadeOut() }, label = "export") { e ->
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             when (e) {
                 ExportUi.Idle -> {
-                    Text(stringResource(Res.string.export_body), style = Type.body.copy(color = Palette.textSecondary))
+                    Text(stringResource(Res.string.export_body_server), style = Type.body.copy(color = Palette.textSecondary))
                     Spacer(Modifier.height(16.dp))
                     ExportPresets(model)
                     PrimaryButton(stringResource(Res.string.export_start), model::startExport, Modifier.fillMaxWidth(), icon = Icons.Export)
                 }
-                is ExportUi.Waiting -> Progress(null, e.message, null)
-                is ExportUi.Server -> {
-                    val j = e.job
-                    val eta = j.etaSeconds?.takeIf { it > 0 && j.state == ExportState.Rendering }?.let { stringResource(Res.string.export_eta, formatTime(it * 1_000_000, withTenths = false)) }
-                    Progress(j.progress.toFloat(), j.message, eta)
+                is ExportUi.Waiting, is ExportUi.Server, is ExportUi.Downloading -> {
+                    // The server may report a smaller number after a retry: the ring never goes back.
+                    var shown by remember { mutableFloatStateOf(0f) }
+                    shown = max(shown, exportFraction(e) ?: 0f)
+                    val (message, eta) = when (e) {
+                        is ExportUi.Waiting -> e.message to null
+                        is ExportUi.Server -> e.job.message to e.job.etaSeconds?.takeIf { it > 0 && e.job.state == ExportState.Rendering }
+                            ?.let { stringResource(Res.string.export_eta, formatTime(it * 1_000_000, withTenths = false)) }
+                        else -> stringResource(Res.string.export_downloading) to null
+                    }
+                    Progress(shown, showPercent = e !is ExportUi.Waiting, message, eta)
+                    Spacer(Modifier.height(16.dp))
+                    SecondaryButton(stringResource(Res.string.export_cancel), model::cancelExport, Modifier.fillMaxWidth(), icon = Icons.Close)
                 }
-                is ExportUi.Downloading -> Progress(e.fraction, stringResource(Res.string.export_downloading), null)
                 is ExportUi.Saved -> {
                     DrawnCheck(Modifier.size(72.dp))
                     Spacer(Modifier.height(12.dp))
@@ -277,16 +347,16 @@ private fun ExportSheet(app: AppModel, model: EditorModel, export: ExportUi) {
 }
 
 @Composable
-private fun Progress(fraction: Float?, message: String, eta: String?) {
+private fun Progress(fraction: Float, showPercent: Boolean, message: String, eta: String?) {
     Box(Modifier.size(120.dp), contentAlignment = Alignment.Center) {
-        if (fraction != null) {
-            ProgressRing(fraction, Modifier.size(120.dp))
+        ProgressRing(fraction, Modifier.size(120.dp))
+        if (showPercent) {
             val pct by animateFloatAsState(fraction * 100, label = "pct")
             Text("${pct.roundToInt()}%", style = Type.title.copy(fontFeatureSettings = "tnum"))
-        } else Skeleton(Modifier.size(120.dp), RoundedCornerShape(60.dp))
+        }
     }
     Spacer(Modifier.height(14.dp))
-    Text(message, style = Type.body)
+    Text(message, style = Type.body, textAlign = TextAlign.Center)
     eta?.let { Text(it, style = Type.caption) }
 }
 

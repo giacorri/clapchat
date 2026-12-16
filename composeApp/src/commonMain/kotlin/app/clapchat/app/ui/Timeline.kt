@@ -1,6 +1,10 @@
 package app.clapchat.app.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
@@ -78,6 +82,7 @@ interface TimelineActions {
     fun gestureEnd()
     fun move(from: Int, to: Int)
     fun transitionTap(clipId: String)
+    fun addMusic()
 }
 
 private sealed interface Hit {
@@ -87,8 +92,12 @@ private sealed interface Hit {
     data class TextBody(val id: String) : Hit
     data class TextHandle(val id: String) : Hit
     data object Music : Hit
+    data object AddMusic : Hit
     data object Empty : Hit
 }
+
+/** The secondary lanes, shown only when they hold something; "add music" stands in for an empty music lane. */
+private enum class Lane { Overlay, Text, Caption, Music, AddMusic }
 
 private data class Reorder(val fromIndex: Int, val clipId: String, val startX: Float, val fingerX: Float, val target: Int)
 
@@ -105,6 +114,7 @@ fun Timeline(
     uploads: Map<String, UploadProgress>,
     assetStates: Map<String, AssetState>,
     actions: TimelineActions,
+    addMusicLabel: String,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -113,14 +123,35 @@ fun Timeline(
     val measurer = rememberTextMeasurer()
 
     val laneMain = with(density) { 60.dp.toPx() }
-    val laneSmall = with(density) { 26.dp.toPx() }
+    // A secondary lane is drawn 34 dp tall but owns a 48 dp band, the minimum touch target.
+    val laneSmall = with(density) { 34.dp.toPx() }
+    val lanePitch = with(density) { 48.dp.toPx() }
     val gap = with(density) { 6.dp.toPx() }
     val ruler = with(density) { 22.dp.toPx() }
     val handleW = with(density) { 14.dp.toPx() }
+    /** Half of a 48 dp touch target. */
+    val touch = with(density) { 24.dp.toPx() }
+    val dotSize = with(density) { 20.dp.toPx() }
     val snapPx = with(density) { 10.dp.toPx() }
     val radius = with(density) { 8.dp.toPx() }
     val square = with(density) { 56.dp.toPx() }
-    val totalHeight = ruler + laneMain + gap + (laneSmall + gap) * 4
+    val addMusicLeft = with(density) { 12.dp.toPx() }
+    val musicIcon = rememberVectorPainter(Icons.Music)
+    val transitionIcon = rememberVectorPainter(Icons.Transition)
+    val addMusicLayout = remember(addMusicLabel) { measurer.measure(addMusicLabel, TextStyle(fontSize = 12.sp, color = Palette.textSecondary), maxLines = 1) }
+    val addMusicWidth = addMusicLayout.size.width + with(density) { 44.dp.toPx() }
+
+    val lanes = buildList {
+        if (TimelineOps.overlays(project).isNotEmpty()) add(Lane.Overlay)
+        if (TimelineOps.textItems(project).isNotEmpty()) add(Lane.Text)
+        if (TimelineOps.captions(project).isNotEmpty()) add(Lane.Caption)
+        add(if (TimelineOps.music(project) != null) Lane.Music else Lane.AddMusic)
+    }
+    val lanesTop = ruler + laneMain + gap
+    fun laneTop(lane: Lane) = lanesTop + lanes.indexOf(lane) * lanePitch
+    val totalHeight = lanesTop + lanes.size * lanePitch
+    val animatedHeight by animateFloatAsState(totalHeight, Motion.snappy(), label = "timelineHeight")
+    val laneList by rememberUpdatedState(lanes)
 
     /** Zoom: pixels per second of timeline. */
     var pxPerSec by remember { mutableFloatStateOf(with(density) { 72.dp.toPx() }) }
@@ -150,47 +181,66 @@ fun Timeline(
 
     fun xOf(us: Long, width: Float) = width / 2f + (us - playhead) * pxPerUs
 
+    /**
+     * Where the transition mark between clip [i] and the next is drawn: on the cut, or pushed off it when a
+     * clip beside it is selected, so the trim handle and the mark each keep a whole 48 dp target.
+     */
+    fun dotX(boundaryX: Float, leftSelected: Boolean, rightSelected: Boolean) = when {
+        leftSelected -> boundaryX + touch + handleW * 0.3f
+        rightSelected -> boundaryX - touch - handleW * 0.3f
+        else -> boundaryX
+    }
+
     fun hitTest(pos: Offset, width: Float): Hit {
         val p = state
-        val mainTop = ruler
-        val overlayTop = ruler + laneMain + gap
-        val textTop = overlayTop + laneSmall + gap
-        val captionTop = textTop + laneSmall + gap
-        val musicTop = captionTop + laneSmall + gap
-        var t = 0L
         val list = TimelineOps.clips(p)
-        when {
-            pos.y in mainTop..(mainTop + laneMain) -> {
-                list.forEachIndexed { i, c ->
-                    val x0 = xOf(t, width); val x1 = xOf(t + c.durationUs, width)
-                    // Transition dots sit on the boundary and win over the clips around them.
-                    if (i < list.lastIndex && abs(pos.x - x1) < handleW * 0.9f && abs(pos.y - (mainTop + laneMain / 2)) < handleW) return Hit.TransitionDot(c)
-                    if (c.id == selected) {
-                        if (pos.x in (x0 - handleW)..(x0 + handleW * 0.6f)) return Hit.ClipHandle(c, true)
-                        if (pos.x in (x1 - handleW * 0.6f)..(x1 + handleW)) return Hit.ClipHandle(c, false)
-                    }
-                    if (pos.x in x0..x1) return Hit.ClipBody(c, i)
-                    t += c.durationUs
+        if (pos.y < ruler + laneMain + gap / 2) {
+            if (pos.y < ruler / 2) return Hit.Empty
+            // 1. trim handles of the selected clip, 48 dp each, the nearer edge when the clip is narrow
+            var t = 0L
+            list.forEach { c ->
+                val x0 = xOf(t, width); val x1 = xOf(t + c.durationUs, width)
+                if (c.id == selected) {
+                    val nearLeft = abs(pos.x - x0) <= abs(pos.x - x1)
+                    if (nearLeft && pos.x in (x0 - touch / 3)..(x0 + touch * 5 / 3)) return Hit.ClipHandle(c, true)
+                    if (!nearLeft && pos.x in (x1 - touch * 5 / 3)..(x1 + touch / 3)) return Hit.ClipHandle(c, false)
+                }
+                t += c.durationUs
+            }
+            // 2. transition marks, drawn over the clips and touched before them
+            t = 0L
+            list.forEachIndexed { i, c ->
+                t += c.durationUs
+                if (i < list.lastIndex) {
+                    val cx = dotX(xOf(t, width), c.id == selected, list[i + 1].id == selected)
+                    if (abs(pos.x - cx) < touch && abs(pos.y - (ruler + laneMain / 2)) < touch) return Hit.TransitionDot(c)
                 }
             }
-            pos.y in overlayTop..(overlayTop + laneSmall) -> {
-                TimelineOps.overlays(p).reversed().forEach { o ->
-                    val x0 = xOf(o.startUs, width); val x1 = xOf(o.startUs + o.durationUs, width)
-                    if (o.id == selected && pos.x in (x1 - handleW * 0.6f)..(x1 + handleW)) return Hit.TextHandle(o.id)
-                    if (pos.x in x0..x1) return Hit.TextBody(o.id)
-                }
+            // 3. clip bodies
+            t = 0L
+            list.forEachIndexed { i, c ->
+                val x0 = xOf(t, width); val x1 = xOf(t + c.durationUs, width)
+                if (pos.x in x0..x1) return Hit.ClipBody(c, i)
+                t += c.durationUs
             }
-            pos.y in textTop..(captionTop + laneSmall) -> {
-                val lane = if (pos.y < captionTop) TimelineOps.textItems(p) else TimelineOps.captions(p)
-                lane.reversed().forEach { tx ->
-                    val x0 = xOf(tx.startUs, width); val x1 = xOf(tx.startUs + tx.durationUs, width)
-                    if (tx.id == selected && pos.x in (x1 - handleW * 0.6f)..(x1 + handleW)) return Hit.TextHandle(tx.id)
-                    if (pos.x in x0..x1) return Hit.TextBody(tx.id)
-                }
-            }
-            pos.y in musicTop..(musicTop + laneSmall) -> if (TimelineOps.music(p) != null) return Hit.Music
+            return Hit.Empty
         }
-        return Hit.Empty
+        val lane = laneList.getOrNull(((pos.y - lanesTop) / lanePitch).toInt().coerceAtLeast(0)) ?: return Hit.Empty
+        fun lengthItems(items: List<Triple<String, Long, Long>>): Hit {
+            items.reversed().forEach { (id, start, length) ->
+                val x0 = xOf(start, width); val x1 = xOf(start + length, width)
+                if (id == selected && abs(pos.x - x1) < touch) return Hit.TextHandle(id)
+                if (pos.x in x0..x1) return Hit.TextBody(id)
+            }
+            return Hit.Empty
+        }
+        return when (lane) {
+            Lane.Overlay -> lengthItems(TimelineOps.overlays(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            Lane.Text -> lengthItems(TimelineOps.textItems(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            Lane.Caption -> lengthItems(TimelineOps.captions(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            Lane.Music -> TimelineOps.music(p)?.let { m -> if (pos.x in xOf(m.startUs, width)..xOf(m.startUs + m.durationUs, width)) Hit.Music else null } ?: Hit.Empty
+            Lane.AddMusic -> if (pos.x in (addMusicLeft - touch / 3)..(addMusicLeft + addMusicWidth + touch / 3)) Hit.AddMusic else Hit.Empty
+        }
     }
 
     var lastEdge by remember { mutableStateOf<Long?>(null) }
@@ -203,9 +253,9 @@ fun Timeline(
         actions.scrub(clamped)
     }
 
-    Box(modifier.fillMaxWidth().height(with(density) { totalHeight.toDp() })) {
+    Box(modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() })) {
         Canvas(
-            Modifier.fillMaxWidth().height(with(density) { totalHeight.toDp() })
+            Modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() })
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     val longPress = viewConfiguration.longPressTimeoutMillis
@@ -263,6 +313,7 @@ fun Timeline(
                                         is Hit.TransitionDot -> actions.transitionTap(hit.clip.id)
                                         is Hit.TextBody -> actions.select(hit.id)
                                         is Hit.Music -> actions.select(TimelineOps.music(state)?.id)
+                                        is Hit.AddMusic -> actions.addMusic()
                                         else -> actions.select(null)
                                     }
                                     1 -> {
@@ -349,14 +400,22 @@ fun Timeline(
                     if (x1 > -40 && x0 < w + 40) {
                         drawClip(c, Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), radius, images, project, uploads[c.assetId], assetStates[c.assetId], c.id == selectedId, measurer)
                     }
-                    if (i < clips.lastIndex) drawTransitionDot(Offset(x1, mainTop + laneMain / 2), c.transitionOut?.kind, handleW)
                     t += c.durationUs
                 }
                 // Handles on the selected clip.
                 clips.firstOrNull { it.id == selectedId }?.let { c ->
                     val s = TimelineOps.clipStartUs(project, c.id) ?: 0
                     drawHandles(xOf(s, w), xOf(s + c.durationUs, w), mainTop, laneMain, handleW, radius)
-                    drawDurationTag(xOf(s, w), mainTop, c.durationUs, c.speed, measurer)
+                    drawDurationTag(xOf(s, w) + handleW, mainTop, c.durationUs, c.speed, measurer)
+                }
+                // Transition marks last, so no clip covers half of one.
+                t = 0L
+                clips.forEachIndexed { i, c ->
+                    t += c.durationUs
+                    if (i < clips.lastIndex) {
+                        val cx = dotX(xOf(t, w), c.id == selectedId, clips[i + 1].id == selectedId)
+                        if (cx > -dotSize && cx < w + dotSize) drawTransitionDot(Offset(cx, mainTop + laneMain / 2), c.transitionOut?.kind, dotSize, transitionIcon)
+                    }
                 }
             } else {
                 // Reorder: squares in their animated slots; the one being dragged follows the finger.
@@ -376,28 +435,41 @@ fun Timeline(
                 }
             }
 
-            val overlayTop = ruler + laneMain + gap
-            TimelineOps.overlays(project).forEach { o ->
-                val x0 = xOf(o.startUs, w); val x1 = xOf(o.startUs + o.durationUs, w)
-                val name = TimelineOps.asset(project, o.assetId)?.name ?: "Overlay"
-                drawLaneItem(Rect(x0, overlayTop, x1, overlayTop + laneSmall), Palette.overlayLane, name, o.id == selectedId, radius, measurer)
-                if (o.id == selectedId) drawSmallHandle(x1, overlayTop, laneSmall, handleW)
-            }
-            val textTop = overlayTop + laneSmall + gap
-            val captionTop = textTop + laneSmall + gap
-            listOf(TimelineOps.textItems(project) to textTop, TimelineOps.captions(project) to captionTop).forEach { (items, top) ->
-                val color = if (top == captionTop) Palette.captionLane else Palette.textLane
-                items.forEach { tx ->
-                    val x0 = xOf(tx.startUs, w); val x1 = xOf(tx.startUs + tx.durationUs, w)
-                    drawLaneItem(Rect(x0, top, x1, top + laneSmall), color, tx.text, tx.id == selectedId, radius, measurer)
-                    if (tx.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
+            val inset = (lanePitch - laneSmall) / 2
+            lanes.forEach { lane ->
+                val top = laneTop(lane) + inset
+                when (lane) {
+                    Lane.Overlay -> TimelineOps.overlays(project).forEach { o ->
+                        val x0 = xOf(o.startUs, w); val x1 = xOf(o.startUs + o.durationUs, w)
+                        val name = TimelineOps.asset(project, o.assetId)?.name ?: "Overlay"
+                        drawLaneItem(Rect(x0, top, x1, top + laneSmall), Palette.overlayLane, name, o.id == selectedId, radius, measurer)
+                        if (o.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
+                    }
+                    Lane.Text, Lane.Caption -> {
+                        val items = if (lane == Lane.Text) TimelineOps.textItems(project) else TimelineOps.captions(project)
+                        val color = if (lane == Lane.Caption) Palette.captionLane else Palette.textLane
+                        items.forEach { tx ->
+                            val x0 = xOf(tx.startUs, w); val x1 = xOf(tx.startUs + tx.durationUs, w)
+                            drawLaneItem(Rect(x0, top, x1, top + laneSmall), color, tx.text, tx.id == selectedId, radius, measurer)
+                            if (tx.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
+                        }
+                    }
+                    Lane.Music -> TimelineOps.music(project)?.let { m ->
+                        val name = TimelineOps.asset(project, m.assetId)?.name ?: "Music"
+                        val label = if (m.muted) "$name · muted" else "$name · ${(m.volume * 100).roundToInt()}%"
+                        drawLaneItem(Rect(xOf(m.startUs, w), top, xOf(m.startUs + m.durationUs, w), top + laneSmall), Palette.musicLane, label, m.id == selectedId, radius, measurer)
+                    }
+                    Lane.AddMusic -> {
+                        // Stays put while the timeline scrolls: it is a button, not a place in time.
+                        val r = Rect(addMusicLeft, top, addMusicLeft + addMusicWidth, top + laneSmall)
+                        drawRoundRect(Palette.surfaceRaised, r.topLeft, r.size, CornerRadius(laneSmall / 2))
+                        val icon = 16.dp.toPx()
+                        translate(r.left + 12.dp.toPx(), r.top + (laneSmall - icon) / 2) {
+                            with(musicIcon) { draw(Size(icon, icon), colorFilter = ColorFilter.tint(Palette.textSecondary)) }
+                        }
+                        drawText(addMusicLayout, topLeft = Offset(r.left + 34.dp.toPx(), r.top + (laneSmall - addMusicLayout.size.height) / 2))
+                    }
                 }
-            }
-            val musicTop = captionTop + laneSmall + gap
-            TimelineOps.music(project)?.let { m ->
-                val name = TimelineOps.asset(project, m.assetId)?.name ?: "Music"
-                val label = if (m.muted) "$name · muted" else "$name · ${(m.volume * 100).roundToInt()}%"
-                drawLaneItem(Rect(xOf(m.startUs, w), musicTop, xOf(m.startUs + m.durationUs, w), musicTop + laneSmall), Palette.musicLane, label, m.id == selectedId, radius, measurer)
             }
 
             // The playhead.
@@ -489,14 +561,14 @@ private fun DrawScope.drawClip(
 
 private fun DrawScope.drawHandles(x0: Float, x1: Float, top: Float, h: Float, hw: Float, radius: Float) {
     for ((x, left) in listOf(x0 to true, x1 to false)) {
-        val rx = if (left) x - hw * 0.6f else x - hw * 0.4f
+        val rx = if (left) x else x - hw
         drawRoundRect(Color.White, Offset(rx, top), Size(hw, h), CornerRadius(radius / 2))
         drawLine(Palette.background, Offset(rx + hw / 2, top + h * 0.35f), Offset(rx + hw / 2, top + h * 0.65f), strokeWidth = 2.dp.toPx())
     }
 }
 
 private fun DrawScope.drawSmallHandle(x: Float, top: Float, h: Float, hw: Float) {
-    drawRoundRect(Color.White, Offset(x - hw * 0.4f, top), Size(hw * 0.8f, h), CornerRadius(4.dp.toPx()))
+    drawRoundRect(Color.White, Offset(x - hw * 0.8f, top), Size(hw * 0.8f, h), CornerRadius(4.dp.toPx()))
 }
 
 private fun DrawScope.drawDurationTag(x: Float, top: Float, us: Long, speed: Double, measurer: androidx.compose.ui.text.TextMeasurer) {
@@ -508,13 +580,16 @@ private fun DrawScope.drawDurationTag(x: Float, top: Float, us: Long, speed: Dou
     drawText(layout, topLeft = tl + Offset(pad, 0f))
 }
 
-private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, size: Float) {
-    val s = size * 0.55f
-    val path = Path().apply {
-        moveTo(center.x, center.y - s); lineTo(center.x + s, center.y); lineTo(center.x, center.y + s); lineTo(center.x - s, center.y); close()
+/** A small white square on the cut with the Transition icon inside; filled with the accent when the cut has a transition. */
+private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, size: Float, icon: androidx.compose.ui.graphics.painter.Painter) {
+    val on = kind != null && kind != TransitionKind.Cut
+    val half = size / 2
+    drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(center.x - half, center.y - half + 1.dp.toPx()), Size(size, size), CornerRadius(5.dp.toPx()))
+    drawRoundRect(if (on) Palette.accent else Color.White, Offset(center.x - half, center.y - half), Size(size, size), CornerRadius(5.dp.toPx()))
+    val i = size * 0.7f
+    translate(center.x - i / 2, center.y - i / 2) {
+        with(icon) { draw(Size(i, i), colorFilter = ColorFilter.tint(Palette.background)) }
     }
-    drawPath(path, if (kind != null) Palette.accent else Palette.background)
-    drawPath(path, if (kind != null) Palette.accent else Palette.textSecondary, style = Stroke(1.5.dp.toPx()))
 }
 
 private fun DrawScope.drawLaneItem(r: Rect, color: Color, label: String, selected: Boolean, radius: Float, measurer: androidx.compose.ui.text.TextMeasurer) {

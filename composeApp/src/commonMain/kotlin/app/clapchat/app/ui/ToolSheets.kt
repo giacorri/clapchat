@@ -41,6 +41,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,9 +76,6 @@ import kotlin.math.roundToInt
 private inline fun <reified T : app.clapchat.shared.model.Effect> fx(item: Item): T? = item.effects.filterIsInstance<T>().firstOrNull()
 
 private val sliderColors @Composable get() = SliderDefaults.colors(thumbColor = Palette.accent, activeTrackColor = Palette.accent, inactiveTrackColor = Palette.border)
-
-@Composable
-private fun SheetTitle(text: String) = Text(text, style = Type.heading, modifier = Modifier.padding(bottom = 14.dp))
 
 @Composable
 private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, shown: String, model: EditorModel, onChange: (Float) -> Unit) {
@@ -113,7 +112,6 @@ fun AdjustSheet(model: EditorModel, item: Item) {
     val fade = fx<FadeEffect>(item) ?: FadeEffect()
     fun set(key: String, e: app.clapchat.shared.model.Effect) = model.edit("$key:${item.id}") { TimelineOps.setEffect(it, item.id, e) }
 
-    SheetTitle(stringResource(Res.string.adjust_title))
     val frame = LocalPreviewFrames.current.thumbnail(assetOf(item))
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         FilterTile(frame, null, stringResource(Res.string.adjust_none), filter == null) { model.edit { TimelineOps.removeEffect(it, item.id, FilterEffect::class) } }
@@ -187,12 +185,17 @@ fun CropSheet(model: EditorModel, project: Project, item: Item, flipAvailable: B
         mutableStateOf(if (crop.isFull) null else ratios.firstOrNull { kotlin.math.abs(inSource(it.first) - shown) < 0.01 }?.first)
     }
 
-    SheetTitle(stringResource(Res.string.crop_title))
-    CropFrame(
-        frame, srcW, srcH, rotation, crop, ratio?.let(::inSource), stringResource(Res.string.crop_area),
-        onChange = { setCrop("crop", it) }, onEnd = { model.endGesture() },
-        modifier = Modifier.fillMaxWidth().height(220.dp),
-    )
+    val area = stringResource(Res.string.crop_area)
+    val frameUi: @Composable (Modifier) -> Unit = { m ->
+        CropFrame(frame, srcW, srcH, rotation, crop, ratio?.let(::inSource), area,
+            onChange = { setCrop("crop", it) }, onEnd = { model.endGesture() }, modifier = m)
+    }
+    // In the editor the frame takes the preview's place; elsewhere it stays in the sheet.
+    val slot = LocalCropFrameSlot.current
+    if (slot != null) {
+        SideEffect { slot.value = frameUi }
+        DisposableEffect(slot) { onDispose { slot.value = null } }
+    } else frameUi(Modifier.fillMaxWidth().height(220.dp))
     val outW = (crop.width * srcW).roundToInt(); val outH = (crop.height * srcH).roundToInt()
     Text(if (quarter) "$outH × $outW" else "$outW × $outH", style = Type.caption.copy(fontFeatureSettings = "tnum"),
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
@@ -263,7 +266,6 @@ fun CaptionsSheet(model: EditorModel, project: Project, onDone: () -> Unit) {
     val existing = TimelineOps.captions(project)
     var preset by remember { mutableStateOf(CaptionPreset.entries.firstOrNull { p -> existing.firstOrNull()?.style == p.style } ?: CaptionPreset.Classic) }
     var language by remember { mutableStateOf<String?>(null) }
-    SheetTitle(stringResource(Res.string.captions_title))
     Text(stringResource(Res.string.captions_body), style = Type.body.copy(color = Palette.textSecondary))
     Spacer(Modifier.height(12.dp))
     Text(stringResource(Res.string.captions_style), style = Type.caption)
@@ -295,7 +297,6 @@ fun CaptionsSheet(model: EditorModel, project: Project, onDone: () -> Unit) {
 fun SilencesSheet(model: EditorModel, onDone: () -> Unit) {
     var threshold by remember { mutableStateOf(-35f) }
     var fillers by remember { mutableStateOf(false) }
-    SheetTitle(stringResource(Res.string.silences_title))
     Text(stringResource(Res.string.silences_body), style = Type.body.copy(color = Palette.textSecondary))
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -313,7 +314,6 @@ fun SilencesSheet(model: EditorModel, onDone: () -> Unit) {
 /** Smooth slow motion: new frames are made between the real ones on the server's GPU. */
 @Composable
 fun SlowMotionSheet(model: EditorModel, clip: Clip, onDone: () -> Unit) {
-    SheetTitle(stringResource(Res.string.slowmo_title))
     Text(stringResource(Res.string.slowmo_body), style = Type.body.copy(color = Palette.textSecondary))
     Spacer(Modifier.height(12.dp))
     var factor by remember { mutableStateOf(2.0) }
