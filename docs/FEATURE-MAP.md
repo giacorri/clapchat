@@ -1,0 +1,166 @@
+# A good mobile video editor vs Clapchat
+
+Where Clapchat stands against a good mobile video editor, to decide what to build next. Read on 16 Dec 2026 against
+`corsia/mappa` (commit `e4d8263`).
+
+**How to read it**
+- *Good mobile editor side*: only a good mobile editor's own pages (the editor's website, App Store listing). **Confirmed** = a editor help page says it;
+  **unconfirmed** = not found on a editor help page. Free/Pro only where a source says it; otherwise "n/s" (not stated).
+  a good mobile editor's own pages contradict each other on Pro (see [Export](#6-export-and-share)).
+- *Clapchat side*: **done**, **partial** (what is missing), **missing**; evidence as `file:line`.
+  Code was read only; no device was used.
+- Path shorthands: `UI` = `composeApp/src/commonMain/kotlin/app/clapchat/app/ui`,
+  `OPS` = `shared/src/commonMain/kotlin/app/clapchat/shared/model/TimelineOps.kt`,
+  `MODEL` = `shared/src/commonMain/kotlin/app/clapchat/shared/model/Model.kt`,
+  `SRV` = `server/src/main/kotlin/app/clapchat/server`.
+- "Server" = needs the companion server (ffmpeg, Whisper, RIFE, OpenCV); the rest runs on the phone.
+
+## Sources (good mobile editors)
+
+| Key | URL |
+|---|---|
+| A | (editor help page) |
+| B | (editor help page) |
+| C | (App Store page) (App Store listing) |
+| Speed | (editor help page) , (editor help page) |
+| Reverse | (editor help page) |
+| Extract audio | (editor help page) |
+| Vertical | (editor help page) |
+| Overlay | (editor help page) |
+| Stickers | (editor help page) |
+| Captions | (editor help page) |
+| iOS features | (editor help page) |
+| Voice-over | (editor help page) |
+| Voice effects | (editor help page) |
+| Beats | (editor help page) |
+| AutoCut | (editor help page) |
+| Remove BG / chroma | (editor help page) |
+| Stabilise | (editor help page) |
+| Keyframes | (editor help page) |
+| Export | (editor help page) , (editor help page) , (editor help page) |
+| Pro | (editor help page) , (editor help page) |
+
+The Google Play listing could not be read, so nothing here rests on it.
+
+## 1. Editing basics
+
+| Feature | Good mobile editor (source, plan) | Clapchat | Evidence |
+|---|---|---|---|
+| Split at playhead | Playhead + **Split** (A; n/s) | **done** | `UI/EditorScreen.kt:272`, `OPS:128` |
+| Trim | Drag clip edges (A; n/s) | **done** (edges draggable; right edge snaps to playhead) | `UI/Timeline.kt:169-170`, `:304-318`, `OPS:119` |
+| Reorder clips | Press and hold, drag (A; n/s) | **done** (long press, squares glide to slots) | `UI/Timeline.kt:236-243`, `:320-327`, `OPS:112` |
+| Speed, constant | Slider 1.25x, 1.5x, 2x… (Speed; **Free**) | **done** 0.25x-4x on a log slider that snaps to 0.5/1/2x | `UI/Sheets.kt:113-141`, `OPS:17-18,152` |
+| Speed curves | Curve presets Montage, Hero (Speed; **Free**) | **missing** (one factor per clip) | `MODEL` `Clip.speed` |
+| Freeze frame | Mentioned only, no mobile steps (Reverse page; unconfirmed) | **done** (server renders the still; inserted as a 2 s image clip) | `UI/EditorScreen.kt:284`, `OPS:341`, `SRV/tools/ToolService.kt:249` |
+| Reverse | **Reverse** button (Reverse page; n/s) | **done** (server, long clips chunked) | `UI/EditorScreen.kt:283`, `SRV/tools/VideoTools.kt:58-80` |
+| Volume / mute | Volume control (A; n/s) | **done** (0-200 %, mute, per clip, overlay and music) | `UI/Sheets.kt:144-160`, `OPS:160-171` |
+| Detach / extract audio | Tap clip > **Extract audio** (Extract audio; n/s) | **missing** (roadmap lists it as open) | `docs/ROADMAP.md` "Still open" |
+| Replace clip | Not found on any editor help page (unconfirmed) | **partial** (the operation exists for server tools only; no picker) | `OPS:331`, `:425`; not wired in `UI/EditorScreen.kt` |
+| Duplicate / delete | Standard toolbar (C: "trim, split, merge, arrange"; n/s) | **done** | `UI/EditorScreen.kt:288-289` |
+| Undo / redo | Not documented on the pages read (unconfirmed) | **done**, drags merge into one step | `UI/EditorScreen.kt:206-207`, `shared/.../model/History.kt` |
+
+## 2. Canvas
+
+| Feature | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Format / aspect ratio | Aspect ratio at the bottom, 9:16 or landscape (Vertical; n/s) | **done** 9:16, 16:9, 1:1; **partial**: no 4:5 or 3:4 project format (4:5 only as a crop shape) | `MODEL` `AspectFormat`, `UI/Sheets.kt:220` |
+| Background (colour, blur, image) | Only a blur claim, no menu path; availability varies (Vertical, background page; **unconfirmed**) | **partial**: blurred fill 0-100, no colour or image | `UI/ToolSheets.kt:141-145`, `MODEL` `Clip.blurFill` |
+| Crop | Preset ratios (search summary only; **unconfirmed**) | **partial**: ratio presets and four sliders, no drag handles on the picture | `UI/ToolSheets.kt:130-148`; giro1 finding 2 |
+| Rotate | Rotate/resize in preview (Vertical; confirmed) | **partial**: 90° button only; free rotation exists in the model and renderer but the preview gesture ignores it | `OPS:236`, `UI/ToolSheets.kt:150`, `UI/Preview.kt:87` (4th argument dropped) |
+| Mirror | Search summary only (**unconfirmed**) | **done** horizontal and vertical (server) | `UI/ToolSheets.kt:151-154`, `SRV/tools/ToolService.kt:232` |
+| Position and zoom the clip in frame | Pinch, drag in preview (Vertical; confirmed) | **done** for the selected clip or overlay, at the playhead | `UI/Preview.kt:75-90` |
+
+## 3. Overlays
+
+| Feature | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Picture-in-picture | **Overlay > Add overlay**, pinch and drag (Overlay; n/s) | **done** video or photo; moves/resizes in time, pinch/drag in preview; **partial**: no overlay-specific timing handle on the left edge | `UI/EditorScreen.kt:316`, `OPS:307-330`, `UI/Timeline.kt:176-182` |
+| Stickers | Stickers menu, drag/pinch/rotate (Stickers; n/s) | **missing** (roadmap: open) | `docs/ROADMAP.md` |
+| Text | **Text > Add text** (A; n/s) | **partial**: several layers, size, 5 colours, bold, outline, box, caps, drag to move; no font choice, no pinch-resize or rotate on the preview (model has scale/rotation), no per-text alignment control | `UI/Sheets.kt:165-190`, `UI/ToolSheets.kt:244-256`, `UI/Preview.kt:182-220` |
+| Text templates / animations | Pre-designed styles; Pro page lists "text templates" as Pro (Pro; partly confirmed) | **missing** (templates are roadmap 0.4); only the 4 caption presets exist | `docs/ROADMAP.md`, `shared/.../model/Presets.kt:49-54` |
+| Auto captions | Text > **Auto captions**, language, Generate (Captions; n/s) | **done** (Whisper on the server, word timing, 4 styles, 6 languages); **partial**: no word-by-word highlight yet (roadmap 0.3) | `UI/ToolSheets.kt:176-205`, `SRV/tools/ToolService.kt:155` |
+| Effects (video, body, photo) | **Effects** menu (Overlay; n/s, partly Pro per Pro page) | **missing** (effect list has only fade, colour, filter, audio fade) | `MODEL` `Effect` subtypes |
+| Filters | **Filters** tab with groups (iOS features; n/s, some Pro) | **partial**: 7 looks with intensity, shown as words not thumbnails | `MODEL` `FilterLook`, `UI/ToolSheets.kt:92-96` |
+| Adjust | Brightness, contrast, saturation (iOS features; n/s) | **done** plus warmth and picture fades | `UI/ToolSheets.kt:97-110` |
+| Blend modes | Clip toolbar > Blending mode (Overlay; n/s) | **missing** | `MODEL` `OverlayItem` has none |
+| Transitions between clips | Not found on a page read (unconfirmed) | **done** cut, crossfade, slide, zoom with duration | `UI/Sheets.kt:193-218`, `UI/EditorScreen.kt:346-366` |
+
+## 4. Audio
+
+| Feature | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Music library | **Audio** > built-in library or device (iOS features, B; n/s) | **partial**: device files only, no library; **one** music track | `UI/EditorScreen.kt:342-344`, `OPS:208-214` |
+| Sound effects | Audio > sound effects (iOS features; n/s) | **missing** (and no second audio track) | `OPS:81` (`music()` = first item) |
+| Voice-over | Audio > record, text to speech (Voice-over; n/s) | **missing** (roadmap: open) | `docs/ROADMAP.md` |
+| Voice effects | Clip > Audio > Voice effects, pitch/speed (Voice effects; "free" in intro) | **missing** | none |
+| Noise reduction | Part of the audio tools (Voice effects, Extract audio; n/s) | **done** (server: RNNoise + FFT denoise) | `UI/EditorScreen.kt:286`, `SRV/tools/VideoTools.kt:107-125` |
+| Beat marks / auto beat | Beats > **Auto-generate**, Add beat (Beats; n/s) | **missing** (roadmap 0.3, server) | `docs/ROADMAP.md` |
+| Audio fades | Not found (unconfirmed) | **done** in/out up to 5 s | `UI/ToolSheets.kt:168-174` |
+| Cut silences / fillers | Not found (unconfirmed) | **done** (server, Whisper for fillers) | `UI/ToolSheets.kt:211-228`, `SRV/tools/ToolService.kt:154` |
+| Waveform on timeline | Not found (unconfirmed) | **missing** (music lane is a labelled bar) | `UI/Timeline.kt:396-401` |
+
+## 5. AI and pro tools
+
+| Feature | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Auto cut / templates | **AutoCut** on the main screen, core free (AutoCut) | **missing**; agent chat is the planned answer (see below) | `docs/ROADMAP.md` "Core" |
+| Remove background | Edit > **Remove BG**, auto or brush (Remove BG; n/s) | **missing** | none |
+| Chroma key | Same menu (Remove BG; n/s) | **missing** | none |
+| Retouch | Photos in store text; no mobile video steps (C; unconfirmed) | **missing** | none |
+| Auto reframe | Only web/desktop pages found (unconfirmed on mobile) | **done** (server, OpenCV subject follow, horizontal to vertical) | `UI/EditorScreen.kt:287`, `SRV/tools/ToolService.kt:156` |
+| Motion tracking | Not on a page read (unconfirmed) | **missing** (reframe tracks a subject only to crop) | none |
+| Stabilisation | Clip > **Stabilize**, 3 levels (Stabilise; n/s) | **missing** | none |
+| Smooth slow-mo | Page only advises 120/240 fps filming; toggle unconfirmed | **done** (server: RIFE on GPU, else ffmpeg motion interpolation; 2x/4x) | `UI/ToolSheets.kt:231-241`, `SRV/tools/VideoTools.kt:139-221` |
+| Keyframes | Diamond control: movement, opacity, scale (Keyframes; n/s) | **partial**: x, y, scale, opacity at the playhead on clip, overlay, text; no timeline markers, no value editing, no rotation, easing fixed | `UI/EditorScreen.kt:280,294,301`, `UI/EditorModel.kt:129-145` |
+| Masks | Overlay page says it "doesn't cover masks"; mobile path only in a search summary (unconfirmed) | **missing** | none |
+| Agent that edits for you | Not part of this comparison (a good mobile video editor has AI credits, Pro page) | **partial**: server exposes the timeline over MCP, so Claude Code/Codex can drive it; the in-app chat sheet is a stub with no entry point in the editor | `SRV/TimelineMcp.kt:40-47`, `UI/Sheets.kt:294-318` (`Sheet.Chat` is never opened) |
+
+## 6. Export and share
+
+| Feature | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Resolution | 720p, 1080p, 2K/4K where supported (Export; plan n/s) | **partial**: 720p/1080p; 4K missing (backend renders up to 1080p) | `shared/.../api/Api.kt:127-133`, `server/.../OpenChatCutBackend.kt:91,491` |
+| Frame rate | Mobile page gives none; store says 60 fps (C) | **done** 30 or 60 fps | `Api.kt:129` (preset "1080p 60 fps") |
+| 4K at 60 fps | Store: "up to 4K at 60 fps with no watermarks" (C); Pro help page lists it as Pro: **conflicting** | **missing** (4K) | as above |
+| Watermark | Default end clip, removable; over-spec exports keep one (Export; Pro) | **done**: none ever | n/a |
+| Save to gallery | Saved to gallery (B; n/s) | **done** with progress | `composeApp/src/androidMain/.../AndroidPlatform.kt:184-205` |
+| Direct share to social apps | Share to TikTok, Instagram (B; n/s) | **partial**: "Open" the saved video, no share sheet | `UI/Sheets.kt:243-262` |
+| Size-limited export | Not found | **done** "Under 16 MB" preset | `Api.kt:131` |
+
+## 7. Gestures and interactions
+
+| Gesture | Good mobile editor | Clapchat | Evidence |
+|---|---|---|---|
+| Tap to select | "Tap the clip in the timeline" (A; confirmed) | **done**; tapping a selected clip deselects | `UI/Timeline.kt:262` |
+| Drag edges to trim | Confirmed (A) | **done**; hit area 14 dp (below the 48 dp guideline) | `UI/Timeline.kt:119,169-170` |
+| Drag sticker/overlay/text edges for duration | Confirmed (Stickers) | **done** for overlays, text, captions (right edge only) | `UI/Timeline.kt:179,187,329-334` |
+| Long-press to reorder | Confirmed (A) | **done** with a haptic on pick-up and on each slot | `UI/Timeline.kt:236-243,324` |
+| Pinch to zoom the timeline | "Zoom the timeline" (A); pinch wording only on iPad page: common pattern, unconfirmed | **done** 12-600 dp per second | `UI/Timeline.kt:249-258` |
+| Two-finger pinch/rotate on the preview | Pinch/drag/rotate for overlays and stickers; resize and rotate for clips (Overlay, Stickers, Vertical; confirmed) | **partial**: pinch + drag on the selected clip/overlay; rotation ignored; text only drags | `UI/Preview.kt:86-90,208-218` |
+| Scrub with a fixed centre playhead | Swipe thumbnails in the import view only (A); editor behaviour: common pattern, unconfirmed | **done**: drag the timeline, playhead fixed, with fling and ruler | `UI/Timeline.kt:262-280,342` |
+| Snapping with haptics | Not found: common pattern, unconfirmed | **done**: tick on clip edges while scrubbing, trim edge to playhead, reorder slots, speed 0.5/1/2x | `UI/Timeline.kt:202,278-279,313,324`, `UI/Sheets.kt:126-131` |
+| Swipe down to close panels | Not found: common pattern, unconfirmed | **partial**: bottom sheets dismiss by swipe; no panel without a sheet | `UI/Sheets.kt:70` |
+| Double-tap (e.g. zoom to fit, edit text) | Not found: common pattern, unconfirmed | **missing** | none in `UI/Timeline.kt` or `UI/Preview.kt` |
+| Swipe the bottom toolbar | "swipe through the bottom toolbar" (search summary only; unconfirmed) | **done** (scrolling row; 13 tools for a clip, no back chevron) | `UI/EditorScreen.kt:269`; giro1 "Seen" 3 |
+| Tool panels keep the picture visible | Panels sit under the preview (common pattern, unconfirmed) | **missing**: sheets dim 50 % and cover the timeline (giro1 finding 2) | `UI/Sheets.kt:71` |
+| Keep the editor across rotation | Not documented | **done** since `e4d8263` | `UI/App.kt:40-58` |
+
+## 8. Ten gaps that matter most for a "as simple as a good mobile editor" daily editor
+
+Ranked by how often a daily short-video editor hits them. Size: S = days, M = 1-2 weeks, L = more. Server = needs it.
+
+| # | Gap | Why it matters | Size | Server |
+|---|---|---|---|---|
+| 1 | **Tool panels hide the picture** (no scrim, live preview, filter thumbnails, crop handles on the picture) | Every edit is judged on a dimmed frame; the biggest daily friction, and the giro1 top finding | M | no |
+| 2 | **Options you have not picked are invisible** (chip fill equals sheet colour) and a visible way back from clip tools | Users cannot tell what a control offers or whether it is on | S | no |
+| 3 | **Text like a good mobile video editor**: pinch-resize and rotate on the preview, font choice, colour picker, a few animated/template styles | Text is on almost every short; today it is slider-driven and drag-only | M | no |
+| 4 | **Rotation and two-finger rotate on the preview** (the model already holds it) | Matches a good mobile editor's core gesture and fixes crooked shots | S | no |
+| 5 | **Voice-over recording** and **detach audio** | Narration and "keep only the sound" are daily; both are roadmap-open | M (voice-over), S (detach) | no (detach can be local; the mix is already on the server) |
+| 6 | **More than one audio track**, music from a built-in library and sound effects, waveform on the lane | Music is one track from the Files picker today; no effects, no layering | L | optional (library hosted by the server) |
+| 7 | **Keyframe usability**: markers on the timeline, edit/remove, easing choice, rotation | Keyframes work but are invisible after they are set | M | no |
+| 8 | **Stickers and effects** (shapes, emoji, a few video effects) | a good mobile editor's most visible creative layer; roadmap marks stickers as open | L | no for stickers, yes for rendered effects |
+| 9 | **Stabilisation, background removal / chroma key** | The two AI-ish tools people reach for most after captions; ffmpeg `vidstab` covers the first, a segmentation model the second | M (stabilise), L (remove BG) | yes |
+| 10 | **Speed curves, 4K export and a share sheet** | Speed curves are free in a good mobile video editor and common in edits; 4K is blocked by OpenChatCut's 1080p cap; sharing now needs the gallery first | L | yes (curves, 4K); share sheet no, S |
+
+Not ranked, already in place and ahead of good mobile editors: silence and filler cutting, subject-follow reframe, GPU smooth
+slow-motion, size-targeted export, MCP control by an outside agent.
