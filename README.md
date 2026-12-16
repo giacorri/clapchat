@@ -7,7 +7,7 @@
   <a href="https://github.com/giacorri/clapchat/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giacorri/clapchat?style=flat-square&label=release"></a>
   <a href="https://github.com/giacorri/clapchat/actions/workflows/ci-app.yml"><img alt="Android app build" src="https://img.shields.io/github/actions/workflow/status/giacorri/clapchat/ci-app.yml?branch=main&style=flat-square&label=app"></a>
   <a href="https://github.com/giacorri/clapchat/actions/workflows/ci-server.yml"><img alt="Server build" src="https://img.shields.io/github/actions/workflow/status/giacorri/clapchat/ci-server.yml?branch=main&style=flat-square&label=server"></a>
-  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -117,6 +117,7 @@ How the tests are layered, and the end-to-end export test, are in [docs/TESTING.
 - [Roadmap](docs/ROADMAP.md): what comes next.
 - [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
-Licensed under the [Apache License 2.0](LICENSE). OpenChatCut is AGPL-3.0; Clapchat contains none of its code
-and talks to it only over its MCP and HTTP endpoints. The OpenChatCut mark in the diagram belongs to its
-authors (AGPL-3.0) and only names the project.
+Licensed under the [GNU AGPL-3.0](LICENSE), like OpenChatCut: if you change Clapchat and share it or run it
+for others over a network, share your source too. Clapchat contains none of OpenChatCut's code and talks to it
+only over its MCP and HTTP endpoints. The OpenChatCut mark in the diagram belongs to its authors and only names
+the project.

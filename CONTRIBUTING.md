@@ -15,8 +15,7 @@ discretion, so a short conversation first saves everyone time.
 - [Conventional Commits](https://www.conventionalcommits.org/): `feat(timeline): snap trims to the playhead`.
 - **Sign off every commit** (`git commit -s`), certifying the [Developer Certificate of Origin](https://developercertificate.org/).
   Why DCO and not a CLA: it is lightweight, keeps your copyright with you, and gives the project a clear
-  record that each contribution may be shared under Apache-2.0 — which matters for a project that talks to
-  AGPL software and must never absorb code from it.
+  record that each contribution may be shared under AGPL-3.0, the project's licence.
 - Never paste code from OpenChatCut or other copyleft projects.
 
 ## For maintainers: two-level git
