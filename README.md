@@ -1,57 +1,89 @@
-<img src="docs/brand/clapchat-icon.svg" width="96" alt="Clapchat icon: a speech bubble under a clapper bar">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/readme-hero-dark.svg">
+  <img src="docs/readme/readme-hero-light.svg" alt="Clapchat: cut video on your phone, and let your own server render it." width="900">
+</picture>
 
-# Clapchat
+<p align="center">
+  <a href="https://github.com/giacorri/clapchat/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giacorri/clapchat?style=flat-square&label=release"></a>
+  <a href="https://github.com/giacorri/clapchat/actions/workflows/ci-app.yml"><img alt="Android app build" src="https://img.shields.io/github/actions/workflow/status/giacorri/clapchat/ci-app.yml?branch=main&style=flat-square&label=app"></a>
+  <a href="https://github.com/giacorri/clapchat/actions/workflows/ci-server.yml"><img alt="Server build" src="https://img.shields.io/github/actions/workflow/status/giacorri/clapchat/ci-server.yml?branch=main&style=flat-square&label=server"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue?style=flat-square"></a>
+</p>
 
-**A phone video editor that stays light: you cut on the phone, your own server does the heavy work.**
-Clapchat is a mobile companion for [OpenChatCut](https://github.com/0xsline/OpenChatCut): the app edits a
-timeline and plays light previews; a small companion server stores the media, makes the previews and asks
-OpenChatCut to render the final video. Nothing is encoded on the phone.
+<p align="center">
+  <b><a href="#start-here">Start here</a></b> ·
+  <b><a href="#what-you-can-do">What you can do</a></b> ·
+  <b><a href="#how-it-works">How it works</a></b> ·
+  <b><a href="#run-the-server">Run the server</a></b> ·
+  <b><a href="#build-the-app">Build the app</a></b> ·
+  <b><a href="docs/ROADMAP.md">Roadmap</a></b> ·
+  <b><a href="CONTRIBUTING.md">Contributing</a></b>
+</p>
 
-> Status: **0.2: the free basics plus server tools (captions, silences, slow motion, reframe).** Android now, iOS scaffolded. Not affiliated with OpenChatCut.
+Clapchat is a phone video editor that stays light. You cut, trim and caption on the phone, like a good mobile
+video editor; a small server of yours keeps the media, runs the heavy tools and asks
+[OpenChatCut](https://github.com/0xsline/OpenChatCut) to render the final video. Nothing is encoded on the phone.
 
-[What it does](#what-it-does) · [How it works](#how-it-works) · [Run the server](#run-the-server) ·
-[Build the app](#build-the-app) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
+<table>
+  <tr>
+    <td width="25%" align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/icon-split-dark.svg"><img src="docs/readme/icon-split-light.svg" width="32" height="32" alt=""></picture><br><b>Edit by touch</b><br>Drag, pinch, split and trim on a real timeline, with undo for every change.</td>
+    <td width="25%" align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/icon-captions-dark.svg"><img src="docs/readme/icon-captions-light.svg" width="32" height="32" alt=""></picture><br><b>Captions in one tap</b><br>Word-timed captions from a speech model running on your own server.</td>
+    <td width="25%" align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/icon-server-dark.svg"><img src="docs/readme/icon-server-light.svg" width="32" height="32" alt=""></picture><br><b>Your server, your files</b><br>Media, previews and renders stay on a machine you own.</td>
+    <td width="25%" align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/readme/icon-chat-dark.svg"><img src="docs/readme/icon-chat-light.svg" width="32" height="32" alt=""></picture><br><b>Agents welcome</b><br>Claude Code, Codex or any MCP agent can edit the same timeline, live on the phone.</td>
+  </tr>
+</table>
 
-## What it does
+<p align="center">
+  <img src="docs/readme/split.webp" alt="Splitting a clip at the playhead on the phone's timeline" width="250">
+  <img src="docs/readme/captions.webp" alt="Adding automatic captions: the words appear on the preview, timed to the voice" width="250">
+  <img src="docs/readme/export.webp" alt="Exporting: a progress ring fills, then the video is saved to the gallery" width="250">
+</p>
 
-- Projects list, autosaved; a new project starts from gallery videos and photos.
-- Vertical preview that plays, streamed from the server with the cuts applied.
-- Touch timeline: drag to scroll, pinch to zoom, tap to select, long-press to reorder, handles to trim,
-  Split at the playhead, Delete, Duplicate.
-- Per clip: speed 0.25–4×, volume and audio fades, transition into the next clip (cut, crossfade, slide,
-  zoom), crop, rotate, mirror, blurred background, filters and colour (brightness, contrast, saturation,
-  warmth), fades, keyframes for position, zoom and opacity (drag and pinch on the preview).
-- Overlays (picture in picture), several text layers with outline, box and capitals, a music track.
-- Server tools, each an ordinary undoable edit: automatic captions with word timing (local Whisper) in
-  four styles, cut silences and "ehm", clean audio, smooth slow motion (GPU frame interpolation), reverse,
-  freeze frame, follow-the-subject reframe from horizontal to vertical.
-- Formats 9:16, 16:9, 1:1. Undo and redo for every change.
-- Several server addresses (home and VPN): the app picks the one that answers and switches on its own;
-  uploads run in the background and resume after a dropped connection.
-- Export presets (social, smooth 60 fps, YouTube, small, under 15 MB for messaging) rendered on the server
-  with real progress, then saved to the phone's gallery.
-- The timeline is also an **MCP server**: any agent (Claude Code, Codex, …) can read and edit it, and the
-  phone shows those edits live, undoable. A chat with the editing agent is the core of the next release.
+> **Status: 0.2.** Android now, iOS scaffolded. Not affiliated with OpenChatCut.
+
+## Start here
+
+1. **Server:** on a machine with Docker and a running OpenChatCut, start Clapchat's server
+   ([details below](#run-the-server)):
+   ```sh
+   cd deploy && cp .env.example .env    # set the server address, OpenChatCut's token and media folder
+   docker compose up -d
+   docker logs clapchat                 # shows the pairing QR code
+   ```
+2. **Phone:** install the APK from the [latest release](https://github.com/giacorri/clapchat/releases/latest).
+3. **Pair:** scan the QR code from the server log, or type the address and token. Then pick videos from the
+   gallery and start cutting.
+
+## What you can do
+
+| On the timeline | On each clip | Server tools |
+|---|---|---|
+| Drag to scroll, pinch to zoom, tap to select | Speed 0.25–4×, volume, audio fades | Automatic captions, four styles |
+| Long-press to reorder, handles to trim | Crop, rotate, mirror, blurred background | Cut silences and "ehm" |
+| Split, delete, duplicate | Seven filters, brightness, contrast, saturation, warmth | Clean audio |
+| Undo and redo for every change | Keyframes for position, zoom and opacity | Smooth slow motion (frame interpolation) |
+| Transitions: cut, crossfade, slide, zoom | Text layers with outline, box and capitals | Reverse, freeze frame |
+| Overlays (picture in picture), a music track | Fade in and out | Follow-the-subject reframe to vertical |
+
+Every server tool is an ordinary edit: it shows up on the timeline and undo takes it back.
+
+- **Formats** 9:16, 16:9 and 1:1. **Export presets:** social, smooth 60 fps, YouTube, small, and under 16 MB
+  for messaging; rendered on the server with real progress, then saved to the phone's gallery.
+- **Home and away:** the app knows several server addresses (home network and VPN), picks the one that
+  answers, and resumes uploads after a dropped connection.
+- **Next:** a chat with the editing agent, typed or spoken, is the core of the next release
+  ([roadmap](docs/ROADMAP.md)).
 
 ## How it works
 
-```
- phone (Clapchat app)                companion server (this repo)              OpenChatCut
- ─────────────────────              ────────────────────────────              ───────────
- timeline, undo, preview  ──HTTP──▶ projects (JSON), uploads,      ──MCP──▶  renders the timeline
- uploads in background              proxies (ffmpeg), exports,               to MP4
- saves exports to gallery ◀──────── MCP endpoint for agents
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/flow-dark.svg">
+  <img src="docs/readme/flow-light.svg" alt="How it works: the phone sends edits and uploads to your Clapchat server; the server sends the timeline to OpenChatCut over MCP; OpenChatCut renders an MP4, which lands in the phone's gallery." width="900">
+</picture>
 
-- **App** — Kotlin Multiplatform + Compose Multiplatform. Shared UI and model; Android uses Media3 for the
-  preview (a playlist of clipped proxies); iOS has the same interfaces with AVFoundation stubs.
-- **Companion server** — Kotlin/Ktor in a Docker image. It shares the project model with the app, so the
-  timeline rules (trim limits, transitions, speed) are the same code on both sides. The editing backend sits
-  behind one interface: OpenChatCut's frequent API changes stay in one file.
-- **Project model** — one versioned JSON schema ([`Model.kt`](shared/src/commonMain/kotlin/app/clapchat/shared/model/Model.kt)),
-  ready for layers, keyframes and typed effects.
-
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The app and the server share one project model, so timeline rules (trim limits, transitions, speed) are the
+same code on both sides. The app is Kotlin and Compose Multiplatform; the server is Kotlin and Ktor in a
+Docker image. More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Run the server
 
@@ -64,26 +96,26 @@ docker compose up -d
 docker logs clapchat       # shows the pairing QR code
 ```
 
-The media folder must be mounted into OpenChatCut too, inside its `AGENT_IMPORT_ROOTS`. Every setting is
-described in [docs/SERVER.md](docs/SERVER.md).
+Mount the media folder into OpenChatCut too, inside its `AGENT_IMPORT_ROOTS`. Every setting, the GPU options
+and the speech models are in [docs/SERVER.md](docs/SERVER.md).
 
 ## Build the app
 
 JDK 21 and the Android SDK (API 36).
 
 ```sh
-./gradlew :composeApp:assembleDebug        # app
-./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug   # tests
+./gradlew :composeApp:assembleDebug                                      # the app
+./gradlew :shared:jvmTest :server:test :composeApp:verifyRoborazziDebug   # the tests
 ```
 
-Pair the app by scanning the QR code from the server log, or enter the server address and token by hand.
 Releases are signed with a key kept outside the repository: see [docs/RELEASING.md](docs/RELEASING.md).
+How the tests are layered, and the end-to-end export test, are in [docs/TESTING.md](docs/TESTING.md).
 
 ## Project
 
-- [Style guide](docs/STYLE.md) — mandatory for UI, motion and words.
-- [Roadmap](docs/ROADMAP.md) — what comes after 0.1.
+- [Style guide](docs/STYLE.md): mandatory for UI, motion and words.
+- [Roadmap](docs/ROADMAP.md): what comes next.
 - [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)
 
-Licensed under the [Apache License 2.0](LICENSE). OpenChatCut is AGPL-3.0; Clapchat contains none of its
-code and talks to it only over its MCP and HTTP endpoints.
+Licensed under the [Apache License 2.0](LICENSE). OpenChatCut is AGPL-3.0; Clapchat contains none of its code
+and talks to it only over its MCP and HTTP endpoints.

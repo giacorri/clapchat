@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Clapchat: Cut video on your phone. Your server renders it.">
+  <rect x="1" y="1" width="898" height="218" rx="14" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="2"/>
+  <rect x="48" y="70" width="6" height="80" rx="3" fill="#4fc3f7"/>
+  <text x="74" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="44" font-weight="700" fill="#1F2328">Clapchat</text>
+  <text x="74" y="146" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" fill="#57606A">Cut video on your phone. Your server renders it.</text>
+  <circle cx="760" cy="110" r="62" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.9"/><circle cx="798" cy="84" r="34" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.6"/><circle cx="714" cy="140" r="22" fill="none" stroke="#4fc3f7" stroke-width="2" opacity="0.45"/>
+  <line x1="640" y1="182" x2="852" y2="182" stroke="#4fc3f7" stroke-width="2" opacity="0.5"/>
+</svg>
