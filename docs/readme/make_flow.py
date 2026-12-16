@@ -3,8 +3,8 @@
 from pathlib import Path
 
 W, H = 900, 262
-BOX_W, BOX_H, TOP = 150, 130, 28
-GAP = (W - 40 - 4 * BOX_W) / 3
+BOX_W, BOX_H, TOP = 170, 130, 28
+GAP = (W - 40 - 3 * BOX_W) / 2
 
 THEMES = {
     "light": dict(bg="#f6f8fa", border="#d0d7de", card="#ffffff", text="#1f2328", muted="#59636e",
@@ -14,12 +14,12 @@ THEMES = {
 }
 
 STEPS = [
-    ("phone", "Your phone", "Clapchat app", ["Cut, trim, captions", "Light preview"]),
+    ("phone", "Your phone", "Clapchat app", ["Cut, trim, captions", "Finished video in the gallery"]),
     ("server", "Your server", "Clapchat server", ["Keeps the media", "Runs the AI tools"]),
     ("engine", "Render engine", "OpenChatCut", ["Turns the timeline", "into an MP4"]),
-    ("video", "Finished video", "In your gallery", ["9:16, 16:9 or 1:1", "Up to 1080p"]),
 ]
-ARROWS = ["edits, uploads", "timeline (MCP)", "MP4"]
+# (forward label, return label) between neighbouring boxes: everything comes back to the phone.
+ARROWS = [("edits, uploads", "previews, finished MP4"), ("timeline (MCP)", "MP4")]
 
 
 def icon(kind, cx, cy, c):
@@ -38,13 +38,19 @@ def icon(kind, cx, cy, c):
             f'<path d="M{cx-6} {cy-9} L{cx+10} {cy} L{cx-6} {cy+9} Z" fill="{c["accent"]}"/>')
 
 
+def arrow(x_from, x_to, y, colour):
+    """A horizontal arrow with a drawn head: SVG markers are skipped by some renderers."""
+    d = 1 if x_to > x_from else -1
+    tip, base = x_to, x_to - d * 10
+    return (f'<line x1="{x_from}" y1="{y}" x2="{base}" y2="{y}" stroke="{colour}" stroke-width="2"/>'
+            f'<path d="M{tip} {y} L{base} {y - 5} L{base} {y + 5} Z" fill="{colour}"/>')
+
+
 def svg(theme):
     c = THEMES[theme]
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
            f'font-family="-apple-system, BlinkMacSystemFont, \'Segoe UI\', Helvetica, Arial, sans-serif">',
-           f'<rect x="1" y="1" width="{W-2}" height="{H-2}" rx="14" fill="{c["bg"]}" stroke="{c["border"]}" stroke-width="2"/>',
-           f'<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
-           f'<path d="M0 0 L10 5 L0 10 Z" fill="{c["line"]}"/></marker></defs>']
+           f'<rect x="1" y="1" width="{W-2}" height="{H-2}" rx="14" fill="{c["bg"]}" stroke="{c["border"]}" stroke-width="2"/>']
     for i, (kind, label, name, lines) in enumerate(STEPS):
         x = 20 + i * (BOX_W + GAP)
         out.append(f'<rect x="{x}" y="{TOP}" width="{BOX_W}" height="{BOX_H}" rx="12" fill="{c["card"]}" '
@@ -57,12 +63,15 @@ def svg(theme):
         for j, line in enumerate(lines):
             out.append(f'<text x="{x + BOX_W/2}" y="{TOP + BOX_H + 26 + j*19}" text-anchor="middle" font-size="13.5" '
                        f'fill="{c["muted"]}">{line}</text>')
-        if i < 3:
+        if i < 2:
             x1, x2, y = x + BOX_W + 6, x + BOX_W + GAP - 6, TOP + BOX_H / 2
-            out.append(f'<line x1="{x1}" y1="{y}" x2="{x2}" y2="{y}" stroke="{c["line"]}" stroke-width="2" marker-end="url(#a)"/>')
-            out.append(f'<text x="{(x1+x2)/2}" y="{y - 10}" text-anchor="middle" font-size="11.5" fill="{c["muted"]}">{ARROWS[i]}</text>')
+            fwd, back = ARROWS[i]
+            out.append(arrow(x1, x2, y - 9, c["line"]))
+            out.append(f'<text x="{(x1+x2)/2}" y="{y - 19}" text-anchor="middle" font-size="11.5" fill="{c["muted"]}">{fwd}</text>')
+            out.append(arrow(x2, x1, y + 9, c["accent"]))
+            out.append(f'<text x="{(x1+x2)/2}" y="{y + 30}" text-anchor="middle" font-size="11.5" fill="{c["accent"]}">{back}</text>')
     out.append(f'<text x="{W/2}" y="{H - 14}" text-anchor="middle" font-size="12.5" fill="{c["muted"]}">'
-               f'Nothing is encoded on the phone. AI agents can edit the same timeline over MCP.</text>')
+               f'Nothing is encoded on the phone. AI agents can edit the same timeline over MCP, and the phone shows their edits live.</text>')
     out.append("</svg>")
     return "\n".join(out) + "\n"
 
