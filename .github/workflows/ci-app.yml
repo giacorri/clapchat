@@ -1,0 +1,19 @@
+name: Android app
+on:
+  push:
+    branches: [main]
+    paths: [composeApp/**, shared/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
+  pull_request:
+    paths: [composeApp/**, shared/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-app.yml]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :shared:jvmTest :composeApp:assembleDebug :composeApp:lintDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: clapchat-debug-apk, path: composeApp/build/outputs/apk/debug/*.apk }

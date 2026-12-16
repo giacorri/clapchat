@@ -1,0 +1,27 @@
+name: Server and model
+on:
+  push:
+    branches: [main]
+    paths: [shared/**, server/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-server.yml]
+  pull_request:
+    paths: [shared/**, server/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-server.yml]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: ffmpeg (proxies and test clips), espeak-ng (test speech)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: server/tools/requirements.txt }
+      # Captions, filler words and reframe run the Python helper in this venv (picked up by the tests).
+      - name: Python helper of the server tools
+        run: server/tools/setup-venv.sh
+      # The server tests need no Android SDK.
+      - run: ./gradlew -Pclapchat.serverOnly=true :shared:jvmTest :server:test
+      - name: Docker image builds
+        run: docker build -f server/Dockerfile -t clapchat-server:ci .

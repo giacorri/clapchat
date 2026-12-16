@@ -1,0 +1,13 @@
+# Read by the maintainer's `apk-release` tool: build, verify and publish a signed APK.
+# The key and its password live outside the repository (docs/RELEASING.md).
+REPO=giacorri/clapchat
+APP=clapchat
+TITLE=Clapchat
+ANDROID_DIR=.
+APK_PATHS="composeApp shared gradle build.gradle.kts settings.gradle.kts gradle.properties"
+PACKAGE=app.clapchat
+
+build() {
+  ./gradlew -q :composeApp:assembleRelease >&2 || return 1
+  echo "$PWD/composeApp/build/outputs/apk/release/composeApp-release.apk"
+}

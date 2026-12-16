@@ -1,0 +1,83 @@
+# Architecture
+
+Clapchat has three modules. The phone edits; the server stores, previews and renders.
+
+| Module | What it is | Runs on |
+|---|---|---|
+| `shared` | Project model, timeline operations, undo history, API types and client | phone, server, (iOS) |
+| `server` | Companion server: projects, resumable uploads, proxies, exports, MCP endpoint | Docker / any JVM |
+| `composeApp` | The app: Compose Multiplatform UI, Media3 preview, background uploads | Android (iOS scaffolded) |
+
+## The project model
+`shared/.../model/Model.kt` is the single source of truth, a versioned JSON document (`Project.SCHEMA`).
+
+- A project has **tracks**; the main video track holds **clips** in order, `overlay-N` tracks hold one
+  picture-in-picture layer each, the `text` track holds text items, `captions` the automatic captions,
+  the `music` track one audio item.
+- Server tools (captions, silences, slow motion, reverse, freeze, denoise, reframe) return a `ToolResult`;
+  `TimelineOps.applyTool` turns it into one ordinary, undoable edit. Files they make are new assets whose
+  `origin` says what they came from.
+- Every item already carries a `transform`, `keyframes` and a typed list of `effects`. Effects the app does not
+  know are kept as raw JSON (`UnknownEffect`), so newer documents round-trip through older apps.
+- All edits go through `TimelineOps` (pure functions, tested in `TimelineOpsTest`); `Limits` holds every limit.
+- Old documents stay readable: bump `Project.SCHEMA` and migrate in `ProjectJson`; a newer schema is refused
+  instead of being silently damaged.
+
+## Data flow
+1. **Pairing**: the server prints a `clapchat://pair?url=…&url=…&token=…` QR code with every address; the
+   app stores them and picks the one that answers (`shared/.../api/Addresses.kt`), again on every network change.
+2. **Upload**: each picked file becomes an asset id; WorkManager uploads it in 4 MB chunks (`PATCH` with
+   `Upload-Offset`), resuming from the offset the server reports.
+3. **Processing**: the server probes the file and makes a proxy (H.264, short side 540, key frame every 0.5 s),
+   a thumbnail and a filmstrip. Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
+4. **Editing**: the app edits locally with undo/redo and saves the whole project with `Base-Revision`; a
+   conflict adopts the server version. The app polls the project, so edits made by agents appear live and can
+   be undone.
+5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied; music
+   plays on a second player kept in sync. Nothing is encoded on the phone.
+6. **Export**: the server queues one export at a time and hands the timeline to the editing backend, then the
+   app downloads the MP4 into the gallery (`Movies/Clapchat`).
+
+## Editing backends
+`server/.../backend/EditingBackend.kt` is the only door to a renderer. `OpenChatCutBackend` implements it over
+OpenChatCut's external MCP (`McpClient` is a generic Streamable HTTP client):
+
+- one OpenChatCut project per Clapchat project, remembered in the data folder;
+- an offline edit session: clear the timeline, import media by path, add clips, transitions, text and music,
+  check the resulting layout, export, then review (commit) the session;
+- when OpenChatCut hides its export tools or reports a lease because the project is open in a browser tab,
+  the export fails with `backend_project_open` and a message asking to close that tab.
+
+How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixel by pixel in `EndToEndTest`):
+
+- the canvas uses fit "contain"; `Geometry` (shared with the app's preview) says where each picture lands,
+  and the mapping turns that into OpenChatCut's scale and offsets, so crop, rotation, zoom and position
+  render where the preview shows them;
+- overlays get one video track each, above the main track; text sits on the top track and a text box is a
+  solid shape on the track under it (OpenChatCut accepts but does not draw text outlines or backgrounds;
+  an outline renders as its soft shadow);
+- colour: brightness/contrast/saturation become filters, warmth, sepia, vignette and grain become library
+  looks; fades and audio fades map to fades and volume keyframes;
+- exports are 480p, 720p or 1080p (OpenChatCut's limit), with a bitrate from the preset or a size target.
+
+Tested against OpenChatCut v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`). A new backend implements the same
+interface; nothing outside `backend/` changes.
+
+## Server tools
+`ToolService` (`server/.../tools/`) runs reverse, flips, freeze frame, clean sound, slow motion, cut silences,
+captions and reframe as queued jobs. A job reads the project (clip windows, speeds, format) and returns a
+`ToolResult`: a derived asset (its `AssetRef.origin` says how it was made, so reversing or flipping twice goes back
+to the original), cuts in source time, captions with word timings in timeline time, or reframe keyframes in
+item-local time. The app applies it with `TimelineOps` as one undoable edit; the server never edits the project.
+`VideoTools` holds the ffmpeg recipes, `AiHelper` talks to the Python helper (`server/tools/clapchat_ai.py`:
+faster-whisper and OpenCV), `ToolMath` the pure parts (silence cuts, caption grouping, reframe path).
+
+## The timeline as MCP
+`POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects` and a few edits
+(`split_at`, `move_clip`, `trim_clip`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
+`update_text`, `delete_item`, `set_format`). Edits bump the revision exactly like the app's saves. This is the
+API the in-app agent chat (0.2) will use.
+
+## API
+REST under `/api/v1` (`ApiPaths` in `shared`). Every route but `/health` needs `Authorization: Bearer <token>`.
+Errors are `{code, message}` with the codes in `ErrorCodes`; messages are written for people and shown as is.

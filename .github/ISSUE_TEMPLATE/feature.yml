@@ -1,0 +1,17 @@
+name: Feature
+description: Propose an improvement (please wait for a go-ahead before coding it)
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: The problem, description: What you are trying to do and what gets in the way. }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: The idea, description: How it could work. Sketches welcome. }
+  - type: checkboxes
+    id: roadmap
+    attributes:
+      label: Checks
+      options:
+        - label: I read docs/ROADMAP.md and this is not already planned

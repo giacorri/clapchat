@@ -1,0 +1,30 @@
+# Build output
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+
+# Local, never committed: SDK path, signing, server secrets
+local.properties
+*.jks
+*.keystore
+.env
+config.local.*
+
+# IDEs
+.idea/
+*.iml
+.DS_Store
+xcuserdata/
+
+# Runtime data of a local server run
+data/
+
+# Local deployment values
+deploy/.env
+deploy/data/
+deploy/media/
+
+# Python venv of the server tools (server/tools/setup-venv.sh)
+server/tools/.venv/

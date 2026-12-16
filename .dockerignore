@@ -1,0 +1,10 @@
+**/build
+.gradle
+.kotlin
+composeApp
+iosApp
+data
+deploy/.env
+local.properties
+**/.venv
+**/__pycache__
