@@ -41,7 +41,8 @@ object Icons {
     val Mute = icon("mute", "M4 9h4l5-4v14l-5-4H4z", "M17 9l5 6M22 9l-5 6")
     val Text = icon("text", "M5 6V4h14v2M12 4v16M9 20h6")
     val Music = icon("music", "M9 18V5l11-2v13", "M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z")
-    val Transition = icon("transition", "M12 4l8 8-8 8-8-8z")
+    /** Two frames meeting at a cut: never a diamond, which is [Keyframe]. */
+    val Transition = icon("transition", "M3 6l9 6-9 6z", "M21 6l-9 6 9 6z")
     val Format = icon("format", "M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z")
     val Export = icon("export", "M12 15V3M7 8l5-5 5 5", "M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5")
     val Settings = icon("settings", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
@@ -55,8 +56,10 @@ object Icons {
     val Crop = icon("crop", "M6 2v14a2 2 0 0 0 2 2h14", "M2 6h14a2 2 0 0 1 2 2v14")
     val Rotate = icon("rotate", "M20 11a8 8 0 1 0-2.3 5.7", "M20 4v7h-7")
     val Flip = icon("flip", "M12 3v18", "M9 7L4 17h5zM15 7l5 10h-5z")
+    val FlipV = icon("flipv", "M3 12h18", "M7 9L17 4v5zM7 15l10 5v-5z")
     val Keyframe = icon("keyframe", "M12 4l6 8-6 8-6-8z")
-    val Reverse = icon("reverse", "M9 7L4 12l5 5", "M4 12h11a5 5 0 0 0 0-10h-1")
+    /** Rewind: two triangles pointing back, unlike the curved arrow of [Undo]. */
+    val Reverse = icon("reverse", "M11 6v12l-8-6z", "M21 6v12l-8-6z")
     val Freeze = icon("freeze", "M12 2v20M4.5 6.5l15 11M19.5 6.5l-15 11")
     val Denoise = icon("denoise", "M3 12h2l2-5 3 10 3-12 3 9 2-2h3")
     val SlowMo = icon("slowmo", "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z", "M12 7v5l3 2")

@@ -9,6 +9,8 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +23,8 @@ object Palette {
     val surface = Color(0xFF131822)
     val surfaceRaised = Color(0xFF1A2130)
     val border = Color(0xFF252D3B)
+    /** Fill of a control you can pick but have not: visibly a button on [surfaceRaised], not text. */
+    val control = Color(0xFF313B4E)
     val text = Color(0xFFDCE6EF)
     val textSecondary = Color(0xFF93A1B2)
     val accent = Color(0xFF4FC3F7)
@@ -59,6 +63,7 @@ object Type {
 
 @Composable
 fun ClapchatTheme(content: @Composable () -> Unit) {
+    val frames = remember { PreviewFrames() }
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Palette.accent,
@@ -90,6 +95,5 @@ fun ClapchatTheme(content: @Composable () -> Unit) {
             titleLarge = Type.title,
             titleMedium = Type.heading,
         ),
-        content = content,
-    )
+    ) { CompositionLocalProvider(LocalPreviewFrames provides frames, content = content) }
 }

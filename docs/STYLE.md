@@ -7,6 +7,11 @@ look at, honest about what it shows, light on the device.
 - **Dark by default.** Near-black background (`#0b0e14`), raised surfaces a step lighter, thin borders
   (`#252d3b`), text `#dce6ef`, secondary text `#93a1b2`, one accent (`#4fc3f7`, text on accent `#04121b`).
   Semantic colours only for meaning: success `#4caf50`, warning amber, danger `#ff4d4d`.
+- **Choices look like controls.** An option you can pick but have not is filled with the control colour
+  (`#313b4e`), never the sheet's own colour: it must read as a button, not as text. A picked option is
+  accent-filled **and** carries a check; an on/off option is a real switch. State is never told by colour alone.
+- **Show, don't name.** Filters are the clip's own frame with the look applied; crop ratios are drawn shapes;
+  crop is handles on the picture, not sliders.
 - **Our own icons**: vector, one stroke weight, rounded caps. Never emoji, never a third-party icon set mixed in.
 - **One typeface**, two weights; numbers tabular in timecodes.
 - **"Half cute"**: simple shapes, full colours, soft rounded corners, small touches of life (a clip that

@@ -1,5 +1,32 @@
 package app.clapchat.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import app.clapchat.shared.model.Geometry
+import app.clapchat.shared.model.Looks
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -87,15 +114,14 @@ fun AdjustSheet(model: EditorModel, item: Item) {
     fun set(key: String, e: app.clapchat.shared.model.Effect) = model.edit("$key:${item.id}") { TimelineOps.setEffect(it, item.id, e) }
 
     SheetTitle(stringResource(Res.string.adjust_title))
-    Text(stringResource(Res.string.adjust_filter), style = Type.caption)
-    Spacer(Modifier.height(6.dp))
-    ChipRow {
-        Chip(stringResource(Res.string.adjust_none), filter == null, { model.edit { TimelineOps.removeEffect(it, item.id, FilterEffect::class) } })
+    val frame = LocalPreviewFrames.current.thumbnail(assetOf(item))
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FilterTile(frame, null, stringResource(Res.string.adjust_none), filter == null) { model.edit { TimelineOps.removeEffect(it, item.id, FilterEffect::class) } }
         FilterLook.entries.forEach { look ->
-            Chip(look.name, filter?.look == look, { model.edit { TimelineOps.setEffect(it, item.id, FilterEffect(look, filter?.intensity ?: 1.0)) } })
+            FilterTile(frame, look, look.name, filter?.look == look) { model.edit { TimelineOps.setEffect(it, item.id, FilterEffect(look, filter?.intensity ?: 1.0)) } }
         }
     }
-    Spacer(Modifier.height(4.dp))
+    Spacer(Modifier.height(12.dp))
     ParamPicker(model, listOfNotNull(
         filter?.let { f -> Param(stringResource(Res.string.adjust_intensity), f.intensity.toFloat(), 0f..1f, "${(f.intensity * 100).roundToInt()}%") { set("filter", f.copy(intensity = it.toDouble())) } },
         Param(stringResource(Res.string.adjust_brightness), color.brightness.toFloat(), 0.5f..1.5f, pct(color.brightness - 1)) { set("color", color.copy(brightness = snap1(it))) },
@@ -109,15 +135,44 @@ fun AdjustSheet(model: EditorModel, item: Item) {
     ))
 }
 
+private fun assetOf(item: Item): String? = (item as? Clip)?.assetId ?: (item as? OverlayItem)?.assetId
+
+/** A filter shown on the clip's own frame; picked, it gets an accent ring and a check. */
+@Composable
+private fun FilterTile(frame: ImageBitmap?, look: FilterLook?, label: String, selected: Boolean, onClick: () -> Unit) {
+    val ring by animateColorAsState(if (selected) Palette.accent else Color.Transparent, label = "filterRing")
+    val matrix = look?.let { ColorFilter.colorMatrix(ColorMatrix(Geometry.colorMatrix(Looks.of(it).color))) }
+    PressScale(onClick, Modifier.semantics { this.selected = selected }) { m ->
+        Column(m.width(60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(60.dp, 76.dp).border(2.dp, ring, RoundedCornerShape(12.dp)).padding(3.dp).clip(RoundedCornerShape(9.dp)).background(Palette.control)) {
+                if (frame != null) Image(frame, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = matrix)
+                else Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0xFF7FA7C9), Color(0xFFC9A27F), Color(0xFF4E5B3A)))))
+                if (selected) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp).clip(CircleShape).background(Palette.accent), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Check, null, tint = Palette.onAccent, modifier = Modifier.size(12.dp))
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(label, style = Type.caption, color = if (selected) Palette.accent else Palette.textSecondary, maxLines = 1)
+        }
+    }
+}
+
 private fun snap1(v: Float): Double = if (kotlin.math.abs(v - 1f) < 0.03f) 1.0 else (v * 100).roundToInt() / 100.0
 private fun pct(d: Double): String = (d * 100).roundToInt().let { if (it > 0) "+$it" else "$it" }
 
-/** Crop, rotation, mirror and the blurred canvas behind a clip that does not fill the frame. */
+/** Crop with handles on the picture, ratios drawn as shapes, rotation, mirror and the blurred canvas. */
 @Composable
 fun CropSheet(model: EditorModel, project: Project, item: Item, flipAvailable: Boolean) {
     val crop = when (item) { is Clip -> item.crop; is OverlayItem -> item.crop; else -> null } ?: Crop()
-    val asset = TimelineOps.asset(project, (item as? Clip)?.assetId ?: (item as? OverlayItem)?.assetId ?: "")
-    val srcAspect = if (asset != null && asset.width > 0 && asset.height > 0) asset.width.toDouble() / asset.height else 16.0 / 9
+    val rotation = when (item) { is Clip -> item.transform.rotation; is OverlayItem -> item.transform.rotation; else -> 0.0 }
+    val asset = TimelineOps.asset(project, assetOf(item) ?: "")
+    val frame = LocalPreviewFrames.current.thumbnail(assetOf(item))
+    val srcW = asset?.width?.takeIf { it > 0 } ?: frame?.width ?: 16
+    val srcH = asset?.height?.takeIf { it > 0 } ?: frame?.height ?: 9
+    val srcAspect = srcW.toDouble() / srcH
+    // Ratios are what the viewer sees, after rotation; a quarter turn swaps them in source pixels.
+    val quarter = ((rotation.roundToInt() % 180) + 180) % 180 == 90
+    fun inSource(aspect: Double) = if (quarter) 1 / aspect else aspect
     fun setCrop(key: String?, c: Crop) = model.edit(key?.let { "$it:${item.id}" }) { pr ->
         when (item) {
             is Clip -> TimelineOps.updateClip(pr, item.id) { it.copy(crop = c.takeUnless { it.isFull }) }
@@ -125,32 +180,63 @@ fun CropSheet(model: EditorModel, project: Project, item: Item, flipAvailable: B
             else -> pr
         }
     }
+    val ratios = listOf(1.0 to "1:1", 9.0 / 16 to "9:16", 0.8 to "4:5", 16.0 / 9 to "16:9")
+    // The picked shape: free until a ratio is tapped, or the ratio the saved crop already has.
+    var ratio by remember(item.id) {
+        val shown = crop.width * srcW / (crop.height * srcH)
+        mutableStateOf(if (crop.isFull) null else ratios.firstOrNull { kotlin.math.abs(inSource(it.first) - shown) < 0.01 }?.first)
+    }
 
     SheetTitle(stringResource(Res.string.crop_title))
-    ChipRow {
-        Chip(stringResource(Res.string.crop_original), crop.isFull, { setCrop(null, Crop()) })
-        listOf("1:1" to 1.0, "9:16" to 9.0 / 16, "4:5" to 0.8, "16:9" to 16.0 / 9).forEach { (label, aspect) ->
-            val c = centred(srcAspect, aspect)
-            Chip(label, !crop.isFull && near(crop, c), { setCrop(null, c) })
+    CropFrame(
+        frame, srcW, srcH, rotation, crop, ratio?.let(::inSource), stringResource(Res.string.crop_area),
+        onChange = { setCrop("crop", it) }, onEnd = { model.endGesture() },
+        modifier = Modifier.fillMaxWidth().height(220.dp),
+    )
+    val outW = (crop.width * srcW).roundToInt(); val outH = (crop.height * srcH).roundToInt()
+    Text(if (quarter) "$outH × $outW" else "$outW × $outH", style = Type.caption.copy(fontFeatureSettings = "tnum"),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        RatioShape(stringResource(Res.string.crop_original), srcAspect.let { if (quarter) 1 / it else it }, crop.isFull) { ratio = null; setCrop(null, Crop()) }
+        RatioShape(stringResource(Res.string.crop_free), null, ratio == null && !crop.isFull) { ratio = null }
+        ratios.forEach { (a, label) ->
+            RatioShape(label, a, ratio == a) { ratio = a; setCrop(null, centred(srcAspect, inSource(a))) }
         }
     }
-    Spacer(Modifier.height(4.dp))
-    ParamPicker(model, listOfNotNull(
-        Param(stringResource(Res.string.crop_left), crop.left.toFloat(), 0f..0.45f, pctOf(crop.left)) { setCrop("crop", crop.copy(left = it.toDouble())) },
-        Param(stringResource(Res.string.crop_right), (1 - crop.right).toFloat(), 0f..0.45f, pctOf(1 - crop.right)) { setCrop("crop", crop.copy(right = 1 - it.toDouble())) },
-        Param(stringResource(Res.string.crop_top), crop.top.toFloat(), 0f..0.45f, pctOf(crop.top)) { setCrop("crop", crop.copy(top = it.toDouble())) },
-        Param(stringResource(Res.string.crop_bottom), (1 - crop.bottom).toFloat(), 0f..0.45f, pctOf(1 - crop.bottom)) { setCrop("crop", crop.copy(bottom = 1 - it.toDouble())) },
-        (item as? Clip)?.let { c ->
-            Param(stringResource(Res.string.crop_blur_fill), c.blurFill.toFloat(), 0f..100f, "${c.blurFill}") { v ->
-                model.edit("blur:${c.id}") { pr -> TimelineOps.updateClip(pr, c.id) { it.copy(blurFill = v.roundToInt()) } }
-            }
-        },
-    ))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    (item as? Clip)?.let { c ->
+        Spacer(Modifier.height(4.dp))
+        LabeledSlider(stringResource(Res.string.crop_blur_fill), c.blurFill.toFloat(), 0f..100f, "${c.blurFill}", model) { v ->
+            model.edit("blur:${c.id}") { pr -> TimelineOps.updateClip(pr, c.id) { it.copy(blurFill = v.roundToInt()) } }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SecondaryButton(stringResource(Res.string.crop_rotate), { model.edit { TimelineOps.rotateQuarter(it, item.id) } }, icon = Icons.Rotate)
         if (flipAvailable && item is Clip) {
             SecondaryButton(stringResource(Res.string.crop_flip_h), { model.runTool(ToolRequest(ToolKind.FlipH, clipId = item.id)) }, icon = Icons.Flip)
-            SecondaryButton(stringResource(Res.string.crop_flip_v), { model.runTool(ToolRequest(ToolKind.FlipV, clipId = item.id)) })
+            SecondaryButton(stringResource(Res.string.crop_flip_v), { model.runTool(ToolRequest(ToolKind.FlipV, clipId = item.id)) }, icon = Icons.FlipV)
+        }
+    }
+}
+
+/** A crop ratio as its own shape; a dashed frame for a free crop. */
+@Composable
+private fun RatioShape(label: String, aspect: Double?, selected: Boolean, onClick: () -> Unit) {
+    val tint by animateColorAsState(if (selected) Palette.accent else Palette.textSecondary, label = "ratio")
+    PressScale(onClick, Modifier.semantics { this.selected = selected }) { m ->
+        Column(m.width(52.dp).padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Canvas(Modifier.size(36.dp)) {
+                val a = (aspect ?: 1.0).toFloat()
+                val side = size.minDimension * 0.86f
+                val w = if (a >= 1) side else side * a; val h = if (a >= 1) side / a else side
+                val tl = Offset((size.width - w) / 2, (size.height - h) / 2)
+                val corner = CornerRadius(4.dp.toPx())
+                if (selected) drawRoundRect(Palette.accent.copy(alpha = 0.25f), tl, Size(w, h), corner)
+                drawRoundRect(tint, tl, Size(w, h), corner, style = Stroke(2.dp.toPx(),
+                    pathEffect = if (aspect == null) PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())) else null))
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(label, style = Type.caption, color = tint)
         }
     }
 }
@@ -160,8 +246,6 @@ private fun centred(srcAspect: Double, aspect: Double): Crop =
     if (aspect < srcAspect) { val w = aspect / srcAspect; Crop((1 - w) / 2, 0.0, (1 + w) / 2, 1.0) }
     else { val h = srcAspect / aspect; Crop(0.0, (1 - h) / 2, 1.0, (1 + h) / 2) }
 
-private fun near(a: Crop, b: Crop) = listOf(a.left - b.left, a.top - b.top, a.right - b.right, a.bottom - b.bottom).all { kotlin.math.abs(it) < 0.005 }
-private fun pctOf(d: Double) = "${(d * 100).roundToInt()}%"
 
 /** Audio fades of a clip, overlay or the music, shown under its volume. */
 @Composable
@@ -219,7 +303,7 @@ fun SilencesSheet(model: EditorModel, onDone: () -> Unit) {
         Text("${threshold.roundToInt()} dB", style = Type.caption.copy(fontFeatureSettings = "tnum"))
     }
     Slider(threshold, { threshold = it }, valueRange = -50f..-20f, colors = sliderColors)
-    Chip(stringResource(Res.string.silences_fillers), fillers, { fillers = !fillers })
+    ToggleRow(stringResource(Res.string.silences_fillers), fillers, { fillers = it })
     Spacer(Modifier.height(16.dp))
     PrimaryButton(stringResource(Res.string.silences_run), {
         model.runTool(ToolRequest(ToolKind.CutSilences, factor = threshold.roundToInt().toDouble(), fillers = fillers)); onDone()
@@ -231,12 +315,12 @@ fun SilencesSheet(model: EditorModel, onDone: () -> Unit) {
 fun SlowMotionSheet(model: EditorModel, clip: Clip, onDone: () -> Unit) {
     SheetTitle(stringResource(Res.string.slowmo_title))
     Text(stringResource(Res.string.slowmo_body), style = Type.body.copy(color = Palette.textSecondary))
+    Spacer(Modifier.height(12.dp))
+    var factor by remember { mutableStateOf(2.0) }
+    ChipRow { listOf(2.0, 4.0).forEach { f -> Chip(formatSpeed(1 / f), factor == f, { factor = f }) } }
     Spacer(Modifier.height(16.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(2.0, 4.0).forEach { f ->
-            PrimaryButton("${formatSpeed(1 / f)}", { model.runTool(ToolRequest(ToolKind.SlowMotion, clipId = clip.id, factor = f)); onDone() }, Modifier.weight(1f))
-        }
-    }
+    PrimaryButton(stringResource(Res.string.slowmo_run), { model.runTool(ToolRequest(ToolKind.SlowMotion, clipId = clip.id, factor = factor)); onDone() },
+        Modifier.fillMaxWidth(), icon = Icons.SlowMo)
 }
 
 /** Text style: outline, box, capitals, bold; captions show their presets too. */
@@ -250,7 +334,7 @@ fun TextStyleControls(model: EditorModel, t: TextItem) {
         Chip(stringResource(Res.string.text_bold), s.bold, { set { it.copy(bold = !it.bold) } })
         Chip(stringResource(Res.string.text_outline), s.outline != null, { set { it.copy(outline = if (it.outline == null) "#000000" else null) } })
         Chip(stringResource(Res.string.text_box), s.background != null, { set { it.copy(background = if (it.background == null) "#000000B3" else null) } })
-        Chip("AA", s.uppercase, { set { it.copy(uppercase = !it.uppercase) } })
+        Chip(stringResource(Res.string.text_caps), s.uppercase, { set { it.copy(uppercase = !it.uppercase) } })
     }
 }
 

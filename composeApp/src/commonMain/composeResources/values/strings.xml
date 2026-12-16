@@ -161,4 +161,8 @@
     <string name="reach_remote">Remote</string>
     <string name="reach_offline">Offline</string>
     <string name="settings_about">Clapchat %1$s · Apache-2.0 · a mobile companion for OpenChatCut</string>
+    <string name="crop_free">Free</string>
+    <string name="crop_area">Crop area: drag a corner or a side to cut, drag inside to move</string>
+    <string name="slowmo_run">Make it slow</string>
+    <string name="text_caps">Capitals</string>
 </resources>

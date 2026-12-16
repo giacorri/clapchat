@@ -2,7 +2,12 @@ package app.clapchat.app.ui
 
 import org.jetbrains.compose.resources.stringResource
 import app.clapchat.app.generated.*
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,19 +20,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +58,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -115,15 +127,49 @@ fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: 
     }
 }
 
+/**
+ * A choice. Unpicked it is a visible button ([Palette.control]); picked it fills with the accent and
+ * shows a check, so the state never rests on colour alone.
+ */
 @Composable
 fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
-    val bg by androidx.compose.animation.animateColorAsState(if (selected) Palette.accent else Palette.surfaceRaised, label = "chip")
+    val bg by androidx.compose.animation.animateColorAsState(if (selected) Palette.accent else Palette.control, label = "chip")
     val fg by androidx.compose.animation.animateColorAsState(if (selected) Palette.onAccent else Palette.text, label = "chipText")
-    PressScale(onClick, modifier) { m ->
-        Row(m.clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            icon?.let { Icon(it, null, tint = fg, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)) }
-            Text(text, style = Type.label, color = fg)
+    PressScale(onClick, modifier.semantics { this.selected = selected }) { m ->
+        Row(
+            m.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val shown = icon ?: if (selected) Icons.Check else null
+            AnimatedVisibility(shown != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                Row {
+                    Icon(shown ?: Icons.Check, null, tint = fg, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
+            Text(text, style = Type.label, color = fg, maxLines = 1)
         }
+    }
+}
+
+/** An on/off option: a real switch with a check in its thumb, the whole row is the target. */
+@Composable
+fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+            .toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = Type.body, modifier = Modifier.weight(1f).padding(end = 12.dp))
+        Switch(
+            checked, onCheckedChange = null,
+            thumbContent = { if (checked) Icon(Icons.Check, null, Modifier.size(SwitchDefaults.IconSize)) },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Palette.onAccent, checkedIconColor = Palette.accent, checkedTrackColor = Palette.accent,
+                checkedBorderColor = Palette.accent,
+                uncheckedThumbColor = Palette.textSecondary, uncheckedTrackColor = Palette.control, uncheckedBorderColor = Palette.textSecondary,
+            ),
+        )
     }
 }
 
