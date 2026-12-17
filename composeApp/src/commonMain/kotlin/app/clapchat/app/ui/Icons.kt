@@ -160,6 +160,39 @@ object Icons {
     /** Extract audio: the clip above, its sound dropping out of it as a wave. */
     val ExtractAudio = icon("extract-audio", "S" + rr(3f, 3f, 18f, 7f, 2f), rr(3f, 3f, 18f, 7f, 2f), "M12 10v3.5M10 11.8l2 2 2-2",
         "M3 18h2.5l1.5-2.5 2 5 2-6 2 6 2-4 1.5 1.5H21")
+    /** The Audio tools: a sound's wave in a rounded frame. */
+    val Audio = icon("audio", "S" + rr(3f, 5f, 18f, 14f, 3f), rr(3f, 5f, 18f, 14f, 3f), "M7.5 11v2M10 9v6M12.5 7.5v9M15 10v4M17.5 11.2v1.6")
+    /** A sound effect: a short burst and the sound leaving it. */
+    val SoundEffect = icon("sound-effect", "S" + circle(8.5f, 12f, 2.8f), circle(8.5f, 12f, 2.8f),
+        "M8.5 4.5v2M8.5 17.5v2M2.5 12H4M4.3 7.8l1.2 1.2M4.3 16.2l1.2-1.2M12.7 7.8l-1.2 1.2M12.7 16.2l-1.2-1.2",
+        "M16 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12")
+    /** A file from the phone: the phone with a note on its screen. */
+    val FromPhone = icon("from-phone", "S" + rr(6.5f, 2.5f, 11f, 19f, 2.5f), rr(6.5f, 2.5f, 11f, 19f, 2.5f),
+        "M11.5 14.5V8.5l3-1", circle(10.3f, 14.5f, 1.3f))
+    /** Music that steps down under a voice: a note and the level going down beside it. */
+    val Duck = icon("duck", "M8.5 17.5V6l6-1.5v3", "S" + circle(6f, 17.5f, 2.5f), circle(6f, 17.5f, 2.5f), "M18.5 9v10M15.5 16l3 3 3-3")
+    // Moods of the library's music, each drawn as what it feels like.
+    val Upbeat = icon("upbeat", "SM13 2.5L5 13.5h6l-1 8 8-11h-6z", "M13 2.5L5 13.5h6l-1 8 8-11h-6z")
+    val Chill = icon("chill", "M3 9.5q2.25-3 4.5 0t4.5 0t4.5 0t4.5 0", "M3 15q2.25-3 4.5 0t4.5 0t4.5 0t4.5 0")
+    val Happy = icon("happy", "S" + circle(12f, 12f, 9f), circle(12f, 12f, 9f), "M9 9.8v.6M15 9.8v.6", "M8.3 13.8a4.2 4.2 0 0 0 7.4 0")
+    val Epic = icon("epic", "SM2.5 19.5l6.5-11 4 6.5 2.5-3.5 6 8z", "M2.5 19.5l6.5-11 4 6.5 2.5-3.5 6 8z", "M9 8.5V4l3 1.2-3 1.2")
+    val Dreamy = icon("dreamy", "SM14 3.5a8.5 8.5 0 1 0 6.5 12.5a7 7 0 0 1-6.5-12.5z", "M14 3.5a8.5 8.5 0 1 0 6.5 12.5a7 7 0 0 1-6.5-12.5z", "M19 3.5v3M17.5 5h3")
+    val Funky = icon("funky", "SM11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8z", "M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8z", "M18.5 15.5v5M16 18h5")
+    val Emotional = icon("emotional", "SM12 20s-7.5-4.6-7.5-10a4.2 4.2 0 0 1 7.5-2.6A4.2 4.2 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z",
+        "M12 20s-7.5-4.6-7.5-10a4.2 4.2 0 0 1 7.5-2.6A4.2 4.2 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z")
+    val Suspense = icon("suspense", "SM2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z",
+        "M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z", circle(12f, 12f, 2.5f))
+    // Families of the library's sound effects.
+    val Whoosh = icon("whoosh", "M3 8.5h10a2.5 2.5 0 1 0-2.5-2.5", "M3 12.5h14.5a2.5 2.5 0 1 1-2.5 2.5", "M3 16.5h7")
+    val Pop = icon("pop", "S" + circle(12f, 12f, 3.5f), circle(12f, 12f, 3.5f),
+        "M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8")
+    val Click = icon("click", "SM6 3.5l12 7.5-5.2 1.3 3.2 6-2.4 1.2-3.2-6L6.5 16.5z", "M6 3.5l12 7.5-5.2 1.3 3.2 6-2.4 1.2-3.2-6L6.5 16.5z")
+    val Bell = icon("bell", "SM6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z", "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z", "M10 20.5a2 2 0 0 0 4 0")
+    val Crowd = icon("crowd", "S" + circle(12f, 7.5f, 2.8f), circle(12f, 7.5f, 2.8f), circle(5.5f, 10f, 2.2f), circle(18.5f, 10f, 2.2f),
+        "M7 19.5a5 5 0 0 1 10 0M1.8 18.5a3.8 3.8 0 0 1 5.5-3.3M22.2 18.5a3.8 3.8 0 0 0-5.5-3.3")
+    val Impact = icon("impact", "SM12 2.5l2.2 5 5.3-1.8-2.4 5 4.4 2.8-5.3 1 .8 5.5-5-3.2-5 3.2.8-5.5-5.3-1 4.4-2.8-2.4-5 5.3 1.8z",
+        "M12 2.5l2.2 5 5.3-1.8-2.4 5 4.4 2.8-5.3 1 .8 5.5-5-3.2-5 3.2.8-5.5-5.3-1 4.4-2.8-2.4-5 5.3 1.8z")
+    val Tech = icon("tech", "S" + rr(3f, 6f, 18f, 12f, 2.5f), rr(3f, 6f, 18f, 12f, 2.5f), "M7 10h4M14 10h3M7 14h2M12 14h5")
     val Mic = icon("mic", "S" + rr(9f, 3f, 6f, 11f, 3f), rr(9f, 3f, 6f, 11f, 3f), "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6")
     val Send = icon("send", "M12 19V5M6 11l6-6 6 6")
     val Stop = icon("stop", "F" + rr(6.5f, 6.5f, 11f, 11f, 2.5f))

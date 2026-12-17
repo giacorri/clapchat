@@ -15,6 +15,7 @@ import app.clapchat.server.backend.NoBackend
 import app.clapchat.server.backend.OpenChatCutBackend
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.ApiPaths
+import app.clapchat.shared.api.LibraryList
 import app.clapchat.shared.api.CreateUpload
 import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportRequest
@@ -56,6 +57,7 @@ import io.ktor.server.request.receiveStream
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
@@ -85,6 +87,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     val store = Store(config)
     val media = Media(config)
     val assets = AssetService(config, store, media)
+    val library = Library(store, assets)
     val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 120_000; connectTimeoutMillis = 10_000 }
         expectSuccess = false
@@ -201,6 +204,14 @@ fun Application.clapchat(s: Services) {
                 val file = s.assets.waveform(call.id()) ?: throw notFound("Waveform")
                 call.respond(LocalPathContent(file, ContentType.Application.OctetStream))
             }
+
+            // --- the built-in library of music and sound effects
+            get(ApiPaths.LIBRARY) { call.respond(LibraryList(s.library.items())) }
+            get("${ApiPaths.LIBRARY}/{id}/audio") {
+                val bytes = s.library.bytes(call.id()) ?: throw notFound("Library item")
+                call.respondBytes(bytes, ContentType.parse("audio/mp4"))
+            }
+            post("${ApiPaths.LIBRARY}/{id}/asset") { call.respond(s.library.asset(call.id()) ?: throw notFound("Library item")) }
 
             // --- exports
             post("${ApiPaths.PROJECTS}/{id}/exports") {

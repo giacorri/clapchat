@@ -53,6 +53,10 @@ the phone plays a 1.5 kHz beep, takes a clip's sound out, exports and copies the
 must sit where the take was placed and the extracted tone must be as loud as the kept one. Grant the microphone
 first (`pm grant <app id> android.permission.RECORD_AUDIO`).
 
+`CC_AUDIO_01_CC_AUDIO_02_CC_AUDIO_10_libraryMusicAndEffectExportAndStepDownUnderAVoice` adds library music and a sound
+effect from the phone, a 1.5 kHz tone as a voice-over at 3 s, exports and copies the video to `audio-library.mp4`: the
+music must drop by about 10 dB while the tone plays and come back after it, the effect must sound at 1 s.
+
 `CC_OVER_03_textFontsExportFromThePhone` makes three texts in three fonts on the phone, exports them through the
 server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
 frame; `-e keepProject true` leaves its project in the app to look at.

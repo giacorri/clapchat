@@ -6,6 +6,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.TimelineOps
 import kotlinx.coroutines.runBlocking
@@ -239,6 +240,78 @@ class PhoneEndToEndTest {
             file.delete()
             scenario.close()
         }
+    }
+
+    /**
+     * Library music and a sound effect added from the phone, with a voice (a 1.5 kHz tone written on the phone and
+     * added as a take) over the music, exported through the server. The video is copied to the app's external files
+     * (audio-library.mp4) to measure on the computer: the music must step down by [app.clapchat.shared.model.Limits.DUCK_LEVEL]
+     * under the voice and come back after it, the effect must sound at its place.
+     */
+    @Test fun CC_AUDIO_01_CC_AUDIO_02_CC_AUDIO_10_libraryMusicAndEffectExportAndStepDownUnderAVoice() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+
+        val file = File(target.cacheDir, "e2e-clip.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("e2e-clip.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val media = LocalMedia(Uri.fromFile(file).toString(), "e2e-clip.mp4", "video/mp4", file.length(), MediaKind.Video, 3_000_000, 320, 568, true)
+        val tone = File(target.cacheDir, "e2e-voice.wav").also { writeTone(it, 1500.0, 1_500) }
+        val project = app.newProject("Audio library ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        try {
+            editor.addMedia(listOf(media, media), null)
+            editor.project.assets.forEach { a -> waitFor(120_000, "upload of ${a.name}") { platform.uploads.value[a.id]?.done == true } }
+            // The clips' own tone off, so only the library and the voice are heard.
+            TimelineOps.clips(editor.project).forEach { c -> editor.edit { TimelineOps.setMuted(it, c.id, true) } }
+
+            val library = runBlocking { app.client()!!.library() }
+            val music = library.first { it.id == "music-chill-lofi" }
+            val whoosh = library.first { it.id == "sfx-whoosh" }
+            var failed: String? = null
+            editor.addLibrary(music, 0) { failed = it }
+            waitFor(60_000, "library music") { failed != null || TimelineOps.sounds(editor.project).size == 1 }
+            editor.addLibrary(whoosh, 1_000_000) { failed = it }
+            waitFor(60_000, "library effect") { failed != null || TimelineOps.sounds(editor.project).size == 2 }
+            assertEquals(null, failed)
+            val voiceId = editor.addVoiceTake(VoiceTake(Uri.fromFile(tone).toString(), tone.length(), 1_500_000, "audio/wav"), 3_000_000)
+            waitFor(120_000, "upload of the voice") { platform.uploads.value[voiceId]?.done == true }
+            val sounds = TimelineOps.sounds(editor.project)
+            assertEquals(listOf(AudioRole.Music, AudioRole.Effect, AudioRole.Voice).sorted(),
+                sounds.map { it.role }.sorted())
+            assertTrue(sounds.first { it.role == AudioRole.Music }.duckUnderVoice)
+
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val out = File(target.getExternalFilesDir(null), "audio-library.mp4")
+            target.contentResolver.openInputStream(Uri.parse(saved.uri))!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+            assertTrue(out.length() > 10_000, "the saved video is ${out.length()} bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
+            if (args.getString("keepProject") != "true") app.deleteProject(project.id)
+            file.delete()
+            tone.delete()
+            scenario.close()
+        }
+    }
+
+    /** A mono 16-bit WAV of a sine at [hz], for [ms], at half scale. */
+    private fun writeTone(f: File, hz: Double, ms: Int) {
+        val rate = 48_000
+        val n = rate * ms / 1000
+        val data = java.nio.ByteBuffer.allocate(44 + n * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        data.put("RIFF".toByteArray()).putInt(36 + n * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(n * 2)
+        repeat(n) { i -> data.putShort((kotlin.math.sin(2 * Math.PI * hz * i / rate) * 0.5 * Short.MAX_VALUE).toInt().toShort()) }
+        f.writeBytes(data.array())
     }
 
     /** A sine at [hz] from the phone's speaker, for [ms], so the microphone has something unmistakable to hear. */

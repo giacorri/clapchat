@@ -20,7 +20,8 @@ filters and basic colour (brightness, contrast, saturation, warmth) · picture a
 presets (social, smooth 60 fps, YouTube, small, size target) · several server addresses with automatic
 switching · automatic captions with word timing (local Whisper) and styled presets · cut silences and
 filler words · audio noise reduction · smooth slow motion with generated frames (GPU) · subject-follow
-reframe from horizontal to vertical.
+reframe from horizontal to vertical · several audio rows with music and sound effects from a built-in CC0
+library, voice-over, extract audio, waveforms on every lane and music that steps down under voice-overs.
 
 Still open from the 0.2 list: stickers and shapes · 4K export
 (OpenChatCut renders up to 1080p).

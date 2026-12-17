@@ -26,6 +26,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -99,6 +100,15 @@ class ClapchatClient(
     }.ok()
 
     suspend fun asset(id: String): Asset = http.get(ApiPaths.asset(id).drop(1)) { bearerAuth(token) }.ok()
+
+    /** The built-in music and sound effects; empty on a server from before the library. */
+    suspend fun library(): List<LibraryItem> {
+        val resp = http.get(ApiPaths.LIBRARY.drop(1)) { bearerAuth(token) }
+        return if (resp.status == HttpStatusCode.NotFound) emptyList() else resp.ok<LibraryList>().items
+    }
+
+    /** Makes library piece [id] an asset (the server reuses it on later calls). */
+    suspend fun libraryAsset(id: String): Asset = http.post(ApiPaths.libraryAsset(id).drop(1)) { bearerAuth(token) }.ok()
 
     /** Raw bytes of a server path (thumbnails, filmstrips), or null when it is not there yet. */
     suspend fun bytes(path: String): ByteArray? {

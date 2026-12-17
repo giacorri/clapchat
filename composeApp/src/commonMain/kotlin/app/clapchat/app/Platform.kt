@@ -80,6 +80,9 @@ interface Platform {
     /** The video player for previews. */
     fun createPlayer(): PreviewPlayer
 
+    /** Plays a library sound once to listen to it before adding it; null where this phone cannot. */
+    fun createListener(): Listener? = null
+
     /** Records voice messages for the agent; null where this phone cannot, and the mic button is hidden. */
     val voice: VoiceRecorder? get() = null
 
@@ -110,6 +113,17 @@ interface VoiceRecorder {
 
     /** Stops the take and keeps it on the phone; null when nothing usable was recorded. */
     fun stopTake(): VoiceTake? = null
+}
+
+/** One sound at a time, played to the end once; a new [play] stops the one before. */
+interface Listener {
+    /** The id of what plays now, or null. */
+    val playing: StateFlow<String?>
+    /** How far it has played, 0..1. */
+    val progress: StateFlow<Float>
+    fun play(id: String, source: MediaSource)
+    fun stop()
+    fun release()
 }
 
 /** A voice-over take kept on the phone until it is uploaded: a file uri, its size and length. */

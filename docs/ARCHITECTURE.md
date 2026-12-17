@@ -13,9 +13,17 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
 
 - A project has **tracks**; the main video track holds **clips** in order, `overlay-N` tracks hold one
   picture-in-picture layer each, the `text` track holds text items, `captions` the automatic captions,
-  the `music` track one audio item, `sound-N` tracks one sound each: a voice-over take or the sound taken out
-  of a clip (`AudioItem.role`; the clip is muted and the sound points at the clip's own file). The app packs
-  sounds into as few rows as never overlap (`TimelineOps.soundRows`).
+  the `music` track one audio item (documents from before the library), and each `sound-N` track is a row of
+  sounds that never overlap: music and sound effects from the library or the phone, voice-over takes and the
+  sound taken out of a clip (`AudioItem.role`; the clip is muted and the sound points at the clip's own file).
+  A new sound takes the first row with room; a sound dragged to a full place opens a row there; an empty row goes
+  (`TimelineOps.addAudio`, `moveSoundToRow`, `settleSound`). Schema 4 documents had one sound per track and are
+  packed into rows on reading.
+- How loud a sound is at each moment (volume, fades, music stepping down under voice-overs) is one shared
+  function, `SoundMix`: the preview samples `gainAt`, the export sends `duckCurve` as volume keyframes.
+- The built-in **library** of music and sound effects ships inside the server (`server/src/main/resources/library`,
+  CC0 or public domain, sources and licences in its `LICENSES.md`); `GET /library` lists it, `GET /library/{id}/audio`
+  plays a piece, `POST /library/{id}/asset` makes it an ordinary asset (`lib-<id>`) the first time a project uses it.
 - Server tools (captions, silences, slow motion, reverse, freeze, denoise, reframe) return a `ToolResult`;
   `TimelineOps.applyTool` turns it into one ordinary, undoable edit. Files they make are new assets whose
   `origin` says what they came from.
@@ -37,7 +45,8 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    conflict adopts the server version. The app polls the project, so edits made by agents appear live and can
    be undone.
 5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied; music
-   plays on a second player kept in sync, each sound on a player of its own readied just before it starts.
+   plays on a second player kept in sync, each sound on a player of its own readied just before it starts, its
+   level set at every tick from `SoundMix` so fades and steps under voices sound as they will in the export.
    Voice-over takes are recorded on the phone and upload like any picked file. Nothing is encoded on the phone.
 6. **Export**: the server queues one export at a time and hands the timeline to the editing backend, then the
    app downloads the MP4 into the gallery (`Movies/Clapchat`).

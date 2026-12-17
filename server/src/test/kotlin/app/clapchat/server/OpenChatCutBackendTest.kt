@@ -40,6 +40,9 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.double
+import kotlin.math.roundToInt
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -144,6 +147,28 @@ class OpenChatCutBackendTest {
         assertEquals(0.5, sped["volume"]!!.jsonPrimitive.doubleOrNull)
         val mutedClip = fake.updates.filter { it["type"]?.jsonPrimitive?.contentOrNull == "video" }[1]
         assertEquals(0.0, mutedClip["volume"]!!.jsonPrimitive.doubleOrNull, "the clip itself is silent: its sound plays once")
+    }
+
+    @Test fun CC_AUDIO_10_musicUnderAVoiceStepsDownWithVolumeKeyframes() = runBlocking {
+        val a = phoneClip("d1")
+        val songFile = dir.resolve("song.m4a")
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", songFile.toString())
+        val song = RenderAsset(Asset("song", "song.m4a", MediaKind.Audio, songFile.fileSize(), AssetState.Ready, 2_000_000, 0, 0, true), songFile, "m4a")
+        val voiceFile = dir.resolve("vd.m4a")
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=300:duration=0.6", "-c:a", "aac", voiceFile.toString())
+        val voice = RenderAsset(Asset("vd", "voice.m4a", MediaKind.Audio, voiceFile.fileSize(), AssetState.Ready, 600_000, 0, 0, true), voiceFile, "m4a")
+        var p = project(a)
+        p = TimelineOps.addAudio(p, AssetRef("song", "song.m4a", MediaKind.Audio, 2_000_000, hasAudio = true), 0, app.clapchat.shared.model.AudioRole.Music) { "m" }
+        p = TimelineOps.setVolume(p, "m", 0.8)
+        p = TimelineOps.addVoice(p, AssetRef("vd", "voice.m4a", MediaKind.Audio, 600_000, hasAudio = true), 900_000) { "v" }
+        backend.render(request(p, a, song, voice)) { }
+
+        val music = fake.updates.single { it["type"]?.jsonPrimitive?.contentOrNull == "audio" && it["keyframes"] != null }
+        val keys = music["keyframes"]!!.jsonObject["volume"]!!.jsonArray.map { it.jsonObject }
+        val curve = app.clapchat.shared.model.SoundMix.duckCurve(p, TimelineOps.sounds(p).first { it.id == "m" })
+        assertEquals(curve.map { (at, _) -> (at * p.fps / 1_000_000.0).roundToInt() }, keys.map { it["frame"]!!.jsonPrimitive.int }, "the same points as the preview's curve")
+        assertEquals(curve.map { it.second }, keys.map { it["value"]!!.jsonPrimitive.double })
+        assertTrue(fake.updates.none { it["type"]?.jsonPrimitive?.contentOrNull == "audio" && it["keyframes"] != null && it !== music }, "the voice itself is not ducked")
     }
 
     @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {

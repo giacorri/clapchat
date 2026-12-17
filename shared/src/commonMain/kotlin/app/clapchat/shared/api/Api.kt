@@ -19,6 +19,8 @@ object ApiPaths {
     const val UPLOADS = "$BASE/uploads"
     const val ASSETS = "$BASE/assets"
     const val EXPORTS = "$BASE/exports"
+    /** GET: the built-in music and sound effects, [LibraryItem]s. */
+    const val LIBRARY = "$BASE/library"
     const val MCP = "/mcp"
 
     fun project(id: String) = "$PROJECTS/$id"
@@ -34,6 +36,10 @@ object ApiPaths {
     fun projectTools(id: String) = "$PROJECTS/$id/tools"
     fun tool(id: String) = "$TOOLS/$id"
     fun export(id: String) = "$EXPORTS/$id"
+    /** GET: a library sound itself, to listen to before adding it. */
+    fun libraryAudio(id: String) = "$LIBRARY/$id/audio"
+    /** POST: makes a library sound an asset (once; later calls return the same one) and returns its [Asset]. */
+    fun libraryAsset(id: String) = "$LIBRARY/$id/asset"
     fun exportFile(id: String) = "$EXPORTS/$id/file"
     /** GET: the project's chat and agent status. */
     fun projectAgent(id: String) = "$PROJECTS/$id/agent"
@@ -108,6 +114,26 @@ data class Asset(
     val hasAudio: Boolean = false,
     val error: String? = null,
 )
+
+/** A piece of the built-in library: free to use (CC0), with where it came from. */
+@Serializable
+data class LibraryItem(
+    val id: String,
+    val title: String,
+    val kind: LibraryKind,
+    /** A mood for music (Upbeat, Chill…), a family for effects (Whoosh, Pop…). */
+    val category: String,
+    val durationUs: Long,
+    val author: String,
+    val license: String,
+    val source: String,
+)
+
+@Serializable
+enum class LibraryKind { @SerialName("music") Music, @SerialName("effect") Effect }
+
+@Serializable
+data class LibraryList(val items: List<LibraryItem>)
 
 @Serializable
 data class CreateUpload(

@@ -32,8 +32,11 @@ data class Project(
          * 2: crop, canvas blur, overlays, text styles, derived assets, filter and audio-fade effects.
          * 3: a font per text ([TextStyle.fontFamily]).
          * 4: voice-overs and audio taken out of clips on `sound-N` tracks ([AudioItem.role], [AudioItem.speed]).
+         * 5: a `sound-N` track is a row that holds any number of sounds that do not overlap (older documents had one
+         *    sound per track and are packed into rows on reading); sound effects ([AudioRole.Effect]) and music that
+         *    steps down under a voice ([AudioItem.duckUnderVoice]).
          */
-        const val SCHEMA = 4
+        const val SCHEMA = 5
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -206,6 +209,8 @@ data class AudioItem(
     /** Playback speed; audio taken out of a sped-up clip keeps the clip's speed so it stays in sync. */
     val speed: Double = 1.0,
     val role: AudioRole = AudioRole.Music,
+    /** Steps down to [Limits.DUCK_LEVEL] of its volume while a voice-over plays over it. */
+    val duckUnderVoice: Boolean = false,
 ) : Item {
     val sourceDurationUs: Long get() = sourceOutUs - sourceInUs
     val durationUs: Long get() = (sourceDurationUs / speed).toLong()
@@ -217,6 +222,7 @@ enum class AudioRole {
     @SerialName("music") Music,
     @SerialName("voice") Voice,
     @SerialName("extracted") Extracted,
+    @SerialName("effect") Effect,
 }
 
 @Serializable

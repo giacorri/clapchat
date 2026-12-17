@@ -226,6 +226,30 @@ class ServerTest {
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/song/proxy") { bearerAuth(token) }.status)
     }
 
+    @Test fun CC_AUDIO_01_CC_AUDIO_02_theLibraryListsPlaysAndBecomesAnAssetOnce() = withServer { api, dir ->
+        val items = api.library()
+        assertEquals(8, items.count { it.kind == app.clapchat.shared.api.LibraryKind.Music }, "one piece per mood")
+        assertEquals(20, items.count { it.kind == app.clapchat.shared.api.LibraryKind.Effect })
+        assertTrue(items.all { it.license == "CC0 1.0" || it.license == "Public domain" }, "only sounds anyone may use")
+        assertTrue(items.all { it.source.isNotBlank() && it.author.isNotBlank() })
+        val licences = javaClass.classLoader.getResource("library/LICENSES.md")!!.readText()
+        items.forEach { assertContains(licences, it.id) }
+
+        val song = items.first { it.kind == app.clapchat.shared.api.LibraryKind.Music }
+        val heard = client.get("/api/v1/library/${song.id}/audio") { bearerAuth(token) }
+        assertEquals(HttpStatusCode.OK, heard.status)
+        assertTrue(heard.readRawBytes().size > 100_000)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/library/nope/audio") { bearerAuth(token) }.status)
+
+        val asset = api.libraryAsset(song.id)
+        assertEquals("lib-${song.id}", asset.id)
+        assertEquals(AssetState.Ready, asset.state, asset.error)
+        assertEquals(app.clapchat.shared.model.MediaKind.Audio, asset.kind)
+        assertTrue(abs(asset.durationUs - song.durationUs) < 100_000, "${asset.durationUs} vs ${song.durationUs}")
+        assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/${asset.id}/waveform") { bearerAuth(token) }.status)
+        assertEquals(asset, api.libraryAsset(song.id), "the second use finds the same asset")
+    }
+
     @Test fun exportRefusesAFileTheServerCouldNotRead() = withServer { api, _ ->
         val junk = ByteArray(2048) { 7 }
         val up = api.createUpload(CreateUpload("bad", "broken.mp4", junk.size.toLong(), "video/mp4"))

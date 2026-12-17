@@ -51,6 +51,7 @@ import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.SoundMix
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -264,9 +265,26 @@ class ExoPreviewPlayer internal constructor(
                 syncMusic(video.isPlaying)
             } else music.clearMediaItems()
         }
-        music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat() * projectLevel
+        curves = (listOfNotNull(m) + TimelineOps.sounds(project)).associate { it.id to SoundMix.duckCurve(project, it) }
+        applyLevels()
         setSounds(project, sources)
     }
+
+    /** Each sound's steps under voices, worked out once per timeline ([SoundMix.duckCurve]). */
+    private var curves: Map<String, List<Pair<Long, Double>>> = emptyMap()
+
+    /**
+     * Volume, fades and steps under voices at the playhead, the same curve the export renders ([SoundMix.gainAt]);
+     * set at every tick, so a fade glides instead of jumping. A player stops at 1, so a sound above 100% plays at 100%.
+     */
+    private fun applyLevels() {
+        val at = _position.value
+        project?.let { TimelineOps.music(it) }?.let { m -> music.volume = level(m, at - m.startUs) } ?: run { music.volume = 0f }
+        sounds.values.forEach { it.player.volume = level(it.item, at - it.item.startUs) }
+    }
+
+    private fun level(a: AudioItem, localUs: Long): Float =
+        min(1.0, SoundMix.gainAt(a, curves[a.id].orEmpty(), localUs.coerceIn(0, a.durationUs))).toFloat() * projectLevel
 
     private fun setSounds(project: Project, sources: (String) -> MediaSource?) {
         val items = TimelineOps.sounds(project).associateBy { it.id }
@@ -287,7 +305,7 @@ class ExoPreviewPlayer internal constructor(
                         .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(s.sourceInUs / 1000).setEndPositionMs(s.sourceOutUs / 1000).build()).build()))
                 }
             }
-            slot.player.volume = if (s.muted) 0f else min(1.0, s.volume).toFloat() * projectLevel
+            slot.player.volume = level(s, _position.value - s.startUs)
             slot.player.playbackParameters = PlaybackParameters(s.speed.toFloat())
         }
         syncSounds(video.isPlaying, reseek = true)
@@ -296,11 +314,7 @@ class ExoPreviewPlayer internal constructor(
     override fun setProjectLevel(level: Float) {
         projectLevel = level.coerceIn(0f, 1f)
         applyClipParams()
-        project?.let { p ->
-            val m = TimelineOps.music(p)
-            music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat() * projectLevel
-        }
-        sounds.values.forEach { it.player.volume = if (it.item.muted) 0f else min(1.0, it.item.volume).toFloat() * projectLevel }
+        applyLevels()
     }
 
     /**
@@ -389,6 +403,7 @@ class ExoPreviewPlayer internal constructor(
                 updatePosition()
                 // Sounds start and stop on time at every tick; drift is checked a few times a second.
                 syncSounds(true, checkDrift = tick++ % SOUND_DRIFT_EVERY == 0)
+                applyLevels()
                 delay(16)
             }
         }
@@ -424,6 +439,7 @@ class ExoPreviewPlayer internal constructor(
         applyClipParams()
         syncMusic(video.isPlaying)
         syncSounds(video.isPlaying, reseek = true)
+        applyLevels()
     }
 
     private fun syncMusic(play: Boolean) {

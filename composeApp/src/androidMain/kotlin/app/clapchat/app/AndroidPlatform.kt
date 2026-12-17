@@ -277,4 +277,6 @@ class AndroidPlatform(
     }
 
     override fun createPlayer(): PreviewPlayer = ExoPreviewPlayer(context)
+
+    override fun createListener(): Listener = AndroidListener(context)
 }

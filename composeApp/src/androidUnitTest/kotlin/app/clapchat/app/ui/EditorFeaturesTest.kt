@@ -14,6 +14,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.filterToOne
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
@@ -343,12 +347,131 @@ class EditorFeaturesTest {
 
     // --- 4. Audio
 
-    @Test fun CC_AUDIO_01_addMusicOnTheTimelinePicksASongFromTheDevice() = with(editor()) {
-        platform.nextPick = listOf(Fixtures.media("song.m4a", MediaKind.Audio, seconds = 60))
-        timeline().performTouchInput { click(Offset(40f * density, laneY(0))) }
-        assertEquals(setOf(MediaKind.Audio), platform.pickRequests.single())
-        val music = assertNotNull(TimelineOps.music(project))
-        assertEquals(TimelineOps.totalDurationUs(project), music.durationUs)
+    private fun editorWith(server: FakeServer, change: (app.clapchat.shared.model.Project) -> app.clapchat.shared.model.Project): EditorRobot {
+        val project = change(Fixtures.threeClips())
+        server.projects[project.id] = project
+        val robot = EditorRobot(rule, FakePlatform(server), project.id)
+        robot.connect()
+        robot.open(project)
+        return robot
+    }
+
+    @Test fun CC_AUDIO_01_theAudioToolHoldsMusicEffectsVoiceOverAndExtract() = with(editor()) {
+        tool("Audio")
+        listOf("Music", "Sound effects", "Voice-over", "Extract audio").forEach { rule.onNodeWithText(it).assertIsDisplayed() }
+        // Extract works on the clip under the playhead.
+        tool("Extract audio")
+        assertEquals(AudioRole.Extracted, TimelineOps.sounds(project).single().role)
+        assertTrue(clips()[0].muted)
+    }
+
+    @Test fun CC_AUDIO_01_libraryMusicIsHeardThenAddedAtThePlayhead() {
+        val server = FakeServer()
+        with(editor(server)) {
+            scrubBy(-2 * pxPerSecond, y = 5f)
+            val at = platform.players.last().positionUs.value
+            tool("Audio"); tool("Music")
+            rule.onNodeWithText("Sunny steps").assertIsDisplayed()
+            rule.onNodeWithText("Every piece is free to use in your videos (CC0 or public domain). Sources and authors ship with the server.").performScrollTo().assertIsDisplayed()
+            // A mood narrows the list; the last one picked is remembered.
+            rule.onNodeWithText("Chill").performClick()
+            rule.onNodeWithText("Low tide").assertIsDisplayed()
+            assertTrue(rule.onAllNodes(hasText("Sunny steps")).fetchSemanticsNodes().isEmpty())
+            rule.onNodeWithText("All").performClick()
+            rule.onNodeWithTag(TestTags.libraryRow("music-upbeat-sunny")).onChildren().filterToOne(hasContentDescription("Listen")).performClick()
+            assertEquals(listOf("music-upbeat-sunny"), platform.listener.played)
+            rule.onNodeWithTag(TestTags.libraryAdd("music-upbeat-sunny")).performClick()
+            awaitProject { TimelineOps.sounds(it).isNotEmpty() }
+            val m = TimelineOps.sounds(project).single()
+            assertEquals("lib-music-upbeat-sunny", m.assetId)
+            assertEquals(AudioRole.Music, m.role)
+            assertEquals(at, m.startUs)
+            assertTrue(m.duckUnderVoice)
+            assertEquals(null, platform.listener.playing.value, "adding stops the listening")
+            // The panel gives the timeline back, the new music selected with its tools.
+            rule.mainClock.advanceTimeBy(1_000); idle()
+            rule.onNodeWithText("Split").assertIsDisplayed()
+            Unit
+        }
+    }
+
+    @Test fun CC_AUDIO_02_soundEffectsComeFromTheirOwnFamilies() {
+        val server = FakeServer()
+        with(editor(server)) {
+            tool("Audio"); tool("Sound effects")
+            rule.onNodeWithText("Crowd").performClick()
+            rule.onNodeWithText("Applause").assertIsDisplayed()
+            assertTrue(rule.onAllNodes(hasTestTag(TestTags.libraryRow("sfx-whoosh"))).fetchSemanticsNodes().isEmpty(), "other families are not listed")
+            assertTrue(rule.onAllNodes(hasText("Sunny steps")).fetchSemanticsNodes().isEmpty(), "music is not among the effects")
+            rule.onNodeWithTag(TestTags.libraryAdd("sfx-applause")).performClick()
+            awaitProject { TimelineOps.sounds(it).isNotEmpty() }
+            val fx = TimelineOps.sounds(project).single()
+            assertEquals(AudioRole.Effect, fx.role)
+            assertEquals(3_000_000L, fx.durationUs)
+            assertEquals(listOf("sfx-applause"), server.libraryUses)
+        }
+    }
+
+    @Test fun CC_AUDIO_01_addMusicOnTheTimelineOpensTheLibraryWithTheDevicesSongsBeside() {
+        val server = FakeServer()
+        with(editor(server)) {
+            platform.nextPick = listOf(Fixtures.media("song.m4a", MediaKind.Audio, seconds = 60))
+            timeline().performTouchInput { click(Offset(40f * density, laneY(0))) }
+            rule.onNodeWithTag(TestTags.FROM_PHONE).performClick()
+            assertEquals(setOf(MediaKind.Audio), platform.pickRequests.single())
+            val music = TimelineOps.sounds(project).single()
+            assertEquals(AudioRole.Music, music.role)
+            assertEquals(TimelineOps.totalDurationUs(project), music.durationUs, "as long as the video")
+            assertEquals("song.m4a", platform.uploaded.single().second.name)
+        }
+    }
+
+    @Test fun CC_AUDIO_01_anOfflineLibrarySaysSoAndRetries() {
+        val server = FakeServer().apply { libraryDown = true }
+        with(editor(server)) {
+            tool("Audio"); tool("Music")
+            rule.onNodeWithText("The library lives on your server and cannot be reached right now. Check the connection and try again.").assertIsDisplayed()
+            server.libraryDown = false
+            rule.onNodeWithText("Retry").performClick()
+            idle()
+            rule.onNodeWithText("Sunny steps").assertIsDisplayed()
+            Unit
+        }
+    }
+
+    @Test fun CC_AUDIO_02_aSoundDraggedDownOpensARowAndSnapsToAClipEdge() {
+        val pop = AssetRef("lib-sfx-pop", "Pop.m4a", MediaKind.Audio, 600_000, hasAudio = true)
+        with(editorWith(FakeServer()) { p ->
+            val a = TimelineOps.addAudio(p, pop, 1_000_000, AudioRole.Effect) { "fx1" }
+            TimelineOps.addAudio(a, pop, 3_000_000, AudioRole.Effect) { "fx2" }
+        }) {
+            timeline().performTouchInput { click(Offset(xAt(1_300_000), laneY(0))) }
+            // Down one lane and right towards the end of the first clip (4 s): its start catches on the edge.
+            timeline().performTouchInput {
+                down(Offset(xAt(1_300_000), laneY(0)))
+                val dx = xAt(4_040_000) - xAt(1_000_000); val dy = laneY(1) - laneY(0)
+                repeat(10) { moveBy(Offset(dx / 10, dy / 10), delayMillis = 30) }
+                up()
+            }
+            idle()
+            assertEquals(listOf(listOf("fx2"), listOf("fx1")), TimelineOps.soundRows(project).map { r -> r.map { it.id } }, "a new row under the others")
+            assertEquals(TimelineOps.edgesUs(project)[1], TimelineOps.sounds(project).first { it.id == "fx1" }.startUs, "snapped to the clip edge")
+            assertTrue(haptics.ticks.isNotEmpty(), "a tick on the snap and on the new row")
+            // One undo puts it back where it was, on its old row.
+            rule.onNodeWithContentDescription("Undo").performClick()
+            assertEquals(listOf(listOf("fx1", "fx2")), TimelineOps.soundRows(project).map { r -> r.map { it.id } })
+        }
+    }
+
+    @Test fun CC_AUDIO_10_musicCanStopSteppingDownUnderVoices() {
+        val song = AssetRef("lib-music-upbeat-sunny", "Sunny steps.m4a", MediaKind.Audio, 32_000_000, hasAudio = true)
+        with(editorWith(FakeServer()) { TimelineOps.addAudio(it, song, 0, AudioRole.Music) { "m1" } }) {
+            timeline().performTouchInput { click(Offset(centerX + pxPerSecond, laneY(0))) }
+            tool("Volume")
+            rule.onNodeWithText("Lower under voice-overs").performScrollTo().assertIsDisplayed().performClick()
+            keep()
+            assertEquals(false, TimelineOps.sounds(project).single().duckUnderVoice)
+        }
     }
 
     @Test fun CC_EDIT_09_extractAudioPutsTheClipsSoundUnderItAndMutesIt() = with(editor()) {
@@ -380,7 +503,7 @@ class EditorFeaturesTest {
     @Test fun CC_AUDIO_03_voiceOverRecordsFromThePlayheadAndLandsThere() = with(editor()) {
         scrubBy(-2 * pxPerSecond, y = 5f)
         val at = platform.players.last().positionUs.value
-        tool("Voice-over")
+        tool("Audio"); tool("Voice-over")
         rule.onNodeWithText("Records from the playhead while the video plays.").assertIsDisplayed()
         rule.onNodeWithContentDescription("Record").performClick()
         // The 3-2-1 countdown, then a moment of recording.
@@ -399,7 +522,7 @@ class EditorFeaturesTest {
 
     @Test fun CC_AUDIO_03_aRefusedMicrophoneGetsACalmWayToSettings() = with(editor()) {
         platform.recorder.allowed = false
-        tool("Voice-over")
+        tool("Audio"); tool("Voice-over")
         rule.onNodeWithContentDescription("Record").performClick()
         rule.onNodeWithText("Voice-over needs the microphone. Allow it in the app settings.").assertIsDisplayed()
         rule.onNodeWithText("Open settings").assertIsDisplayed()
@@ -407,7 +530,7 @@ class EditorFeaturesTest {
     }
 
     @Test fun CC_AUDIO_03_theVideosSoundChoiceIsRemembered() = with(editor()) {
-        tool("Voice-over")
+        tool("Audio"); tool("Voice-over")
         rule.onNodeWithText("Mute video").assertIsSelected().performClick()
         assertEquals("Low", platform.files["voice-over-sound.txt"])
     }

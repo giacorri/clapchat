@@ -9,4 +9,7 @@ object TestTags {
     const val AGENT_CHIP = "agent-chip"
     const val VOICE_OVER = "voice-over"
     const val RECORD = "record"
+    const val FROM_PHONE = "from-phone"
+    fun libraryRow(id: String) = "library-row-$id"
+    fun libraryAdd(id: String) = "library-add-$id"
 }

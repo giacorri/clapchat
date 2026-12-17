@@ -430,12 +430,13 @@ object ProjectDiff {
                 }
                 continue
             }
-            if (before.trackId != pl.trackId) out += Change.Other(id, "track")
+            // A sound changing row is part of moving it, not a change of its own.
+            if (before.trackId != pl.trackId && !(isSound(before) && isSound(pl))) out += Change.Other(id, "track")
             val prev = before.item
             when {
                 prev is TextItem && item is TextItem -> textFields(prev, item, out)
                 prev is OverlayItem && item is OverlayItem -> overlayFields(old, new, prev, item, hints, out)
-                prev is AudioItem && item is AudioItem && isSound(pl) -> soundFields(prev, item, out)
+                prev is AudioItem && item is AudioItem && isSound(pl) -> soundFields(prev, item, out, rowChanged = before.trackId != pl.trackId)
                 prev is AudioItem && item is AudioItem -> musicFields(prev, item, out)
                 prev != item -> out += Change.Other(id, "item")
             }
@@ -477,9 +478,10 @@ object ProjectDiff {
         foldReframe(id, out, before, hints, n.keyframes)
     }
 
-    private fun soundFields(o: AudioItem, n: AudioItem, out: MutableList<Change>) {
+    private fun soundFields(o: AudioItem, n: AudioItem, out: MutableList<Change>, rowChanged: Boolean) {
         val id = n.id
-        if (o.assetId != n.assetId || o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs || o.speed != n.speed) out += Change.SoundTimed(id)
+        if (rowChanged || o.assetId != n.assetId || o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs || o.speed != n.speed) out += Change.SoundTimed(id)
+        if (o.duckUnderVoice != n.duckUnderVoice) out += Change.Other(id, "ducking")
         if (o.volume != n.volume) out += Change.VolumeChanged(id, o.volume, n.volume)
         if (o.muted != n.muted) out += Change.Muted(id, n.muted)
         looks(id, o.effects, n.effects, out)
@@ -491,6 +493,7 @@ object ProjectDiff {
         else if (o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs) out += Change.MusicTimed(id)
         if (o.volume != n.volume) out += Change.VolumeChanged(id, o.volume, n.volume, music = true)
         if (o.muted != n.muted) out += Change.Muted(id, n.muted)
+        if (o.duckUnderVoice != n.duckUnderVoice) out += Change.Other(id, "ducking")
         looks(id, o.effects, n.effects, out)
     }
 
@@ -857,6 +860,8 @@ object ProjectDiff {
             GroupKind.SoundAdded -> list.filterIsInstance<Change.SoundAdded>().let { a ->
                 if (a.all { it.role == AudioRole.Voice }) plural(n, "Voice-over added", "Added # voice-overs")
                 else if (a.all { it.role == AudioRole.Extracted }) plural(n, "Audio extracted", "Extracted audio from # clips")
+                else if (a.all { it.role == AudioRole.Effect }) plural(n, "Sound effect added", "Added # sound effects")
+                else if (a.all { it.role == AudioRole.Music }) plural(n, "Music added", "Added # songs")
                 else plural(n, "Sound added", "Added # sounds")
             }
             GroupKind.SoundRemoved -> plural(n, "Sound removed", "Removed # sounds")

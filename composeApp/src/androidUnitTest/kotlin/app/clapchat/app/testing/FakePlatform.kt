@@ -82,9 +82,22 @@ class FakePlatform(private val server: FakeServer? = null) : Platform {
     val players = mutableListOf<FakePlayer>()
     override fun createPlayer(): PreviewPlayer = FakePlayer().also { players += it }
 
+    val listener = FakeListener()
+    override fun createListener(): app.clapchat.app.Listener = listener
+
     /** The microphone: what [voice] does on the next hold. */
     val recorder = FakeVoice()
     override val voice: app.clapchat.app.VoiceRecorder = recorder
+}
+
+/** Listening in the Audio panel: remembers what was played; a test sets [progress] to show a sound part-way. */
+class FakeListener : app.clapchat.app.Listener {
+    override val playing = MutableStateFlow<String?>(null)
+    override val progress = MutableStateFlow(0f)
+    val played = mutableListOf<String>()
+    override fun play(id: String, source: MediaSource) { played += id; playing.value = id; progress.value = 0f }
+    override fun stop() { playing.value = null; progress.value = 0f }
+    override fun release() = stop()
 }
 
 /** A player that only keeps its position; its picture is a fixed test card so screenshots are stable. */

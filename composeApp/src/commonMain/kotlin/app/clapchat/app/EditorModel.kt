@@ -10,6 +10,8 @@ import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolState
+import app.clapchat.shared.api.LibraryItem
+import app.clapchat.shared.api.LibraryKind
 import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.ToolKind
@@ -382,6 +384,39 @@ class EditorModel(
         edit { TimelineOps.addVoice(it, AssetRef(id, media.name, MediaKind.Audio, take.durationUs, hasAudio = true), atUs) }
         history.seal()
         return id
+    }
+
+    /** A song or sound from the phone at [atUs] on the first free sound row; it uploads like any picked file. */
+    fun addAudioFile(m: LocalMedia, atUs: Long, role: AudioRole) {
+        val id = newId()
+        scope.launch { app.rememberLocal(id, m.uri) }
+        app.platform.upload(app.settings.value, id, m)
+        addSoundAndSelect { TimelineOps.addAudio(it, AssetRef(id, m.name, MediaKind.Audio, m.durationUs, hasAudio = true), atUs, role) }
+    }
+
+    /**
+     * A library piece at [atUs]: the server makes it an asset (at once when another project used it before), then it
+     * lands as one undo step and is selected. Calls [onFail] with plain words when the server cannot be reached.
+     */
+    fun addLibrary(item: LibraryItem, atUs: Long, onAdded: () -> Unit = {}, onFail: (String) -> Unit = {}) {
+        scope.launch {
+            val c = app.client() ?: return@launch onFail("Not connected to the server.")
+            runCatching { c.libraryAsset(item.id) }.onSuccess { a ->
+                app.knowAsset(a)
+                val role = if (item.kind == LibraryKind.Music) AudioRole.Music else AudioRole.Effect
+                val ref = AssetRef(a.id, item.title, MediaKind.Audio, a.durationUs.takeIf { it > 0 } ?: item.durationUs, hasAudio = true)
+                addSoundAndSelect { TimelineOps.addAudio(it, ref, atUs, role) }
+                onAdded()
+            }.onFailure { onFail(it.plain()) }
+        }
+    }
+
+    private fun addSoundAndSelect(change: (Project) -> Project) {
+        val before = TimelineOps.sounds(project).map { it.id }.toSet()
+        history.seal()
+        edit(null, change)
+        history.seal()
+        TimelineOps.sounds(project).firstOrNull { it.id !in before }?.let { select(it.id) }
     }
 
     /** Takes the clip's sound out to a sound of its own and selects it, so its tools are at hand. */

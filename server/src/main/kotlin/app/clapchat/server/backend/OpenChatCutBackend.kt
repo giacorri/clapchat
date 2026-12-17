@@ -5,6 +5,7 @@ import app.clapchat.shared.api.BackendStatus
 import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.model.AudioFadeEffect
 import app.clapchat.shared.model.AudioItem
+import app.clapchat.shared.model.SoundMix
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.FadeEffect
 import app.clapchat.shared.model.TextItem
@@ -51,6 +52,7 @@ import kotlin.io.path.outputStream
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.math.max
+import kotlin.math.roundToLong
 import kotlin.math.min
 
 /** What this adapter remembers per Clapchat project: the matching OpenChatCut project and imported media. */
@@ -444,7 +446,9 @@ class OpenChatCutBackend(
                         }
                     })
                 }
-                sounds.map { it.first }.zip(placedAudio).forEach { (a, id) -> audioUpdate(a, id)?.let { add(it) } }
+                sounds.map { it.first }.zip(placedAudio).forEach { (a, id) ->
+                    audioUpdate(a, id, SoundMix.duckCurve(p, a).map { (at, v) -> frames(at) to v })?.let { add(it) }
+                }
             }
             if (follow.isNotEmpty()) client.call("edit_item", args { put("updates", follow) })
         }
@@ -452,15 +456,24 @@ class OpenChatCutBackend(
         verifyLayout(client, args, clips, itemOf, ::frames, warnings)
     }
 
-    /** Speed, volume and fades of a placed sound, or null when it plays as imported. */
-    internal fun audioUpdate(a: AudioItem, itemId: String): JsonObject? {
+    /**
+     * Speed, volume and fades of a placed sound, or null when it plays as imported. [duck] is its level over its own
+     * frames when it steps down under voices ([SoundMix.duckCurve]); OpenChatCut's volume keyframes replace the
+     * plain volume and multiply with the fades, as [SoundMix.gainAt] does in the preview.
+     */
+    internal fun audioUpdate(a: AudioItem, itemId: String, duck: List<Pair<Int, Double>> = emptyList()): JsonObject? {
         val fade = a.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()?.takeIf { it.inUs > 0 || it.outUs > 0 }
-        if (a.volume == 1.0 && a.speed == 1.0 && fade == null) return null
+        if (a.volume == 1.0 && a.speed == 1.0 && fade == null && duck.isEmpty()) return null
         return buildJsonObject {
             put("type", "audio"); put("itemId", itemId)
             if (a.speed != 1.0) put("speed", a.speed)
             if (a.volume != 1.0) put("volume", a.volume)
             fade?.let { if (it.inUs > 0) put("fadeInSeconds", it.inUs / 1e6); if (it.outUs > 0) put("fadeOutSeconds", it.outUs / 1e6) }
+            if (duck.isNotEmpty()) putJsonObject("keyframes") {
+                put("volume", buildJsonArray {
+                    duck.forEach { (f, v) -> add(buildJsonObject { put("frame", f); put("value", (v * 1000).roundToLong() / 1000.0); put("easing", "linear") }) }
+                })
+            }
         }
     }
 

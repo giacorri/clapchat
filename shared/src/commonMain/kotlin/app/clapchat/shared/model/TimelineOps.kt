@@ -36,6 +36,10 @@ object Limits {
     const val AGENT_STREAM_IDLE_MS = 60_000L
     /** Longest voice-over take; the recorder stops itself here (and at the end of the video). */
     const val VOICE_OVER_US = 10 * 60_000_000L
+    /** A sound set to step down under a voice plays at this share of its volume while the voice speaks (about -10 dB). */
+    const val DUCK_LEVEL = 0.3
+    /** How long it takes to step down before a voice and back up after it. */
+    const val DUCK_RAMP_US = 300_000L
     /** Writes the server keeps in a project's change log. */
     const val CHANGE_LOG_ENTRIES = 200
     /** An outside MCP client's writes belong to one turn until it pauses this long. */
@@ -96,21 +100,13 @@ object TimelineOps {
 
     fun music(p: Project): AudioItem? = p.tracks.firstOrNull { it.id == MUSIC_TRACK_ID }?.items?.filterIsInstance<AudioItem>()?.firstOrNull()
 
-    /** Voice-overs and sounds taken out of clips, each on its own `sound-N` track, in the order they were added. */
-    fun sounds(p: Project): List<AudioItem> = p.tracks.filter { it.id.startsWith(SOUND_TRACK_PREFIX) }.flatMap { it.items }.filterIsInstance<AudioItem>()
+    /** Every sound on the `sound-N` rows (music, sound effects, voice-overs, sounds taken out of clips), row by row. */
+    fun sounds(p: Project): List<AudioItem> = soundRows(p).flatten()
 
-    /**
-     * The sounds laid out in rows for the timeline: each takes the first row where it overlaps nothing placed
-     * before it. Placing them in the order they were added keeps every row steady while one is dragged.
-     */
-    fun soundRows(p: Project): List<List<AudioItem>> {
-        val rows = mutableListOf<MutableList<AudioItem>>()
-        for (a in sounds(p)) {
-            val row = rows.firstOrNull { r -> r.none { b -> a.startUs < b.startUs + b.durationUs && b.startUs < a.startUs + a.durationUs } }
-            if (row != null) row += a else rows += mutableListOf(a)
-        }
-        return rows
-    }
+    /** The sound rows top to bottom, each one's sounds in time order; a row never holds two sounds that overlap. */
+    fun soundRows(p: Project): List<List<AudioItem>> = soundTracks(p).map { t -> t.items.filterIsInstance<AudioItem>().sortedBy { it.startUs } }
+
+    private fun soundTracks(p: Project): List<Track> = p.tracks.filter { it.id.startsWith(SOUND_TRACK_PREFIX) }
 
     fun overlays(p: Project): List<OverlayItem> = p.tracks.filter { it.kind == TrackKind.Video && it.id != Project.MAIN_TRACK_ID }
         .flatMap { it.items }.filterIsInstance<OverlayItem>()
@@ -281,13 +277,56 @@ object TimelineOps {
         return addSound(p.copy(assets = (p.assets.filterNot { it.id == media.id } + media)), sound)
     }
 
-    /** Moves a sound in time and sets its source window, clamped to its media and the video. */
-    fun placeSound(p: Project, itemId: String, startUs: Long, sourceInUs: Long, sourceOutUs: Long): Project {
+    /**
+     * Moves a sound in time and sets its source window, clamped to its media and the video. With [settle], a sound
+     * that now overlaps another on its row moves to a row where it fits; a drag on the timeline settles only when
+     * the finger lifts ([moveSoundToRow]), so rows do not jump under the finger.
+     */
+    fun placeSound(p: Project, itemId: String, startUs: Long, sourceInUs: Long, sourceOutUs: Long, settle: Boolean = true): Project {
         if (sounds(p).none { it.id == itemId }) return p
-        return mapItems(p) { item -> if (item is AudioItem && item.id == itemId) clampSound(p, item.copy(startUs = startUs, sourceInUs = sourceInUs, sourceOutUs = sourceOutUs)) else item }
+        val placed = mapItems(p) { item -> if (item is AudioItem && item.id == itemId) clampSound(p, item.copy(startUs = startUs, sourceInUs = sourceInUs, sourceOutUs = sourceOutUs)) else item }
+        return if (settle) settleSound(placed, itemId) else placed
     }
 
-    /** Splits a sound at timeline [atUs]; the second half gets a track of its own. Refuses a cut closer than [Limits.MIN_CLIP_US] to an edge. */
+    /** A sound overlapping another on its row goes to the first row where it fits, or to a new row at the bottom. */
+    fun settleSound(p: Project, itemId: String): Project {
+        val tracks = soundTracks(p)
+        val from = tracks.indexOfFirst { t -> t.items.any { it.id == itemId } }
+        if (from < 0) return p
+        val item = tracks[from].items.first { it.id == itemId } as AudioItem
+        if (fits(tracks[from], item)) return p
+        val to = tracks.indexOfFirst { it.id != tracks[from].id && fits(it, item) }
+        return moveSoundToRow(p, itemId, if (to >= 0) to else tracks.size)
+    }
+
+    /** Sets whether a sound steps down under voice-overs. */
+    fun setDuck(p: Project, itemId: String, on: Boolean): Project = mapItems(p) { item ->
+        if (item is AudioItem && item.id == itemId) item.copy(duckUnderVoice = on) else item
+    }
+
+    /**
+     * Rows for documents written before a row could hold more than one sound (schema 4): each sound takes the
+     * first row where it overlaps nothing placed before it, in the order they were added, as the timeline drew them.
+     */
+    fun packSoundRows(p: Project): Project {
+        val tracks = soundTracks(p)
+        if (tracks.all { it.items.size <= 1 } && tracks.size > 1) {
+            val rows = mutableListOf<MutableList<Item>>()
+            for (a in tracks.flatMap { it.items }.filterIsInstance<AudioItem>()) {
+                val row = rows.firstOrNull { r -> r.none { b -> b is AudioItem && a.startUs < b.startUs + b.durationUs && b.startUs < a.startUs + a.durationUs } }
+                if (row != null) row += a else rows += mutableListOf<Item>(a)
+            }
+            val ids = tracks.map { it.id }
+            val packed = rows.mapIndexed { i, items -> Track(ids[i], TrackKind.Audio, items) }
+            val firstAt = p.tracks.indexOfFirst { it.id.startsWith(SOUND_TRACK_PREFIX) }
+            val others = p.tracks.filterNot { it.id.startsWith(SOUND_TRACK_PREFIX) }.toMutableList()
+            others.addAll(firstAt.coerceAtMost(others.size), packed)
+            return p.copy(tracks = others)
+        }
+        return p
+    }
+
+    /** Splits a sound at timeline [atUs]; the halves share its row. Refuses a cut closer than [Limits.MIN_CLIP_US] to an edge. */
     fun splitSound(p: Project, itemId: String, atUs: Long, id: () -> String = ::newId): Project {
         val a = sounds(p).firstOrNull { it.id == itemId } ?: return p
         val offset = atUs - a.startUs
@@ -297,15 +336,65 @@ object TimelineOps {
         fun withFade(x: AudioItem, f: AudioFadeEffect?) = x.copy(effects = x.effects.filterNot { it is AudioFadeEffect } + listOfNotNull(f?.takeIf { it.inUs > 0 || it.outUs > 0 }))
         val first = withFade(a.copy(sourceOutUs = cut), fade?.copy(outUs = 0))
         val second = withFade(a.copy(id = id(), startUs = a.startUs + offset, sourceInUs = cut), fade?.copy(inUs = 0))
-        val replaced = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it.id == itemId) first else it }) })
-        return addSound(replaced, second)
+        // The halves touch, so the second stays on the same row, right after the first.
+        return normalize(p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.flatMap { if (it.id == itemId) listOf(first, second) else listOf(it) }) }))
     }
 
-    /** Puts [sound] on a new `sound-N` track, after the other audio tracks. */
+    /** Puts [sound] on the first row where it overlaps nothing, or on a new row under the others. */
     private fun addSound(p: Project, sound: AudioItem): Project {
+        val placed = clampSound(p, sound)
+        val row = soundTracks(p).firstOrNull { fits(it, placed) }
+        if (row != null) return normalize(p.copy(tracks = p.tracks.map { if (it.id == row.id) it.copy(items = it.items + placed) else it }))
+        return normalize(p.copy(tracks = p.tracks + Track(newSoundTrackId(p), TrackKind.Audio, listOf(placed))))
+    }
+
+    private fun newSoundTrackId(p: Project): String {
         val used = p.tracks.map { it.id }.toSet()
-        val trackId = generateSequence(1) { it + 1 }.map { "$SOUND_TRACK_PREFIX$it" }.first { it !in used }
-        return normalize(p.copy(tracks = p.tracks + Track(trackId, TrackKind.Audio, listOf(clampSound(p, sound)))))
+        return generateSequence(1) { it + 1 }.map { "$SOUND_TRACK_PREFIX$it" }.first { it !in used }
+    }
+
+    private fun fits(track: Track, a: AudioItem): Boolean = track.items.none { b ->
+        b.id != a.id && b is AudioItem && a.startUs < b.startUs + b.durationUs && b.startUs < a.startUs + a.durationUs
+    }
+
+    /**
+     * Music or a sound effect from the library or the phone at [atUs] (the playhead), as long as the file or the
+     * rest of the video. Music steps down under voices unless the last music added was set not to.
+     */
+    fun addAudio(p: Project, media: AssetRef, atUs: Long, role: AudioRole, id: () -> String = ::newId): Project {
+        if (media.kind != MediaKind.Audio || role == AudioRole.Voice || role == AudioRole.Extracted) return p
+        val total = max(totalDurationUs(p), Limits.MIN_CLIP_US)
+        val start = (if (atUs >= total - Limits.MIN_CLIP_US) 0L else atUs).coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
+        val duck = role == AudioRole.Music && (sounds(p).lastOrNull { it.role == AudioRole.Music }?.duckUnderVoice ?: true)
+        val sound = AudioItem(id = id(), assetId = media.id, startUs = start, sourceInUs = 0, sourceOutUs = max(media.durationUs, Limits.MIN_CLIP_US),
+            role = role, duckUnderVoice = duck)
+        return addSound(p.copy(assets = (p.assets.filterNot { it.id == media.id } + media)), sound)
+    }
+
+    /**
+     * Moves a sound to row [row] (0 = top; the number of rows makes a new row at the bottom). Where it would overlap
+     * a sound already there, a new row opens at that place and the rows under it move down; a row left empty goes.
+     */
+    fun moveSoundToRow(p: Project, itemId: String, row: Int): Project {
+        val tracks = soundTracks(p)
+        val from = tracks.indexOfFirst { t -> t.items.any { it.id == itemId } }
+        if (from < 0) return p
+        val item = tracks[from].items.first { it.id == itemId } as AudioItem
+        val target = row.coerceIn(0, tracks.size)
+        if (target == from && fits(tracks[from], item)) return p
+        // Alone on its row and dropped just under it: it already is a row of its own.
+        if (target == from + 1 && tracks[from].items.size == 1 && (target == tracks.size || !fits(tracks[target], item))) return p
+        val without = p.tracks.map { t -> if (t.id == tracks[from].id) t.copy(items = t.items.filterNot { it.id == itemId }) else t }
+        val dest = tracks.getOrNull(target)?.takeIf { target != from && fits(it, item) }
+        val moved = if (dest != null) without.map { if (it.id == dest.id) it.copy(items = it.items + item) else it }
+        else {
+            // A new row at [target]: before the track now at that place, or after the last sound row.
+            val fresh = Track(newSoundTrackId(p), TrackKind.Audio, listOf(item))
+            val anchor = tracks.getOrNull(target)?.id
+            val at = if (anchor != null) without.indexOfFirst { it.id == anchor } else without.indexOfLast { it.id.startsWith(SOUND_TRACK_PREFIX) } + 1
+            without.toMutableList().apply { add(if (at <= 0) size else at, fresh) }
+        }
+        return normalize(p.copy(tracks = moved))
     }
 
     // --- clip look: crop, rotation, canvas, effects, keyframes --------------------------------

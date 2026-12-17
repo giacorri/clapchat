@@ -45,6 +45,8 @@ object Palette {
     val voiceLane = Color(0xFFFF8A80)
     /** Sound taken out of a clip: the blue of the clips it came from. */
     val soundLane = Color(0xFF82B1FF)
+    /** A sound effect: a short bright spark. */
+    val effectLane = Color(0xFFFFE57F)
 }
 
 /** Motion tokens: short, consistent durations and one spring for everything that is dragged. */

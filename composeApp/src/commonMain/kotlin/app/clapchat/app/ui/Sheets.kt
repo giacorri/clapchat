@@ -58,6 +58,7 @@ import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Limits
+import app.clapchat.shared.api.LibraryKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.TimelineOps
@@ -82,11 +83,13 @@ fun ToolPanel(
     clip: Clip?, overlay: app.clapchat.shared.model.OverlayItem?, text: TextItem?, flipAvailable: Boolean, transitionClip: Clip?,
     modifier: Modifier = Modifier, keyframes: KeyframeTarget? = null, onSeek: (Long) -> Unit = {},
     sound: app.clapchat.shared.model.AudioItem? = null,
+    playheadUs: Long = 0,
 ) {
     val title = when (sheet) {
         Sheet.Speed -> Res.string.speed_title
         Sheet.Volume -> Res.string.volume_title
-        Sheet.Music -> Res.string.music_title
+        Sheet.Music, Sheet.MusicLibrary -> Res.string.music_title
+        Sheet.SoundEffects -> Res.string.sound_effects_title
         Sheet.Text -> Res.string.text_title
         Sheet.Transition -> Res.string.transition_panel_title
         Sheet.Format -> Res.string.format_title
@@ -117,6 +120,7 @@ fun ToolPanel(
                         onVolume = { v -> model.edit("volume:${item.id}") { TimelineOps.setVolume(it, item.id, v) } },
                         onMute = { m -> model.edit { TimelineOps.setMuted(it, item.id, m) } })
                     AudioFadeControls(model, item)
+                    if (item is app.clapchat.shared.model.AudioItem) DuckToggle(model, item)
                 }
                 Sheet.Music -> {
                     val m = TimelineOps.music(project)
@@ -124,8 +128,10 @@ fun ToolPanel(
                     else VolumeSheet(m.volume, m.muted,
                         onVolume = { v -> model.edit("volume:${m.id}") { TimelineOps.setVolume(it, m.id, v) } },
                         onMute = { mute -> model.edit { TimelineOps.setMuted(it, m.id, mute) } })
-                    if (m != null) AudioFadeControls(model, m)
+                    if (m != null) { AudioFadeControls(model, m); DuckToggle(model, m) }
                 }
+                Sheet.MusicLibrary -> LibraryPanel(app, model, LibraryKind.Music, playheadUs, onDone)
+                Sheet.SoundEffects -> LibraryPanel(app, model, LibraryKind.Effect, playheadUs, onDone)
                 Sheet.Text -> text?.let { TextPanel(model, project, it) }
                 Sheet.Transition -> transitionClip?.let { TransitionSheet(model, it) }
                 Sheet.Format -> FormatSheet(project.format) { f -> model.edit { TimelineOps.setFormat(it, f) } }
@@ -139,6 +145,14 @@ fun ToolPanel(
             }
         }
     }
+}
+
+/** Music, effects and sounds taken out of clips can step down while a voice-over speaks; a voice never does. */
+@Composable
+private fun DuckToggle(model: EditorModel, a: app.clapchat.shared.model.AudioItem) {
+    if (a.role == app.clapchat.shared.model.AudioRole.Voice) return
+    Spacer(Modifier.height(4.dp))
+    ToggleRow(stringResource(Res.string.audio_duck), a.duckUnderVoice, { on -> model.edit { TimelineOps.setDuck(it, a.id, on) } }, icon = Icons.Duck)
 }
 
 /** 48 dp to touch; ✓ is the one filled action of the panel. */

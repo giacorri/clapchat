@@ -253,6 +253,14 @@ class AppModel(
         _assets.value = updated
     }
 
+    /** The server's library as last loaded, so the Audio panel opens on it at once (and offline). */
+    var library: List<app.clapchat.shared.api.LibraryItem>? = null
+    /** The mood or family last picked in the library, per kind, so the panel opens where it was left. */
+    val libraryCategory = mutableMapOf<app.clapchat.shared.api.LibraryKind, String>()
+
+    /** An asset the server just made (a library sound), known at once without another round trip. */
+    fun knowAsset(a: Asset) { _assets.value = _assets.value + (a.id to a) }
+
     fun proxyUrl(assetId: String): String? = client()?.url(ApiPaths.assetProxy(assetId))
     fun authHeaders(): Map<String, String> = client()?.authorizationHeader?.let { mapOf(it) } ?: emptyMap()
 }

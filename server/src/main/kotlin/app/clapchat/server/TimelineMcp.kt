@@ -219,10 +219,10 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
         putJsonArray("sounds") {
             TimelineOps.sounds(p).forEach { s ->
                 add(buildJsonObject {
-                    put("id", s.id); put("kind", if (s.role == AudioRole.Voice) "voice-over" else "sound from a clip")
+                    put("id", s.id); put("kind", when (s.role) { AudioRole.Voice -> "voice-over"; AudioRole.Extracted -> "sound from a clip"; AudioRole.Music -> "music"; AudioRole.Effect -> "sound effect" })
                     put("media", TimelineOps.asset(p, s.assetId)?.name ?: s.assetId)
                     put("startSeconds", sec(s.startUs)); put("durationSeconds", sec(s.durationUs)); put("speed", s.speed)
-                    put("volume", s.volume); put("muted", s.muted)
+                    put("volume", s.volume); put("muted", s.muted); put("duckUnderVoice", s.duckUnderVoice)
                 })
             }
         }

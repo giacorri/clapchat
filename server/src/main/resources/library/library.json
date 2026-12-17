@@ -1,0 +1,312 @@
+{
+  "items": [
+    {
+      "id": "music-upbeat-rush",
+      "title": "The Rush",
+      "kind": "music",
+      "category": "Upbeat",
+      "file": "music-upbeat-rush.m4a",
+      "durationUs": 36000000,
+      "author": "tebruno99",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/the-rush"
+    },
+    {
+      "id": "music-chill-lofi",
+      "title": "Chill lofi inspired",
+      "kind": "music",
+      "category": "Chill",
+      "file": "music-chill-lofi.m4a",
+      "durationUs": 36000000,
+      "author": "omfgdude",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/chill-lofi-inspired"
+    },
+    {
+      "id": "music-happy-adventure",
+      "title": "Happy Adventure (Loop)",
+      "kind": "music",
+      "category": "Happy",
+      "file": "music-happy-adventure.m4a",
+      "durationUs": 36000000,
+      "author": "TinyWorlds",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/happy-adventure-loop"
+    },
+    {
+      "id": "music-epic-pursuit",
+      "title": "Determined Pursuit",
+      "kind": "music",
+      "category": "Epic",
+      "file": "music-epic-pursuit.m4a",
+      "durationUs": 36000000,
+      "author": "Emma_MA",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/determined-pursuit-epic-orchestra-loop"
+    },
+    {
+      "id": "music-dreamy-dream",
+      "title": "Dream 2 Ambience",
+      "kind": "music",
+      "category": "Dreamy",
+      "file": "music-dreamy-dream.m4a",
+      "durationUs": 36000000,
+      "author": "TokyoGeisha",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/dream-2-ambience"
+    },
+    {
+      "id": "music-funky-funked-up",
+      "title": "Funked Up",
+      "kind": "music",
+      "category": "Funky",
+      "file": "music-funky-funked-up.m4a",
+      "durationUs": 36000000,
+      "author": "Joth",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/funked-up"
+    },
+    {
+      "id": "music-emotional-sad",
+      "title": "Sad orchestral theme",
+      "kind": "music",
+      "category": "Emotional",
+      "file": "music-emotional-sad.m4a",
+      "durationUs": 36000000,
+      "author": "obscure music",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/sad-orchestral-theme"
+    },
+    {
+      "id": "music-suspense-night",
+      "title": "Night of the Streets",
+      "kind": "music",
+      "category": "Suspense",
+      "file": "music-suspense-night.m4a",
+      "durationUs": 36000000,
+      "author": "nene",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/night-of-the-streets-horrorsuspense"
+    },
+    {
+      "id": "sfx-whoosh",
+      "title": "Whoosh",
+      "kind": "effect",
+      "category": "Whoosh",
+      "file": "sfx-whoosh.m4a",
+      "durationUs": 782993,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"anoisesrc=color=pink:seed=7:sample_rate=44100:duration=0.9\" -af \"bandpass=f=900:width_type=o:w=2,volume='pow(sin(PI*t/0.9),2)*3':eval=frame,aecho=0.6:0.4:40:0.25\" whoosh.wav"
+    },
+    {
+      "id": "sfx-swoosh",
+      "title": "Swoosh",
+      "kind": "effect",
+      "category": "Whoosh",
+      "file": "sfx-swoosh.m4a",
+      "durationUs": 129002,
+      "author": "artisticdude",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/swishes-sound-pack"
+    },
+    {
+      "id": "sfx-riser",
+      "title": "Riser",
+      "kind": "effect",
+      "category": "Whoosh",
+      "file": "sfx-riser.m4a",
+      "durationUs": 2609002,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='(t/2.6)*(0.5*sin(2*PI*150*2.6/log(16)*(pow(16\\,t/2.6)-1))+0.35*(random(0)*2-1)*t/2.6)':s=44100:d=2.6\" -af \"highpass=f=200,aecho=0.7:0.5:60|120:0.3|0.2\" riser.wav"
+    },
+    {
+      "id": "sfx-pop",
+      "title": "Pop",
+      "kind": "effect",
+      "category": "Pop",
+      "file": "sfx-pop.m4a",
+      "durationUs": 152993,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='0.9*exp(-t*35)*sin(2*PI*(200*t+700*(1-exp(-60*t))/60))':s=44100:d=0.16\" pop.wav"
+    },
+    {
+      "id": "sfx-click",
+      "title": "Click",
+      "kind": "effect",
+      "category": "Click",
+      "file": "sfx-click.m4a",
+      "durationUs": 105011,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='0.6*(0.8*sin(2*PI*3200*t)*exp(-t*400)+0.5*(random(0)*2-1)*exp(-t*900)+0.3*sin(2*PI*1500*t)*exp(-t*35))':s=44100:d=0.15\" -af \"highpass=f=400\" click.wav"
+    },
+    {
+      "id": "sfx-tap",
+      "title": "Tap",
+      "kind": "effect",
+      "category": "Click",
+      "file": "sfx-tap.m4a",
+      "durationUs": 102993,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='0.6*(0.8*sin(2*PI*900*t)*exp(-t*45)+0.4*sin(2*PI*1750*t)*exp(-t*70)+0.4*(random(0)*2-1)*exp(-t*600))':s=44100:d=0.14\" -af \"lowpass=f=6000\" tap.wav"
+    },
+    {
+      "id": "sfx-ding",
+      "title": "Ding",
+      "kind": "effect",
+      "category": "Bell",
+      "file": "sfx-ding.m4a",
+      "durationUs": 872993,
+      "author": "fvcalderan",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/elevator-ding"
+    },
+    {
+      "id": "sfx-bell",
+      "title": "Bell",
+      "kind": "effect",
+      "category": "Bell",
+      "file": "sfx-bell.m4a",
+      "durationUs": 459002,
+      "author": "Spring Spring",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/pleasing-bell-sound-effect"
+    },
+    {
+      "id": "sfx-success-chime",
+      "title": "Success chime",
+      "kind": "effect",
+      "category": "Bell",
+      "file": "sfx-success-chime.m4a",
+      "durationUs": 1556009,
+      "author": "Fupi",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/correct-bell"
+    },
+    {
+      "id": "sfx-applause",
+      "title": "Applause",
+      "kind": "effect",
+      "category": "Crowd",
+      "file": "sfx-applause.m4a",
+      "durationUs": 3500000,
+      "author": "eXpl0it3r",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/applause-in-a-large-hall-or-church"
+    },
+    {
+      "id": "sfx-cheer",
+      "title": "Crowd cheer",
+      "kind": "effect",
+      "category": "Crowd",
+      "file": "sfx-cheer.m4a",
+      "durationUs": 3800000,
+      "author": "starlite",
+      "license": "Public domain",
+      "source": "https://commons.wikimedia.org/wiki/File:Clapping_hurray.ogg"
+    },
+    {
+      "id": "sfx-laugh",
+      "title": "Laugh",
+      "kind": "effect",
+      "category": "Crowd",
+      "file": "sfx-laugh.m4a",
+      "durationUs": 3706009,
+      "author": "Nocturnal_Vanguard",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/group-giggling"
+    },
+    {
+      "id": "sfx-impact",
+      "title": "Impact",
+      "kind": "effect",
+      "category": "Impact",
+      "file": "sfx-impact.m4a",
+      "durationUs": 1975011,
+      "author": "NenadSimic",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/muffled-distant-explosion"
+    },
+    {
+      "id": "sfx-record-scratch",
+      "title": "Record scratch",
+      "kind": "effect",
+      "category": "Fun",
+      "file": "sfx-record-scratch.m4a",
+      "durationUs": 600000,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='(0.6*(2*mod(500*t-160/(2*PI*7)*cos(2*PI*7*t)\\,1)-1)+0.4*(random(0)*2-1))*abs(sin(2*PI*7*t))*(1-t/0.62)':s=44100:d=0.6\" -af \"bandpass=f=1400:width_type=o:w=2.5\" record-scratch.wav"
+    },
+    {
+      "id": "sfx-drum-roll",
+      "title": "Drum roll",
+      "kind": "effect",
+      "category": "Fun",
+      "file": "sfx-drum-roll.m4a",
+      "durationUs": 2900000,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='if(lt(t\\,2)\\,(random(0)*2-1)*exp(-mod(t\\,1/22)*70)*(0.25+0.6*t/2)\\,(random(0)*2-1)*exp(-(t-2)*5)+0.8*sin(2*PI*70*t)*exp(-(t-2)*9))':s=44100:d=2.9\" -af \"highpass=f=120,lowpass=f=7500\" drum-roll.wav"
+    },
+    {
+      "id": "sfx-boing",
+      "title": "Boing",
+      "kind": "effect",
+      "category": "Fun",
+      "file": "sfx-boing.m4a",
+      "durationUs": 2500000,
+      "author": "Aeva",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/boing"
+    },
+    {
+      "id": "sfx-notification",
+      "title": "Notification",
+      "kind": "effect",
+      "category": "Tech",
+      "file": "sfx-notification.m4a",
+      "durationUs": 795011,
+      "author": "frosty ham",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/alertnotification-sound"
+    },
+    {
+      "id": "sfx-camera-shutter",
+      "title": "Camera shutter",
+      "kind": "effect",
+      "category": "Tech",
+      "file": "sfx-camera-shutter.m4a",
+      "durationUs": 880000,
+      "author": "themightyglider",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/camera"
+    },
+    {
+      "id": "sfx-glitch",
+      "title": "Glitch",
+      "kind": "effect",
+      "category": "Tech",
+      "file": "sfx-glitch.m4a",
+      "durationUs": 493991,
+      "author": "Clapchat contributors",
+      "license": "CC0 1.0",
+      "source": "generated with ffmpeg: ffmpeg -f lavfi -i \"aevalsrc='0.5*sgn(sin(2*PI*t*(180+1600*mod(floor(t*31)*7\\,5)/4)))*gt(mod(floor(t*23)\\,4)\\,0)':s=44100:d=0.55\" -af \"acrusher=bits=6:samples=4:mix=0.6,lowpass=f=9000\" glitch.wav"
+    },
+    {
+      "id": "sfx-typewriter",
+      "title": "Typewriter",
+      "kind": "effect",
+      "category": "Tech",
+      "file": "sfx-typewriter.m4a",
+      "durationUs": 1808005,
+      "author": "Cassie-OrbitGames",
+      "license": "CC0 1.0",
+      "source": "https://opengameart.org/content/typewriter-sounds"
+    }
+  ]
+}

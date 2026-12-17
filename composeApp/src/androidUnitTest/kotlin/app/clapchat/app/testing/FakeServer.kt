@@ -72,6 +72,18 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
         changes.getOrPut(pid) { mutableListOf() } += app.clapchat.shared.api.ChangeEntry(revision, app.clapchat.shared.api.ChangeActor.Agent, "agent", turnId, tool)
     }
 
+    /** The built-in library this server offers; a test may empty it or set [libraryDown]. */
+    var library = listOf(
+        app.clapchat.shared.api.LibraryItem("music-upbeat-sunny", "Sunny steps", app.clapchat.shared.api.LibraryKind.Music, "Upbeat", 32_000_000, "A. Composer", "CC0 1.0", "https://example.org/sunny"),
+        app.clapchat.shared.api.LibraryItem("music-chill-tide", "Low tide", app.clapchat.shared.api.LibraryKind.Music, "Chill", 40_000_000, "B. Composer", "CC0 1.0", "https://example.org/tide"),
+        app.clapchat.shared.api.LibraryItem("music-epic-peak", "The peak", app.clapchat.shared.api.LibraryKind.Music, "Epic", 36_000_000, "C. Composer", "CC0 1.0", "https://example.org/peak"),
+        app.clapchat.shared.api.LibraryItem("sfx-whoosh", "Whoosh", app.clapchat.shared.api.LibraryKind.Effect, "Whoosh", 600_000, "Clapchat contributors", "CC0 1.0", "generated"),
+        app.clapchat.shared.api.LibraryItem("sfx-pop", "Pop", app.clapchat.shared.api.LibraryKind.Effect, "Pop", 200_000, "Clapchat contributors", "CC0 1.0", "generated"),
+        app.clapchat.shared.api.LibraryItem("sfx-applause", "Applause", app.clapchat.shared.api.LibraryKind.Effect, "Crowd", 3_000_000, "D. Recordist", "CC0 1.0", "https://example.org/applause"),
+    )
+    var libraryDown = false
+    val libraryUses = mutableListOf<String>()
+
     private val exports = mutableMapOf<String, ExportJob>()
     private val toolJobs = mutableMapOf<String, ToolJob>()
     private var polls = mutableMapOf<String, Int>()
@@ -111,6 +123,15 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
                 } else ProjectJson.json.decodeFromString<app.clapchat.shared.api.AgentMessage>(body(req)).text
                 agentMessages += text
                 respond(agentTurn(pid, text, voice), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+            }
+            path == ApiPaths.LIBRARY -> if (libraryDown) respondError(HttpStatusCode.ServiceUnavailable) else json(app.clapchat.shared.api.LibraryList(library))
+            path.startsWith(ApiPaths.LIBRARY + "/") && path.endsWith("/asset") && m == HttpMethod.Post -> {
+                val id = path.removePrefix(ApiPaths.LIBRARY + "/").removeSuffix("/asset")
+                val item = library.firstOrNull { it.id == id } ?: return@run respondError(HttpStatusCode.NotFound)
+                libraryUses += id
+                val a = Asset("lib-$id", "${item.title}.m4a", app.clapchat.shared.model.MediaKind.Audio, 1000, AssetState.Ready, item.durationUs, hasAudio = true)
+                assets[a.id] = a
+                json(a)
             }
             path == ApiPaths.INFO -> json(ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720, tools = tools))
             path == ApiPaths.PROJECTS -> json(projects.values.map { p ->
