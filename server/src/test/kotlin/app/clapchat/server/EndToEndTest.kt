@@ -214,4 +214,59 @@ class EndToEndTest {
         val box = pixel(out, 7.5, 0.235, TimelineOps.CAPTION_Y)
         assertTrue(box.first < 160 && box.second < 160, "caption box: $box")
     }
+
+    /** The left and right ends of the white letters in the band [y0]..[y1] (fractions of the height), in pixels. */
+    private fun inkSpan(f: Path, seconds: Double, y0: Double, y1: Double): Pair<Int, Int> {
+        val (w, h) = Regex("width=(\\d+)\\|height=(\\d+)").find(probe(f))!!.destructured.let { (a, b) -> a.toInt() to b.toInt() }
+        val top = (h * y0).toInt(); val rows = (h * (y1 - y0)).toInt()
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "crop=$w:$rows:0:$top", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(30, TimeUnit.SECONDS)
+        check(b.size >= 3 * w) { "no frame at $seconds s" }
+        val inked = (0 until w).filter { x -> (0 until b.size / (3 * w)).any { y -> val i = 3 * (y * w + x); minOf(b[i].toInt() and 0xFF, b[i + 1].toInt() and 0xFF, b[i + 2].toInt() and 0xFF) > 170 } }
+        check(inked.isNotEmpty()) { "no letters at $seconds s" }
+        return inked.first() to inked.last()
+    }
+
+    /** How wide [words] are in ink at [px] pixels, drawn with the app's own font file. */
+    private fun expectedInk(fontFile: String, words: String, px: Double): Double {
+        val root = generateSequence(Path("").toAbsolutePath()) { it.parent }.first { Files.exists(it.resolve("settings.gradle.kts")) }
+        val file = root.resolve("composeApp/src/commonMain/composeResources/font/$fontFile").toFile()
+        val font = java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, file).deriveFont(px.toFloat())
+        val frc = java.awt.font.FontRenderContext(null, true, true)
+        return font.createGlyphVector(frc, words).visualBounds.width
+    }
+
+    /**
+     * Each text renders in its own font: three texts with three faces, one after the other, and the
+     * width of the letters in the frame matches the width the app's own font file gives, while the
+     * default face would give a clearly different one. Frames are kept with CLAPCHAT_E2E_OUTPUT.
+     */
+    @Test fun CC_OVER_03_textsRenderInTheirOwnFonts() = withBackend {
+        val clip = work.resolve("black.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x203040:s=1080x1920:r=30:d=3", "-f", "lavfi", "-i", "sine=frequency=330:duration=3",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip.toString())
+        var p = Project(id = "e2e${System.currentTimeMillis()}", name = "End to end fonts", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(upload(clip)))
+        val words = "Città è"
+        val fonts = listOf("Anton" to "anton_regular.ttf", "Unbounded" to "unbounded_regular.ttf", "Pinyon Script" to "pinyon_script_regular.ttf")
+        fonts.forEachIndexed { i, (family, _) ->
+            p = TimelineOps.addText(p, words, i * 1_000_000L) { "font$i" }
+            p = TimelineOps.updateText(p, "font$i") { it.copy(durationUs = 1_000_000, style = it.style.copy(fontFamily = family, size = 0.06, bold = false, color = "#FFFFFF")) }
+        }
+        p = api.save(p)
+        val out = export(p, "fonts")
+        val h = 1920.0; val px = 0.06 * h
+        val default = expectedInk("montserrat_regular.ttf", words, px)
+        fonts.forEachIndexed { i, (family, file) ->
+            val at = i + 0.5
+            System.getenv("CLAPCHAT_E2E_OUTPUT")?.let { dir -> ffmpeg("-ss", "$at", "-i", out.toString(), "-frames:v", "1", Path(dir).resolve("font-$i.png").toString()) }
+            val (l, r) = inkSpan(out, at, 0.45, 0.55)
+            val ink = (r - l + 1).toDouble(); val expected = expectedInk(file, words, px)
+            println("$family: ink $ink px from $l to $r, font file says $expected, default face $default")
+            assertEquals(expected, ink, expected * 0.06, "$family is drawn with its own face")
+            assertTrue(kotlin.math.abs(ink - default) > default * 0.12, "$family must not look like the default face")
+            assertEquals(1080 / 2.0, (l + r) / 2.0, 1080 * 0.02, "$family centred")
+        }
+    }
 }

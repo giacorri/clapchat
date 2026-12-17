@@ -246,9 +246,8 @@ class OpenChatCutBackend(
         return OccAssets(known, pool)
     }
 
-    /** OpenChatCut tracks, bottom-up: the main video, one per overlay layer, text boxes, then text on top. */
-    /** Video tracks bottom to top: main, one per overlay layer, then a box track under each text track. */
-    private data class Tracks(val video: String, val overlays: List<String>, val boxes: List<String>, val text: List<String>, val audio: String)
+    /** Video tracks bottom to top: the main one, one per overlay layer, then the text layers (each draws its own box). */
+    private data class Tracks(val video: String, val overlays: List<String>, val text: List<String>, val audio: String)
 
     private suspend fun ensureTracks(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, overlayLayers: Int, textLayers: Int): Tracks {
         suspend fun list() = client.call("edit_track", args { put("action", "list") })["result"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
@@ -256,7 +255,7 @@ class OpenChatCutBackend(
         if (tracks.none { it["trackType"].str() == "audio" }) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"audio"}""") })
         }
-        repeat(max(0, 1 + overlayLayers + 2 * textLayers - tracks.count { it["trackType"].str() == "video" })) {
+        repeat(max(0, 1 + overlayLayers + textLayers - tracks.count { it["trackType"].str() == "video" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"video"}""") })
         }
         tracks = list()
@@ -265,7 +264,7 @@ class OpenChatCutBackend(
         val textBase = 1 + overlayLayers
         return Tracks(
             video = videos.first(), overlays = videos.subList(1, textBase),
-            boxes = List(textLayers) { videos[textBase + 2 * it] }, text = List(textLayers) { videos[textBase + 2 * it + 1] },
+            text = List(textLayers) { videos[textBase + it] },
             audio = audio["id"].str()!!,
         )
     }
@@ -389,10 +388,6 @@ class OpenChatCutBackend(
         val overlays = buildJsonArray {
             clips.zipWithNext().forEach { (out, inc) -> transitionAdd(out, itemOf.getValue(out.id), itemOf.getValue(inc.id), ::frames)?.let { add(it) } }
             texts.forEach { t ->
-                if (t.style.background != null) add(buildJsonObject {
-                    put("type", "solid"); put("color", map.rgb(t.style.background!!)); put("track", tracks.boxes[layerOf.getValue(t.id)])
-                    put("fromFrame", frames(t.startUs)); put("durationInFrames", frames(t.durationUs).coerceAtLeast(1))
-                })
                 add(buildJsonObject {
                     put("type", "text"); put("text", if (t.style.uppercase) t.text.uppercase() else t.text); put("track", tracks.text[layerOf.getValue(t.id)])
                     put("fromFrame", frames(t.startUs)); put("durationInFrames", frames(t.durationUs).coerceAtLeast(1))
@@ -412,12 +407,12 @@ class OpenChatCutBackend(
         if (overlays.isNotEmpty()) {
             val results = client.call("edit_item", args { put("adds", overlays) })["results"]?.jsonArray ?: JsonArray(emptyList())
             val placedTexts = results.filter { it.jsonObject["kind"].str() == "text" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
-            val placedBoxes = results.filter { it.jsonObject["kind"].str() == "solid" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val placedAudio = results.firstOrNull { it.jsonObject["kind"].str() == "audio" }?.jsonObject?.get("placed")?.jsonObject?.get("itemId").str()
             val follow = buildJsonArray {
                 texts.zip(placedTexts).forEach { (t, id) ->
                     add(buildJsonObject {
                         put("type", "text"); put("itemId", id)
+                        putJsonObject("props") { map.textProps(this, t.style, t.transform.scale) }
                         // OpenChatCut offsets from the centre in percent of the canvas.
                         putJsonObject("transform") {
                             put("x", (t.transform.x - 0.5) * 100); put("y", (t.transform.y - 0.5) * 100)
@@ -427,12 +422,6 @@ class OpenChatCutBackend(
                         t.effects.filterIsInstance<FadeEffect>().firstOrNull()?.let { f ->
                             if (f.inUs > 0) put("fadeInSeconds", f.inUs / 1e6); if (f.outUs > 0) put("fadeOutSeconds", f.outUs / 1e6)
                         }
-                    })
-                }
-                texts.filter { it.style.background != null }.zip(placedBoxes).forEach { (t, id) ->
-                    add(buildJsonObject {
-                        put("type", "solid"); put("itemId", id)
-                        map.textBox(this, if (t.style.uppercase) t.text.uppercase() else t.text, t.style, t.transform)
                     })
                 }
                 if (placedAudio != null && music != null) {

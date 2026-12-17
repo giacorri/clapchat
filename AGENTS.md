@@ -25,6 +25,29 @@ Everything in this repository is in **English**: code, comments, commit messages
 - Model changes keep old documents readable: bump `Project.SCHEMA` and add a migration in `ProjectJson`.
 - Tests prove behaviour; never skip, empty or loosen a test to make it pass.
 
+## Building a feature
+Each step names where the text feature (fonts, colour, styles, gestures) did it; copy that shape.
+1. **See how a good mobile video editor does it**: the row in [docs/FEATURE-MAP.md](docs/FEATURE-MAP.md) and its
+   sources; private layout notes stay outside the repo. Never name that app in code, docs or commits.
+2. **Pick the small touches** that make it feel finished (rich choices shown, not named; natural gestures;
+   memory of the last choice; live preview; undo; clear empty and waiting states). Text: styles drawn in their
+   own look, fonts in their own face, recent colours, a new text taking the last look, ✕ putting it all back.
+3. **Model and server mapping first, so preview = export**: the fields in `shared` (bump `Project.SCHEMA`), the
+   look as numbers both renderers read, the server mapping beside it. Text: `TextStyle.fontFamily`,
+   `shared/.../model/TextLook.kt` (`TextFonts`, `TextColors`, `TextPreset`, `TextMetrics`),
+   `OccMapping.textProps` in the server. Only offer what the backend can render (`TextFonts` = OpenChatCut's catalog).
+4. **UI and gestures** in the editor's own panels and preview, following [docs/STYLE.md](docs/STYLE.md).
+   Text: `ui/TextPanel.kt`, `ui/TextFaces.kt` (`StyledText`), `ui/Preview.kt` (gestures, `snapText`).
+5. **Tests per layer, named with the FEATURE-MAP ids** as [docs/TESTING.md](docs/TESTING.md) says: model
+   (`TextLookTest`), pure UI logic (`TextSnapTest`), server mapping (`OccMappingTest`, `OpenChatCutBackendTest`),
+   UI with real pointer input (`EditorFeaturesTest`, `EditorGesturesTest`), screenshots (`EditorScreenshotTest`).
+   Update the map's row and its evidence in the same change.
+6. **Prove it on the test phone with exported frames**: a real export through the real backend, frames read
+   with ffmpeg against what the app shows (`EndToEndTest.CC_OVER_03_textsRenderInTheirOwnFonts`,
+   `PhoneEndToEndTest.CC_OVER_03_textFontsExportFromThePhone`). Clean the test data after.
+7. **After-screenshots**: record the new goldens, look at every one, commit them with the change
+   (`panel_text*.png`, `preview_styled_texts.png`).
+
 ## Two-level git
 - Messy work happens on **local branches** (`wip/*`), which are **never pushed**.
 - `main` receives only **clean, squashed Conventional Commits**, one per coherent change, each building and

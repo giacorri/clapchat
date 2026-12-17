@@ -4,7 +4,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -126,6 +130,66 @@ class EditorGesturesTest {
             down(center); repeat(5) { moveBy(Offset(10f, 0f), delayMillis = 30) }; up()
         }
         assertTrue(clips()[0].transform.x > zoomed.x + 0.05, "x ${clips()[0].transform.x}")
+    }
+
+    /** A text typed with the Text tool, its panel closed, so the preview holds it alone. */
+    private fun addText(words: String = "Hello") {
+        robot.open(Fixtures.threeClips())
+        robot.tool("Text")
+        rule.onNode(hasSetTextAction()).performTextReplacement(words)
+        rule.onNodeWithContentDescription("Keep changes").performClick()
+    }
+
+    private fun text() = TimelineOps.textItems(robot.project).single()
+
+    @Test fun CC_GEST_06_pinchAndTwistOnATextResizeAndRotateIt() {
+        addText()
+        rule.onNodeWithText("Hello").performTouchInput {
+            pinch(center - Offset(15f, 0f), center - Offset(45f, 0f), center + Offset(15f, 0f), center + Offset(45f, 0f), durationMillis = 400)
+        }
+        val pinched = text().transform
+        assertTrue(pinched.scale in 1.8..3.2, "scale ${pinched.scale}")
+        assertEquals(0.0, pinched.rotation)
+        // Two fingers 80 px apart turn 30 degrees about the text's centre.
+        rule.onNodeWithText("Hello").performTouchInput {
+            val c = center
+            fun at(deg: Double, sign: Int) = c + Offset((sign * 40 * kotlin.math.cos(Math.toRadians(deg))).toFloat(), (sign * 40 * kotlin.math.sin(Math.toRadians(deg))).toFloat())
+            down(0, at(0.0, -1)); down(1, at(0.0, 1))
+            for (step in 1..10) { updatePointerTo(0, at(step * 3.0, -1)); updatePointerTo(1, at(step * 3.0, 1)); move(delayMillis = 30) }
+            up(0); up(1)
+        }
+        val turned = text().transform.rotation
+        assertTrue(turned in 22.0..34.0, "rotation $turned")
+        // The text stays selected: a pinch whose fingers start beside it still sizes it.
+        robot.preview().performTouchInput {
+            pinch(Offset(centerX - 40f, height * 0.85f), Offset(centerX - 60f, height * 0.85f), Offset(centerX + 40f, height * 0.85f), Offset(centerX + 60f, height * 0.85f), durationMillis = 400)
+        }
+        assertTrue(text().transform.scale in pinched.scale * 1.3..pinched.scale * 1.6, "scale ${pinched.scale} -> ${text().transform.scale}")
+        assertEquals(1, robot.project.tracks.flatMap { it.items }.count { it is app.clapchat.shared.model.TextItem })
+    }
+
+    @Test fun CC_GEST_08_aDraggedTextSnapsToTheCentreWithATick() {
+        addText()
+        // First move it down, away from every snap line.
+        rule.onNodeWithText("Hello").performTouchInput { down(center); repeat(6) { moveBy(Offset(0f, 15f), delayMillis = 30) }; up() }
+        assertTrue(text().transform.y > 0.6, "y ${text().transform.y}")
+        robot.haptics.ticks.clear()
+        // Then 60 px right and back to 3 px from the centre line, inside the snap reach.
+        rule.onNodeWithText("Hello").performTouchInput {
+            down(center); repeat(5) { moveBy(Offset(12f, 0f), delayMillis = 30) }
+            repeat(4) { moveBy(Offset(-12f, 0f), delayMillis = 30) }; moveBy(Offset(-9f, 0f), delayMillis = 30); up()
+        }
+        assertEquals(0.5, text().transform.x)
+        // It started on the centre line, so the tick says it left it and snapped back.
+        assertTrue(HapticFeedbackType.SegmentTick in robot.haptics.ticks)
+    }
+
+    @Test fun CC_GEST_10_doubleTapOnATextOpensItsPanel() {
+        addText()
+        rule.onNodeWithTag(TestTags.PANEL).assertDoesNotExist()
+        rule.onNodeWithText("Hello").performTouchInput { doubleClick(center) }
+        rule.onNodeWithTag(TestTags.PANEL).assertIsDisplayed()
+        rule.onNode(hasSetTextAction()).assertTextContains("Hello")
     }
 
     @Test fun CC_GEST_07_draggingTheTimelineScrubsUnderTheFixedPlayhead() {

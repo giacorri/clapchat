@@ -9,6 +9,8 @@ import app.clapchat.shared.model.FilterEffect
 import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.Keyframe
 import app.clapchat.shared.model.KeyframeTrack
+import app.clapchat.shared.model.TextFonts
+import app.clapchat.shared.model.TextMetrics
 import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.Transform
 import kotlinx.serialization.json.buildJsonObject
@@ -87,14 +89,30 @@ class OccMappingTest {
         assertTrue("filters" !in plain)
     }
 
-    @Test fun CC_OVER_03_textBoxSurroundsTheText() {
-        val out = buildJsonObject { m.textBox(this, "hello world", TextStyle(size = 0.05, background = "#00000080"), Transform(y = 0.8)) }
-        val t = out["transform"]!!.jsonObject
-        assertEquals(0.502, t["opacity"]!!.jsonPrimitive.double, 1e-3)
-        val c = t["flexCrop"]!!.jsonObject.mapValues { it.value.jsonPrimitive.double }
-        // Centred horizontally, around 80% of the height, about 1.45 font sizes tall.
-        assertEquals(c["left"]!!, c["right"]!!, 1e-3)
-        assertEquals(96 * 1.45, 1920 - c["top"]!! - c["bottom"]!!, 1.0)
-        assertEquals(1920 * 0.8, (c["top"]!! + 1920 - c["bottom"]!!) / 2, 1.0)
+    @Test fun CC_OVER_03_aTextsFontGoesToTheExportAndAnUnknownOneFallsBack() {
+        fun font(f: String?) = buildJsonObject { m.textProps(this, TextStyle(fontFamily = f), 1.0) }["fontFamily"]!!.jsonPrimitive.content
+        assertEquals("Bangers", font("Bangers"))
+        assertEquals("Playfair Display", font("playfair display"))
+        assertEquals(TextFonts.DEFAULT, font("Wingdings"))
+        assertEquals(TextFonts.DEFAULT, font(null))
+    }
+
+    @Test fun CC_OVER_03_outlineAndShadowScaleWithTheFont() {
+        // 0.05 of 1920 = 96 px letters, doubled by the pinch.
+        val out = buildJsonObject { m.textProps(this, TextStyle(size = 0.05, outline = "#FF0000"), 2.0) }
+        val shadows = out["textShadow"]!!.jsonPrimitive.content.split(", ")
+        assertEquals(16 + 8 + 1, shadows.size, "two outline rings and the soft shadow")
+        assertEquals("${Math.round(192 * TextMetrics.OUTLINE * 1000) / 1000.0}px 0.0px 0 rgba(255,0,0,1.0)", shadows.first())
+        assertTrue(shadows.last().startsWith("0 ${Math.round(192 * TextMetrics.SHADOW_Y * 1000) / 1000.0}px"), shadows.last())
+        assertEquals(false, out["bgEnabled"]!!.jsonPrimitive.content.toBoolean())
+    }
+
+    @Test fun CC_OVER_03_theBoxIsDrawnByTheTextItselfAroundItsLetters() {
+        val out = buildJsonObject { m.textProps(this, TextStyle(size = 0.05, background = "#00000080"), 1.0) }
+        assertEquals(true, out["bgEnabled"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals("rgba(0,0,0,0.502)", out["bgColor"]!!.jsonPrimitive.content)
+        assertEquals(96 * TextMetrics.BOX_PAD_X, out["bgPaddingX"]!!.jsonPrimitive.double, 1e-3)
+        assertEquals("none", out["bgShadow"]!!.jsonPrimitive.content)
+        assertEquals("", out["textShadow"]!!.jsonPrimitive.content, "no soft shadow inside a box")
     }
 }

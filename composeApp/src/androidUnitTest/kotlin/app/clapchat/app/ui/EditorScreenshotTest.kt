@@ -2,6 +2,7 @@ package app.clapchat.app.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -11,6 +12,8 @@ import app.clapchat.app.testing.FakePlatform
 import app.clapchat.app.testing.FakeServer
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.model.TextPreset
+import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -65,7 +68,31 @@ class EditorScreenshotTest {
     @Test fun panelTransition() = clipPanel("Transition", "panel_transition")
     @Test fun panelSlowMotion() = clipPanel("Slow-mo", "panel_slowmo", paired = true)
 
-    @Test fun panelText() { editor().tool("Text"); shot("panel_text") }
+    private fun textPanel(tab: String, name: String, then: () -> Unit = {}) {
+        editor().tool("Text")
+        rule.onNodeWithText(tab).performClick()
+        then()
+        shot(name)
+    }
+
+    @Test fun panelText() = textPanel("Styles", "panel_text")
+    @Test fun panelTextFont() = textPanel("Font", "panel_text_font")
+    @Test fun panelTextColour() = textPanel("Colour", "panel_text_colour") { rule.onNodeWithText("Letters").performClick() }
+    @Test fun panelTextPicker() = textPanel("Colour", "panel_text_picker") {
+        rule.onNodeWithText("Letters").performClick()
+        rule.onNodeWithContentDescription("Pick any colour").performClick()
+    }
+
+    /** Three looks on the picture: a font, an outline, a box, a turned text. */
+    @Test fun previewStyledTexts() {
+        var p = Fixtures.threeClips()
+        listOf(Triple(TextPreset.Poster, 0.25, -8.0), Triple(TextPreset.Sign, 0.5, 0.0), Triple(TextPreset.Note, 0.75, 6.0)).forEachIndexed { i, (look, y, angle) ->
+            p = TimelineOps.addText(p, look.name, 0) { "t$i" }
+            p = TimelineOps.updateText(p, "t$i") { it.copy(style = look.applyTo(it.style).copy(size = 0.06), transform = it.transform.copy(y = y, rotation = angle)) }
+        }
+        EditorRobot(rule, FakePlatform(null), p.id).open(p)
+        shot("preview_styled_texts")
+    }
     @Test fun panelFormat() { editor().tool("Format"); shot("panel_format") }
     @Test fun panelCaptions() { editor(paired = true).tool("Captions"); shot("panel_captions") }
     @Test fun panelSilences() { editor(paired = true).tool("Silences"); shot("panel_silences") }

@@ -226,7 +226,9 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                         p, playhead, state.selectedId, player, images, transitionEffect(p, playhead),
                         onTransform = { id, localUs, change -> model.editTransform(id, localUs, change) },
                         onGestureEnd = { model.endGesture() },
-                        onTextMove = { id, x, y -> model.edit("text-pos:$id") { pr -> TimelineOps.updateText(pr, id) { it.copy(transform = it.transform.copy(x = x, y = y)) } } },
+                        onTextTransform = { id, localUs, change -> model.edit("xf:$id") { pr -> TimelineOps.transformAt(pr, id, localUs, change) } },
+                        onSelectText = { id -> model.select(id) },
+                        onEditText = { id -> model.select(id); open(Sheet.Text) },
                     )
                     if (TimelineOps.clips(p).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))

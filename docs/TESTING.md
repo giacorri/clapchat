@@ -48,6 +48,10 @@ arguments it does nothing. Run it on the USB test phone only:
 ```
 With more than one device attached, pick the test phone with `ANDROID_SERIAL=<serial>`.
 
+`CC_OVER_03_textFontsExportFromThePhone` makes three texts in three fonts on the phone, exports them through the
+server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
+frame; `-e keepProject true` leaves its project in the app to look at.
+
 - `shared` — timeline operations, undo/redo, JSON round-trip and schema checks, the geometry shared by the
   preview and the export, tool results becoming edits, address selection (`FeaturesTest`).
 - `server` — API, resumable uploads with real ffmpeg proxies, exports through a fake backend, the MCP endpoint.
@@ -67,7 +71,9 @@ unless `CLAPCHAT_E2E=1`.
 - `lookFeaturesRenderWhereThePreviewShowsThem`: coloured test clips, then pixels read back from the MP4 at
   known times and places: a crop, a black-and-white filter with a fade, a blurred background, an overlay
   in the top right corner, a caption box, and the "Small" preset's 720×1280 size.
-- `CLAPCHAT_E2E_OUTPUT=<dir>` keeps the rendered files to look at.
+- `CC_OVER_03_textsRenderInTheirOwnFonts`: three texts in three fonts; the width of the letters in each frame
+  matches the width the app's own font file gives (within 6 %), and differs from the default face's.
+- `CLAPCHAT_E2E_OUTPUT=<dir>` keeps the rendered files (and the font frames) to look at.
 
 ```sh
 CLAPCHAT_E2E=1 \

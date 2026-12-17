@@ -323,21 +323,6 @@ fun SlowMotionSheet(model: EditorModel, clip: Clip, onDone: () -> Unit) {
         Modifier.fillMaxWidth(), icon = Icons.SlowMo)
 }
 
-/** Text style: outline, box, capitals, bold; captions show their presets too. */
-@Composable
-fun TextStyleControls(model: EditorModel, t: TextItem) {
-    val s = t.style
-    fun set(change: (app.clapchat.shared.model.TextStyle) -> app.clapchat.shared.model.TextStyle) =
-        model.edit { pr -> TimelineOps.updateText(pr, t.id) { it.copy(style = change(it.style)) } }
-    Spacer(Modifier.height(10.dp))
-    ChipRow {
-        Chip(stringResource(Res.string.text_bold), s.bold, { set { it.copy(bold = !it.bold) } })
-        Chip(stringResource(Res.string.text_outline), s.outline != null, { set { it.copy(outline = if (it.outline == null) "#000000" else null) } })
-        Chip(stringResource(Res.string.text_box), s.background != null, { set { it.copy(background = if (it.background == null) "#000000B3" else null) } })
-        Chip(stringResource(Res.string.text_caps), s.uppercase, { set { it.copy(uppercase = !it.uppercase) } })
-    }
-}
-
 /** The export's look: presets for where the video goes. */
 @Composable
 fun ExportPresets(model: EditorModel) {

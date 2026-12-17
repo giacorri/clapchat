@@ -9,6 +9,9 @@ import app.clapchat.shared.model.FadeEffect
 import app.clapchat.shared.model.Geometry
 import app.clapchat.shared.model.KeyframeTrack
 import app.clapchat.shared.model.Looks
+import app.clapchat.shared.model.TextColors
+import app.clapchat.shared.model.TextFonts
+import app.clapchat.shared.model.TextMetrics
 import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.Transform
@@ -17,7 +20,10 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -140,22 +146,46 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
      * shadow but no box, so the box is a cropped solid on the track below. Width is estimated from
      * the characters (sans-serif averages about 0.56 em, bold a little more).
      */
-    fun textBox(out: JsonObjectBuilder, text: String, style: TextStyle, t: Transform) {
-        val bg = style.background ?: return
-        val size = fontSize(style, t.scale).toDouble()
-        val em = if (style.bold) 0.6 else 0.55
-        val w = min(canvasW * 0.94, text.length * size * em + size * 0.9)
-        val h = size * 1.45
-        val cx = t.x * canvasW; val cy = t.y * canvasH
-        out.putJsonObject("transform") {
-            put("opacity", round(alpha(bg)))
-            putJsonObject("flexCrop") {
-                put("left", round((cx - w / 2).coerceIn(0.0, canvasW.toDouble())))
-                put("right", round((canvasW - cx - w / 2).coerceIn(0.0, canvasW.toDouble())))
-                put("top", round((cy - h / 2).coerceIn(0.0, canvasH.toDouble())))
-                put("bottom", round((canvasH - cy - h / 2).coerceIn(0.0, canvasH.toDouble())))
+    /**
+     * The look of a text as OpenChatCut text props: its font (one OpenChatCut's catalog loads, else
+     * the default), the outline as rings of hard shadows, the soft shadow, and the box behind it,
+     * all sized from the font size as [TextMetrics] says, the way the preview draws them.
+     */
+    fun textProps(out: JsonObjectBuilder, style: TextStyle, scale: Double) {
+        val size = fontSize(style, scale).toDouble()
+        out.put("fontFamily", TextFonts.resolve(style.fontFamily).family)
+        out.put("lineHeight", TextMetrics.LINE_HEIGHT)
+        val shadows = mutableListOf<String>()
+        style.outline?.let { o ->
+            val c = css(o)
+            // Two rings of 16 and 8 copies cover the letters' edge like a stroke of that width would.
+            listOf(TextMetrics.OUTLINE to 16, TextMetrics.OUTLINE / 2 to 8).forEach { (k, n) ->
+                val r = size * k
+                repeat(n) { i ->
+                    val a = 2 * PI * i / n
+                    shadows += "${round(r * cos(a))}px ${round(r * sin(a))}px 0 $c"
+                }
             }
         }
+        if (style.background == null) {
+            shadows += "0 ${round(size * TextMetrics.SHADOW_Y)}px ${round(size * TextMetrics.SHADOW_BLUR)}px rgba(0,0,0,${TextMetrics.SHADOW_ALPHA})"
+        }
+        out.put("textShadow", shadows.joinToString(", "))
+        val bg = style.background
+        out.put("bgEnabled", bg != null)
+        if (bg != null) {
+            out.put("bgColor", css(bg))
+            out.put("bgRadius", round(size * TextMetrics.BOX_RADIUS))
+            out.put("bgPaddingX", round(size * TextMetrics.BOX_PAD_X))
+            out.put("bgPaddingY", round(size * TextMetrics.BOX_PAD_Y))
+            out.put("bgBlur", 0); out.put("bgBorder", "none"); out.put("bgShadow", "none")
+        }
+    }
+
+    /** A "#RRGGBB" or "#RRGGBBAA" colour as CSS rgba(). */
+    fun css(hex: String): String {
+        val (r, g, b) = TextColors.rgb(hex)
+        return "rgba($r,$g,$b,${round(alpha(hex))})"
     }
 
     fun rgb(hex: String) = if (hex.length == 9) hex.substring(0, 7) else hex

@@ -103,6 +103,21 @@ class OpenChatCutBackendTest {
         assertTrue(types.none { it == "text" || it == "image" }, "$types")
     }
 
+    @Test fun CC_OVER_03_eachTextReachesOpenChatCutWithItsOwnFontOutlineAndBox() = runBlocking {
+        val a = phoneClip("f1")
+        var p = project(a)
+        listOf("Anton" to null, "Caveat" to "#FFFFFFB3", "Nonexistent" to null).forEachIndexed { i, (font, box) ->
+            // One after the other, so they share one text track.
+            p = TimelineOps.addText(p, "Text $i", i * 600_000L) { "t$i" }
+            p = TimelineOps.updateText(p, "t$i") { it.copy(durationUs = 600_000, style = it.style.copy(fontFamily = font, background = box, outline = if (i == 0) "#000000" else null)) }
+        }
+        backend.render(request(p, a)) { }
+        val texts = fake.updates.filter { it["type"]?.jsonPrimitive?.contentOrNull == "text" }.map { it["props"]!!.jsonObject }
+        assertEquals(listOf("Anton", "Caveat", "Montserrat"), texts.map { it["fontFamily"]!!.jsonPrimitive.content })
+        assertEquals(listOf(false, true, false), texts.map { it["bgEnabled"]!!.jsonPrimitive.content.toBoolean() })
+        assertTrue(fake.adds.none { it["type"]?.jsonPrimitive?.contentOrNull == "solid" }, "no separate box layers")
+    }
+
     @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {
         val clip = phoneClip("a1")
         val p = project(clip)
@@ -181,6 +196,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     var endlessRender = false
     val cancelledRenders = java.util.Collections.synchronizedList(mutableListOf<String>())
     val adds = mutableListOf<JsonObject>()
+    val updates = mutableListOf<JsonObject>()
     var imports = 0; private set
     var discards = 0; private set
 
@@ -270,6 +286,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
 
     private fun editItem(a: JsonObject): JsonObject {
         failNextEdit?.let { failNextEdit = null; return failed(it) }
+        a["updates"]?.jsonArray?.forEach { updates += it.jsonObject }
         val list = a["adds"]?.jsonArray ?: return buildJsonObject { put("ok", true) }
         val pool = committed + drafted
         val results = list.mapIndexed { i, e ->

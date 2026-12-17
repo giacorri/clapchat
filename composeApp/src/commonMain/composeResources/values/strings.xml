@@ -177,4 +177,25 @@
     <string name="text_caps">Capitals</string>
     <string name="preview_reconnecting">Lost the server, reconnecting…</string>
     <string name="preview_stopped">Preview stopped. Tap play to try again.</string>
+    <string name="text_tab_styles">Styles</string>
+    <string name="text_tab_font">Font</string>
+    <string name="text_tab_colour">Colour</string>
+    <string name="text_part_fill">Letters</string>
+    <string name="text_colour_none">No colour</string>
+    <string name="text_colour_custom">Pick any colour</string>
+    <string name="text_colour_recent">Recent</string>
+    <string name="text_colour_hue">Hue</string>
+    <string name="text_colour_shade">Shade and brightness</string>
+    <string name="text_box_opacity">Box opacity</string>
+    <string name="text_gesture_hint">Drag to move, pinch to resize, twist to rotate. Double tap a text to edit it.</string>
+    <string name="text_preset_classic">Classic</string>
+    <string name="text_preset_poster">Poster</string>
+    <string name="text_preset_label">Label</string>
+    <string name="text_preset_comic">Comic</string>
+    <string name="text_preset_note">Note</string>
+    <string name="text_preset_elegant">Elegant</string>
+    <string name="text_preset_sign">Sign</string>
+    <string name="text_preset_soft">Soft</string>
+    <string name="text_preset_typewriter">Typewriter</string>
+    <string name="text_preset_retro">Retro</string>
 </resources>

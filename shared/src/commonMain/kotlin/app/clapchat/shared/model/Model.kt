@@ -28,8 +28,11 @@ data class Project(
     val assets: List<AssetRef> = emptyList(),
 ) {
     companion object {
-        /** 2: crop, canvas blur, overlays, text styles, derived assets, filter and audio-fade effects. */
-        const val SCHEMA = 2
+        /**
+         * 2: crop, canvas blur, overlays, text styles, derived assets, filter and audio-fade effects.
+         * 3: a font per text ([TextStyle.fontFamily]).
+         */
+        const val SCHEMA = 3
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -212,6 +215,8 @@ data class TextStyle(
     /** Box behind the text, or null for none (e.g. "#000000AA"). */
     val background: String? = null,
     val uppercase: Boolean = false,
+    /** A family from [TextFonts]; null or an unknown name draws [TextFonts.DEFAULT]. */
+    val fontFamily: String? = null,
 )
 
 @Serializable

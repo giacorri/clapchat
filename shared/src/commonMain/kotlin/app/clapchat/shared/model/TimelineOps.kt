@@ -193,10 +193,12 @@ object TimelineOps {
 
     // --- text and music ---------------------------------------------------------------------
 
+    /** A new text layer at [atUs]; it takes the look of the last text added, so a series of titles match. */
     fun addText(p: Project, text: String, atUs: Long, id: () -> String = ::newId): Project {
         val total = max(totalDurationUs(p), Limits.MIN_CLIP_US)
         val start = atUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
-        val item = TextItem(id = id(), text = text, startUs = start, durationUs = min(Limits.TEXT_DEFAULT_US, total - start))
+        val style = textItems(p).lastOrNull()?.style ?: TextStyle()
+        val item = TextItem(id = id(), text = text, startUs = start, durationUs = min(Limits.TEXT_DEFAULT_US, total - start), style = style)
         val tracks = ensureTrack(p.tracks, TEXT_TRACK_ID, TrackKind.Text)
         return p.copy(tracks = tracks.map { if (it.id == TEXT_TRACK_ID) it.copy(items = it.items + item) else it })
     }
@@ -230,6 +232,34 @@ object TimelineOps {
             item is TextItem -> clampText(item.copy(transform = change(item.transform)))
             else -> item
         }
+    }
+
+    /**
+     * Sets the look of a visual item at item-local [localUs] from the preview's gestures: a property
+     * that has keyframes gets a keyframe there, as in a good mobile video editor; any other property
+     * changes the item's own transform.
+     */
+    fun transformAt(p: Project, itemId: String, localUs: Long, change: (Transform) -> Transform): Project {
+        val (base, keys) = when (val item = item(p, itemId)) {
+            is Clip -> item.transform to item.keyframes
+            is OverlayItem -> item.transform to item.keyframes
+            is TextItem -> item.transform to item.keyframes
+            else -> return p
+        }
+        val next = change(transformAt(base, keys, localUs))
+        val animated = keys.map { it.property }.toSet()
+        var out = setTransform(p, itemId) { t ->
+            t.copy(
+                x = if (AnimatedProperty.X in animated) t.x else next.x,
+                y = if (AnimatedProperty.Y in animated) t.y else next.y,
+                scale = if (AnimatedProperty.Scale in animated) t.scale else next.scale,
+                rotation = if (AnimatedProperty.Rotation in animated) t.rotation else next.rotation,
+            )
+        }
+        listOf(AnimatedProperty.X to next.x, AnimatedProperty.Y to next.y, AnimatedProperty.Scale to next.scale, AnimatedProperty.Rotation to next.rotation)
+            .filter { it.first in animated }
+            .forEach { (prop, v) -> out = setKeyframe(out, itemId, prop, localUs, v) }
+        return out
     }
 
     /** Rotates by a quarter turn clockwise, as the Rotate button does. */
@@ -528,12 +558,15 @@ object TimelineOps {
     private fun mapItems(p: Project, f: (Item) -> Item): Project =
         normalize(p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map(f)) }))
 
+    /** The same angle in -180 < a <= 180. */
+    fun normalDegrees(a: Double): Double = ((a % 360 + 540) % 360 - 180).let { if (it == -180.0) 180.0 else it }
+
     private fun clampText(t: TextItem): TextItem = t.copy(
         startUs = max(0, t.startUs),
         durationUs = max(Limits.MIN_CLIP_US, t.durationUs),
         style = t.style.copy(size = t.style.size.coerceIn(0.01, 0.3)),
         transform = t.transform.copy(x = t.transform.x.coerceIn(0.0, 1.0), y = t.transform.y.coerceIn(0.0, 1.0), scale = t.transform.scale.coerceIn(0.2, 5.0),
-            opacity = t.transform.opacity.coerceIn(0.0, 1.0)),
+            rotation = normalDegrees(t.transform.rotation), opacity = t.transform.opacity.coerceIn(0.0, 1.0)),
     )
 
     /**

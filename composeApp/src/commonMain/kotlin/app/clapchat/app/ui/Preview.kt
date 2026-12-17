@@ -3,8 +3,24 @@ package app.clapchat.app.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.em
+import app.clapchat.shared.model.TextMetrics
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,6 +72,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
@@ -83,7 +100,9 @@ data class Fx(val alpha: Float = 1f, val scale: Float = 1f, val shift: Float = 0
 /**
  * The output frame: the clip under the playhead placed by [Geometry] (crop, rotation, zoom,
  * keyframes) with its colour adjustments, the blurred canvas behind it, overlays and texts on top.
- * When a clip or overlay is selected, dragging moves it and pinching zooms it.
+ * When a clip or overlay is selected, dragging moves it and pinching zooms it. A text under the
+ * finger is picked and takes drag, pinch and two-finger rotation, snapping to the centre and the safe
+ * edges with a tick; a double tap on it asks to edit it.
  */
 @Composable
 fun PreviewStage(
@@ -95,7 +114,9 @@ fun PreviewStage(
     fx: Fx,
     onTransform: (itemId: String, localUs: Long, change: (Transform) -> Transform) -> Unit,
     onGestureEnd: () -> Unit,
-    onTextMove: (String, Double, Double) -> Unit,
+    onTextTransform: (itemId: String, localUs: Long, change: (Transform) -> Transform) -> Unit,
+    onSelectText: (String) -> Unit = {},
+    onEditText: (String) -> Unit = {},
 ) {
     val frames = LocalPreviewFrames.current
     DisposableEffect(images) {
@@ -118,19 +139,83 @@ fun PreviewStage(
             else -> overlays.firstOrNull { it.id == selectedId }?.let { it.id to playhead - it.startUs }
         }
         val currentTarget by rememberUpdatedState(target)
+        val texts = TimelineOps.allTexts(p).filter { playhead >= it.startUs && playhead < it.startUs + it.durationUs || it.id == selectedId }
+        val currentTexts by rememberUpdatedState(texts)
+        val currentPlayhead by rememberUpdatedState(playhead)
+        val currentSelected by rememberUpdatedState(selectedId)
+        val textSizes = remember { mutableStateMapOf<String, IntSize>() }
+        var guides by remember { mutableStateOf(Snap.NONE) }
+        val haptics = LocalHapticFeedback.current
+        val slack = with(density) { 12.dp.toPx() }
+        val snapReach = with(density) { 8.dp.toPx() }.toDouble()
+        val textTransform by rememberUpdatedState(onTextTransform)
+        val clipTransform by rememberUpdatedState(onTransform)
+        val gestureEnd by rememberUpdatedState(onGestureEnd)
+        val select by rememberUpdatedState(onSelectText)
+        val editText by rememberUpdatedState(onEditText)
+
+        // The top-most text whose (rotated) box, with some slack for a finger, holds [at].
+        fun textAt(at: Offset): TextItem? = currentTexts.lastOrNull { t ->
+            val size = textSizes[t.id] ?: return@lastOrNull false
+            val tr = TimelineOps.transformAt(t.transform, t.keyframes, currentPlayhead - t.startUs)
+            val r = -tr.rotation * PI / 180
+            val dx = at.x - tr.x * w; val dy = at.y - tr.y * h
+            val lx = dx * cos(r) - dy * sin(r); val ly = dx * sin(r) + dy * cos(r)
+            abs(lx) <= size.width / 2.0 + slack && abs(ly) <= size.height / 2.0 + slack
+        }
+
         val gestures = Modifier.pointerInput(Unit) {
-            detectTransformGestures { _, pan, zoom, _ ->
-                val (id, localUs) = currentTarget ?: return@detectTransformGestures
-                onTransform(id, localUs) { t -> t.copy(x = t.x + pan.x / w, y = t.y + pan.y / h, scale = t.scale * zoom) }
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                // The text under the finger, else the selected text: a small one can be pinched from around it.
+                val hit = textAt(down.position)
+                val text = hit ?: currentTexts.firstOrNull { it.id == currentSelected && currentPlayhead in it.startUs until it.startUs + it.durationUs }
+                if (hit != null) select(hit.id)
+                val clipTarget = if (text == null) currentTarget else null
+                if (text == null && clipTarget == null) return@awaitEachGesture
+                val localUs = text?.let { currentPlayhead - it.startUs }
+                val start = text?.let { TimelineOps.transformAt(it.transform, it.keyframes, localUs!!) }
+                var pan = Offset.Zero; var zoom = 1f; var turn = 0f
+                var moving = false
+                // What the text already sits on does not tick again when the drag starts.
+                var held = if (text != null && start != null) {
+                    val size = textSizes[text.id] ?: IntSize.Zero
+                    snapText(start.x, start.y, size.width.toDouble(), size.height.toDouble(), start.rotation, w, h, snapReach)
+                } else Snap.NONE
+                do {
+                    val e = awaitPointerEvent()
+                    if (e.changes.any { it.isConsumed }) break
+                    val dz = e.calculateZoom(); val dr = e.calculateRotation(); val dp = e.calculatePan()
+                    if (!moving) {
+                        pan += dp; zoom *= dz; turn += dr
+                        val centroid = e.calculateCentroidSize(useCurrent = false)
+                        moving = abs(1 - zoom) * centroid > viewConfiguration.touchSlop ||
+                            abs(turn * PI.toFloat() * centroid / 180f) > viewConfiguration.touchSlop ||
+                            pan.getDistance() > viewConfiguration.touchSlop
+                        if (!moving) continue
+                        if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + pan.x / w, y = t.y + pan.y / h, scale = t.scale * zoom) } }
+                    } else {
+                        pan += dp; zoom *= dz; turn += dr
+                        if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + dp.x / w, y = t.y + dp.y / h, scale = t.scale * dz) } }
+                    }
+                    if (text != null && start != null) {
+                        val size = textSizes[text.id] ?: IntSize.Zero
+                        val scale = (start.scale * zoom).coerceIn(0.2, 5.0)
+                        // The box grows with the pinch; its size on screen was measured at the start scale.
+                        val k = scale / start.scale
+                        val snap = snapText(start.x + pan.x / w, start.y + pan.y / h, size.width * k, size.height * k,
+                            start.rotation + turn, w, h, snapReach)
+                        if (snap.newlyHolds(held)) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        held = snap; guides = snap
+                        textTransform(text.id, localUs!!) { t -> t.copy(x = snap.x, y = snap.y, scale = scale, rotation = snap.rotation) }
+                    }
+                    e.changes.forEach { if (it.positionChanged()) it.consume() }
+                } while (e.changes.any { it.pressed })
+                guides = Snap.NONE
+                if (moving) gestureEnd()
             }
         }.pointerInput(Unit) {
-            // detectTransformGestures has no end callback: watch for all fingers lifting.
-            awaitPointerEventScope {
-                while (true) {
-                    val e = awaitPointerEvent()
-                    if (e.changes.all { !it.pressed } && currentTarget != null) onGestureEnd()
-                }
-            }
+            detectTapGestures(onDoubleTap = { at -> textAt(at)?.let { editText(it.id) } })
         }
 
         Box(Modifier.fillMaxSize().testTag(TestTags.PREVIEW).then(gestures)) {
@@ -148,8 +233,9 @@ fun PreviewStage(
                 }
             }
             overlays.forEach { o -> OverlayView(p, o, playhead - o.startUs, images, w, h, o.id == selectedId) }
+            TextLayers(p, texts, playhead, selectedId, w, h) { id, size -> textSizes[id] = size }
+            SnapGuides(guides, w, h)
         }
-        TextLayers(p, playhead, selectedId, w, h, onTextMove)
     }
 }
 
@@ -214,46 +300,89 @@ private fun OverlayView(p: Project, o: OverlayItem, localUs: Long, images: ClipI
     }
 }
 
+/**
+ * Texts drawn the way the export draws them (see [TextMetrics]): the font, a stroke for the outline,
+ * the soft shadow, the box with its padding and corners, the wrap width and the line height.
+ */
 @Composable
-private fun TextLayers(p: Project, at: Long, selectedId: String?, w: Double, h: Double, onMove: (String, Double, Double) -> Unit) {
+private fun TextLayers(p: Project, texts: List<TextItem>, at: Long, selectedId: String?, w: Double, h: Double, onSize: (String, IntSize) -> Unit) {
     val density = LocalDensity.current
-    TimelineOps.allTexts(p).filter { at >= it.startUs && at < it.startUs + it.durationUs || it.id == selectedId }.forEach { t: TextItem ->
+    texts.forEach { t: TextItem ->
         val tr = TimelineOps.transformAt(t.transform, t.keyframes, at - t.startUs)
-        val fontSize = with(density) { (t.style.size * tr.scale * h).toFloat().toDp().toSp() }
-        var drag by remember(t.id) { mutableStateOf(Offset.Zero) }
+        val px = t.style.size * tr.scale * h
+        fun dp(v: Double) = with(density) { v.toFloat().toDp() }
         val visible = at >= t.startUs && at < t.startUs + t.durationUs
-        val bg = t.style.background?.let { parseColor(it) }
+        val words = if (t.style.uppercase) t.text.uppercase() else t.text
+        val maxWidth = w * TextMetrics.wrapWidth(p.format, t.style.background != null)
         Box(Modifier.fillMaxSize()) {
-            Text(
-                if (t.style.uppercase) t.text.uppercase() else t.text,
-                style = Type.body.copy(
-                    fontSize = fontSize,
-                    fontWeight = if (t.style.bold) FontWeight.Bold else FontWeight.Normal,
-                    color = parseColor(t.style.color).copy(alpha = if (visible) tr.opacity.toFloat() else 0.4f),
-                    textAlign = TextAlign.Center,
-                    // The export draws a soft shadow under text; an outline colour picks its tint.
-                    shadow = Shadow(t.style.outline?.let { parseColor(it) } ?: Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 6f),
-                ),
+            StyledText(
+                words, t.style, px, selected = t.id == selectedId,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset { IntOffset((tr.x * w + drag.x).roundToInt(), (tr.y * h + drag.y).roundToInt()) }
-                    .graphicsLayer { translationX = -size.width / 2; translationY = -size.height / 2; rotationZ = tr.rotation.toFloat() }
-                    .then(if (bg != null) Modifier.background(bg) else Modifier)
-                    .then(if (t.id == selectedId) Modifier.border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(6.dp)) else Modifier)
-                    .pointerInput(t.id, w, h) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                val nx = (t.transform.x + drag.x / w).coerceIn(0.0, 1.0)
-                                val ny = (t.transform.y + drag.y / h).coerceIn(0.0, 1.0)
-                                drag = Offset.Zero
-                                onMove(t.id, nx, ny)
-                            },
-                        ) { change, amount -> change.consume(); drag += amount }
+                    .offset { IntOffset((tr.x * w).roundToInt(), (tr.y * h).roundToInt()) }
+                    .graphicsLayer {
+                        translationX = -size.width / 2f; translationY = -size.height / 2f; rotationZ = tr.rotation.toFloat()
+                        alpha = if (visible) tr.opacity.toFloat() else 0.4f
                     }
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .widthIn(max = dp(maxWidth))
+                    .onSizeChanged { onSize(t.id, it) },
             )
         }
     }
+}
+
+/** Lines across the frame where a dragged text has snapped. */
+@Composable
+private fun SnapGuides(snap: Snap, w: Double, h: Double) {
+    if (snap.xs.isEmpty() && snap.ys.isEmpty()) return
+    Canvas(Modifier.fillMaxSize()) {
+        val line = Palette.accent.copy(alpha = 0.9f); val width = 1.dp.toPx()
+        snap.xs.forEach { x -> drawLine(line, Offset((x * w).toFloat(), 0f), Offset((x * w).toFloat(), size.height), width) }
+        snap.ys.forEach { y -> drawLine(line, Offset(0f, (y * h).toFloat()), Offset(size.width, (y * h).toFloat()), width) }
+    }
+}
+
+/**
+ * Where a dragged text lands: its centre, as fractions of the frame, and its angle in degrees, with the
+ * guide lines it snapped to ([xs], [ys] as fractions; [straight] when the angle snapped).
+ */
+internal data class Snap(val x: Double, val y: Double, val rotation: Double, val xs: List<Double>, val ys: List<Double>, val straight: Boolean) {
+    /** True when this snap holds a line or angle that [before] did not: the moment for a tick. */
+    fun newlyHolds(before: Snap): Boolean = xs.any { it !in before.xs } || ys.any { it !in before.ys } || (straight && !before.straight)
+
+    companion object {
+        val NONE = Snap(0.0, 0.0, 0.0, emptyList(), emptyList(), false)
+        /** Safe margin from the frame's edges, as a share of each side. */
+        const val MARGIN = 0.05
+        /** Degrees within which the angle snaps to a quarter turn. */
+        const val ANGLE = 4.0
+    }
+}
+
+/**
+ * Snaps a text centred at ([x], [y]) (fractions of a [w] x [h] frame), [bw] x [bh] pixels before its
+ * [rotation], to the frame's centre lines and to the safe margins, each within [reach] pixels; the
+ * angle snaps to the nearest quarter turn within [Snap.ANGLE] degrees.
+ */
+internal fun snapText(x: Double, y: Double, bw: Double, bh: Double, rotation: Double, w: Double, h: Double, reach: Double): Snap {
+    val turns = rotation / 90
+    val nearest = kotlin.math.round(turns) * 90
+    val straight = abs(rotation - nearest) <= Snap.ANGLE
+    val angle = TimelineOps.normalDegrees(if (straight) nearest else rotation)
+    // The rotated box's extent on screen.
+    val r = angle * PI / 180
+    val ew = abs(bw * cos(r)) + abs(bh * sin(r)); val eh = abs(bw * sin(r)) + abs(bh * cos(r))
+
+    fun axis(c: Double, size: Double, extent: Double): Pair<Double, Double?> {
+        val px = c * size; val half = extent / 2; val m = Snap.MARGIN * size
+        // Centre, then the near and far margins: the closest within reach wins.
+        val options = listOf(size / 2 to size / 2, m + half to m, size - m - half to size - m)
+        val best = options.minBy { abs(it.first - px) }
+        return if (abs(best.first - px) <= reach) best.first / size to best.second / size else c to null
+    }
+    val (sx, gx) = axis(x, w, ew)
+    val (sy, gy) = axis(y, h, eh)
+    return Snap(sx.coerceIn(0.0, 1.0), sy.coerceIn(0.0, 1.0), angle, listOfNotNull(gx), listOfNotNull(gy), straight)
 }
 
 internal enum class Grab { None, Move, L, T, R, B, TL, TR, BL, BR }

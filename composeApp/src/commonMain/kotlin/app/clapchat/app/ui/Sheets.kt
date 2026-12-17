@@ -119,7 +119,7 @@ fun ToolPanel(
                         onMute = { mute -> model.edit { TimelineOps.setMuted(it, m.id, mute) } })
                     if (m != null) AudioFadeControls(model, m)
                 }
-                Sheet.Text -> text?.let { TextSheet(model, it) }
+                Sheet.Text -> text?.let { TextPanel(model, project, it) }
                 Sheet.Transition -> transitionClip?.let { TransitionSheet(model, it) }
                 Sheet.Format -> FormatSheet(project.format) { f -> model.edit { TimelineOps.setFormat(it, f) } }
                 Sheet.Adjust -> (clip ?: overlay)?.let { AdjustSheet(model, it) }
@@ -214,33 +214,6 @@ private fun VolumeSheet(volume: Double, muted: Boolean, onVolume: (Double) -> Un
         },
         colors = sliderColors(),
     )
-}
-
-@Composable
-private fun TextSheet(model: EditorModel, t: TextItem) {
-    Field(t.text, { v -> model.edit("text:${t.id}") { pr -> TimelineOps.updateText(pr, t.id) { it.copy(text = v) } } },
-        stringResource(Res.string.text_hint), "", KeyboardType.Text)
-    Spacer(Modifier.height(12.dp))
-    Text(stringResource(Res.string.text_size), style = Type.caption)
-    Slider(
-        value = t.style.size.toFloat(), valueRange = 0.02f..0.15f,
-        onValueChange = { v -> model.edit("text-size:${t.id}") { pr -> TimelineOps.updateText(pr, t.id) { it.copy(style = it.style.copy(size = v.toDouble())) } } },
-        onValueChangeFinished = { model.endGesture() },
-        colors = sliderColors(),
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf("#FFFFFF", "#FFE082", "#4FC3F7", "#FF8A80", "#000000").forEach { hex ->
-            val selected = t.style.color.equals(hex, true)
-            PressScale({ model.edit { pr -> TimelineOps.updateText(pr, t.id) { it.copy(style = it.style.copy(color = hex)) } } }) { m ->
-                val scale by animateFloatAsState(if (selected) 1.15f else 1f, Motion.bouncy(), label = "swatch")
-                Box(m.size((30 * scale).dp).clip(RoundedCornerShape(50)).background(parseColor(hex))
-                    .border(2.dp, if (selected) Palette.accent else Palette.border, RoundedCornerShape(50)))
-            }
-        }
-    }
-    TextStyleControls(model, t)
-    Spacer(Modifier.height(10.dp))
-    Text(stringResource(Res.string.text_drag_hint), style = Type.caption)
 }
 
 @Composable

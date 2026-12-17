@@ -7,6 +7,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -33,6 +35,10 @@ import app.clapchat.shared.model.FilterEffect
 import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.Keyframe
 import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.TextColors
+import app.clapchat.shared.model.TextFonts
+import app.clapchat.shared.model.TextPreset
+import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.TransitionKind
@@ -229,7 +235,9 @@ class EditorFeaturesTest {
     @Test fun CC_OVER_03_textToolAddsTextThatIsTypedAndDraggedOnThePreview() = with(editor()) {
         tool("Text")
         rule.onNode(hasSetTextAction()).performTextReplacement("Hello")
+        rule.onNodeWithText("Colour").performScrollTo().performClick()
         rule.onNodeWithText("Box").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("#000000").performScrollTo().performClick()
         keep()
         val t = TimelineOps.textItems(project).single()
         assertEquals("Hello", t.text)
@@ -237,6 +245,56 @@ class EditorFeaturesTest {
         rule.onNodeWithText("Hello").performTouchInput { down(center); repeat(5) { moveBy(Offset(0f, -12f), delayMillis = 30) }; up() }
         val y = TimelineOps.textItems(project).single().transform.y
         assertTrue(y < t.transform.y - 0.03, "y ${t.transform.y} -> $y")
+    }
+
+    private fun EditorRobot.textStyle() = TimelineOps.textItems(project).single().style
+
+    @Test fun CC_OVER_03_theFontTabShowsEachFontAndSetsIt() = with(editor()) {
+        tool("Text")
+        rule.onNodeWithText("Font").performScrollTo().performClick()
+        TextFonts.all.forEach { rule.onNodeWithText(it.family).performScrollTo().assertIsDisplayed() }
+        rule.onNodeWithText("Bangers").performScrollTo().performClick()
+        rule.onNode(hasText("Bangers") and isSelectable()).assertIsSelected()
+        keep()
+        assertEquals("Bangers", textStyle().fontFamily)
+    }
+
+    @Test fun CC_OVER_03_colourComesFromThePaletteTheFreePickerAndStaysReadable() = with(editor()) {
+        tool("Text")
+        rule.onNodeWithText("Colour").performScrollTo().performClick()
+        rule.onNodeWithText("Letters").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("#FF5252").performScrollTo().performClick()
+        rule.onNodeWithText("Outline").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("#000000").performScrollTo().performClick()
+        assertEquals("#FF5252", textStyle().color)
+        assertEquals("#000000", textStyle().outline)
+        // A red outline on red letters: the letters turn black or white to stay readable.
+        rule.onNodeWithContentDescription("#E53935").performScrollTo().performClick()
+        assertTrue(textStyle().color in setOf("#000000", "#FFFFFF"), textStyle().color)
+        // The free picker: drag on the shade square to a colour the palette does not have.
+        rule.onNodeWithText("Letters").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Pick any colour").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Hue").performScrollTo().performTouchInput { click(Offset(width * 0.6f, centerY)) }
+        rule.onNodeWithContentDescription("Shade and brightness").performScrollTo().performTouchInput {
+            down(Offset(width * 0.2f, height * 0.2f)); moveTo(Offset(width * 0.7f, height * 0.15f)); up()
+        }
+        val picked = textStyle().color
+        assertTrue(picked !in TextColors.palette, picked)
+        val hsv = TextColors.toHsv(picked)
+        assertTrue(hsv.h in 200.0..235.0 && hsv.s in 0.6..0.8 && hsv.v in 0.8..0.9, "$picked $hsv")
+        // Colours used in the project come back as recent ones.
+        rule.onNodeWithContentDescription("Pick any colour").performScrollTo().performClick()
+        rule.onNodeWithText("Recent").performScrollTo().assertIsDisplayed()
+        Unit
+    }
+
+    @Test fun CC_OVER_04_aStyleTileAppliesItsLookAndKeepsTheSize() = with(editor()) {
+        tool("Text")
+        rule.onNodeWithText("Styles").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Sign").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Sign").assertIsSelected()
+        keep()
+        assertEquals(TextPreset.Sign.applyTo(TextStyle()), textStyle())
     }
 
     @Test fun CC_OVER_05_captionsPanelAsksTheServerAndAddsTimedCaptions() {

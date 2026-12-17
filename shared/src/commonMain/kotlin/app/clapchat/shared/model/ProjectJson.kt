@@ -22,7 +22,7 @@ object ProjectJson {
         val tree = json.parseToJsonElement(text).jsonObject
         val schema = tree["schema"]?.jsonPrimitive?.int ?: 1
         if (schema > Project.SCHEMA) throw SerializationException("Project schema $schema is newer than this build (${Project.SCHEMA})")
-        // Schema 1 -> 2 only added fields with defaults: the same reader fills them in.
+        // Schemas 1 -> 2 -> 3 only added fields with defaults: the same reader fills them in.
         return json.decodeFromJsonElement(Project.serializer(), tree).copy(schema = Project.SCHEMA)
     }
 }
