@@ -198,4 +198,6 @@
     <string name="text_preset_soft">Soft</string>
     <string name="text_preset_typewriter">Typewriter</string>
     <string name="text_preset_retro">Retro</string>
+    <string name="agent_summary">Agent · %1$s</string>
+    <string name="agent_kept_yours">Kept your change</string>
 </resources>

@@ -20,6 +20,8 @@ import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.History
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.ProjectDiff
+import app.clapchat.shared.model.ProjectMerge
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.newId
 import kotlinx.coroutines.CancellationException
@@ -36,6 +38,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 enum class SaveState { Saved, Saving, Offline }
 
@@ -58,7 +62,15 @@ data class EditorState(
     val notice: String? = null,
     /** A server tool at work (captions, slow motion…); one at a time. */
     val tool: ToolUi? = null,
+    /** What the last turn of an agent (or another editor) changed, until shown long enough or undone. */
+    val agent: AgentChip? = null,
 )
+
+/**
+ * The calm summary of one agent turn, e.g. "Shortened 47 clips · −22 s". [keptYours] says a change of
+ * the user's won over the agent's on the same field.
+ */
+data class AgentChip(val turn: Int, val label: String, val keptYours: Boolean = false)
 
 data class ToolUi(val kind: ToolKind, val progress: Double, val message: String)
 
@@ -95,7 +107,17 @@ object EditorSessions {
  * once and to the server shortly after. Changes made on the server (by an agent over MCP) are pulled in
  * as undoable steps.
  */
-class EditorModel(app: AppModel, initial: Project) {
+class EditorModel(
+    app: AppModel,
+    initial: Project,
+    /** Server writes closer than this to each other are one agent turn, until the server says where turns end. */
+    private val turnGapMs: Long = AGENT_TURN_GAP_MS,
+) {
+    companion object {
+        /** The gap that closes a turn of an outside MCP client in docs/AGENT-VISUALS.md §1.6. */
+        const val AGENT_TURN_GAP_MS = 8_000L
+    }
+
     /** Rebound by [EditorSessions] when the activity is recreated. */
     private var app: AppModel = app
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -117,6 +139,23 @@ class EditorModel(app: AppModel, initial: Project) {
      * would push the stale copy back over the newer revision.
      */
     private var confirmed = initial.revision == 0L
+
+    /** The last copy known to equal the server's: what both sides share in a three-way merge. */
+    private var base: Project? = null
+
+    /**
+     * The agent turn being received. Until the server sends turn ids, a turn is a burst of server
+     * writes with no local edit in between and gaps under [turnGapMs]; the whole burst is one undo step.
+     */
+    private class Turn(val id: Int, val before: Project, var after: Project, var lastAt: TimeMark, var keptYours: Boolean)
+    private var turn: Turn? = null
+    private var turnCount = 0
+    /** A local edit, undo or redo since the turn: the history's last step is no longer the turn. */
+    private var editedSinceTurn = false
+
+    /** An open tool panel: the project when it opened, and that project with only the panel's own edits. */
+    private var panelStart: Project? = null
+    private var panelOwn: Project? = null
 
     val project: Project get() = _state.value.project
 
@@ -152,6 +191,8 @@ class EditorModel(app: AppModel, initial: Project) {
         val after = change(before)
         if (after == before) return
         history.record(before, coalesceKey)
+        editedSinceTurn = true
+        panelOwn = panelOwn?.let(change)
         set(after)
     }
 
@@ -204,8 +245,40 @@ class EditorModel(app: AppModel, initial: Project) {
     /** Ends a continuous gesture so the next edit is its own undo step. */
     fun endGesture() = history.seal()
 
-    fun undo() { history.undo(project)?.let(::set) }
-    fun redo() { history.redo(project)?.let(::set) }
+    fun undo() { history.undo(project)?.let { editedSinceTurn = true; set(it) } }
+    fun redo() { history.redo(project)?.let { editedSinceTurn = true; set(it) } }
+
+    /**
+     * Takes the last agent turn back. Right after it this is a plain undo; after local edits it puts
+     * back only what the turn changed, so the user's later edits stay (one undo step of its own).
+     */
+    fun undoAgentTurn() {
+        val t = turn ?: return
+        turn = null
+        _state.update { it.copy(agent = null) }
+        if (!editedSinceTurn) { undo(); return }
+        edit { cur -> ProjectMerge.merge(base = t.after, mine = cur, theirs = t.before).project.copy(revision = cur.revision, updatedAt = cur.updatedAt) }
+    }
+
+    /** The chip has been shown long enough; [chip] guards against hiding a newer one. */
+    fun clearAgent(chip: AgentChip) = _state.update { if (it.agent == chip) it.copy(agent = null) else it }
+
+    // --- tool panels -----------------------------------------------------------------------------
+
+    fun beginPanel() { panelStart = project; panelOwn = project }
+
+    fun endPanel() { panelStart = null; panelOwn = null }
+
+    /**
+     * Cancelling a panel puts back only what the panel changed: an agent edit that arrived while it was
+     * open stays (docs/AGENT-VISUALS.md §4.4).
+     */
+    fun cancelPanel() {
+        val start = panelStart ?: return
+        val own = panelOwn ?: start
+        endPanel()
+        edit { cur -> ProjectMerge.merge(base = own, mine = cur, theirs = start).project.copy(revision = cur.revision, updatedAt = cur.updatedAt) }
+    }
 
     fun select(id: String?) = _state.update { it.copy(selectedId = id) }
 
@@ -263,6 +336,7 @@ class EditorModel(app: AppModel, initial: Project) {
         try {
             val saved = c.save(toSave)
             confirmed = true
+            base = saved
             // Keep edits made while the request was in flight; adopt only the new revision.
             _state.update { s ->
                 val p = if (s.project == toSave) saved else s.project.copy(revision = saved.revision)
@@ -274,8 +348,12 @@ class EditorModel(app: AppModel, initial: Project) {
             throw e
         } catch (e: ApiException) {
             val server = if (e.error.code == ErrorCodes.CONFLICT) runCatching { c.project(toSave.id) }.getOrNull() else null
-            if (server != null) adoptServer(server, "Updated from the server")
-            else _state.update { it.copy(save = SaveState.Offline) }
+            when {
+                server == null -> _state.update { it.copy(save = SaveState.Offline) }
+                // The agent wrote meanwhile: keep both sides instead of dropping the user's edits.
+                confirmed && base != null -> receive(server)
+                else -> adoptServer(server, "Updated from the server")
+            }
         } catch (e: Exception) {
             _state.update { it.copy(save = SaveState.Offline) }
             // Probably the network changed: find the address that answers now and retry soon.
@@ -284,6 +362,42 @@ class EditorModel(app: AppModel, initial: Project) {
         }
     }
 
+    private fun same(a: Project, b: Project) = a.copy(revision = 0, updatedAt = 0) == b.copy(revision = 0, updatedAt = 0)
+
+    /**
+     * Brings in a newer server revision written elsewhere (an agent over MCP). Local edits not saved
+     * yet are merged with it, the user winning on the same field; the result is one undo step per
+     * agent turn and a summary chip of what the turn changed. Call it holding [saveLock].
+     */
+    private fun receive(server: Project) {
+        val current = project
+        val shared = base
+        val merged = if (dirty && shared != null && !same(current, shared)) ProjectMerge.merge(shared, current, server) else ProjectMerge.Result(server, false)
+        val next = merged.project
+        base = server
+        confirmed = true
+        if (!same(current, next)) {
+            val open = turn?.takeIf { !editedSinceTurn && it.lastAt.elapsedNow().inWholeMilliseconds <= turnGapMs }
+            val t = open ?: Turn(++turnCount, current, next, TimeSource.Monotonic.markNow(), false).also {
+                history.record(current, "agent:${it.id}")
+                history.seal()
+            }
+            t.after = next
+            t.lastAt = TimeSource.Monotonic.markNow()
+            t.keptYours = t.keptYours || merged.keptMine
+            turn = t
+            editedSinceTurn = false
+            val label = ProjectDiff.summary(t.before, next) ?: "Other changes"
+            _state.update { it.copy(agent = AgentChip(t.id, label, t.keptYours)) }
+        }
+        dirty = !same(next, server)
+        val sel = _state.value.selectedId?.takeIf { id -> TimelineOps.item(next, id) != null }
+        _state.update { it.copy(project = next, selectedId = sel, canUndo = history.canUndo, canRedo = history.canRedo, save = if (dirty) SaveState.Saving else SaveState.Saved) }
+        app.cacheProject(next)
+        if (dirty) scheduleSave(0)
+    }
+
+    /** Replaces a copy not known to descend from the server's latest (the phone's cache) with the server's. */
     private fun adoptServer(server: Project, notice: String) {
         val undoable = confirmed
         // Every step of an unconfirmed copy builds on the stale one: none may be pushed back.
@@ -293,6 +407,7 @@ class EditorModel(app: AppModel, initial: Project) {
                 notice = notice.takeIf { undoable || dirty })
         }
         confirmed = true
+        base = server
         dirty = false
         app.cacheProject(server)
     }
@@ -311,8 +426,8 @@ class EditorModel(app: AppModel, initial: Project) {
             val server = runCatching { c.project(project.id) }.getOrNull() ?: continue
             saveLock.withLock {
                 if (dirty) return@withLock
-                if (server.revision > project.revision) adoptServer(server, "Updated by another editor. Undo to revert.")
-                else if (server.revision == project.revision) confirmed = true
+                if (server.revision > project.revision) { if (confirmed) receive(server) else adoptServer(server, "Updated by another editor. Undo to revert.") }
+                else if (server.revision == project.revision) { confirmed = true; base = server }
             }
         }
     }

@@ -174,15 +174,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     // Server tools show only when this server can run them.
     val tools = info?.tools?.toSet() ?: emptySet()
 
-    // A panel puts back what it changed when cancelled: the project as it was when the panel opened.
-    var panelStart by remember { mutableStateOf<Project?>(null) }
+    // A cancelled panel puts back only what it changed, never an agent's edit made while it was open.
     val cropFrame = remember { mutableStateOf<(@Composable (Modifier) -> Unit)?>(null) }
-    fun open(s: Sheet) { panelStart = if (s.isPanel()) model.project else null; sheet = s }
+    fun open(s: Sheet) { if (s.isPanel()) model.beginPanel() else model.endPanel(); sheet = s }
     fun closePanel(keep: Boolean) {
-        val start = panelStart
-        if (!keep && start != null) model.edit { cur -> start.copy(revision = cur.revision) }
+        if (keep) model.endPanel() else model.cancelPanel()
         model.endGesture()
-        panelStart = null
         sheet = Sheet.None
     }
     // System back closes the panel (keeping its changes) or clears the selection before it leaves the editor.
@@ -248,6 +245,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = Palette.accent, trackColor = Palette.border,
                 )
             }
+        }
+        state.agent?.let { a ->
+            val text = stringResource(Res.string.agent_summary, a.label) + if (a.keptYours) " · " + stringResource(Res.string.agent_kept_yours) else ""
+            Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Chat,
+                action = stringResource(Res.string.undo), onAction = { model.undoAgentTurn() })
+            LaunchedEffect(a) { kotlinx.coroutines.delay(AGENT_CHIP_MS); model.clearAgent(a) }
         }
         state.notice?.let { n ->
             Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = if (state.canUndo) stringResource(Res.string.undo) else null, onAction = { model.undo(); model.clearNotice() })
@@ -471,3 +474,6 @@ fun parseColor(hex: String): Color = runCatching {
     if (hex.length <= 7) Color(0xFF000000 or v) else Color(((v and 0xFF) shl 24) or (v ushr 8))
 }.getOrDefault(Color.White)
 
+
+/** How long an agent turn's summary chip stays (docs/AGENT-VISUALS.md §2.1). */
+private const val AGENT_CHIP_MS = 4_000L

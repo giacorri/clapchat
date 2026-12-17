@@ -14,6 +14,8 @@ import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.FilterEffect
+import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ProjectJson
@@ -124,11 +126,110 @@ class EditorSessionTest {
         server.store(server.project().copy(name = "agent")) // an agent over MCP
         waitFor("the agent's edit to arrive") { editor.project.name == "agent" }
         assertTrue(editor.state.value.canUndo)
-        assertTrue(editor.state.value.notice.orEmpty().contains("another editor"))
+        assertEquals("Renamed", editor.state.value.agent?.label)
 
         editor.undo()
         waitFor("the revert to reach the server") { server.project().name == "mine" }
         assertEquals(3, server.project().revision)
+    }
+
+    // --- agent turns ------------------------------------------------------------------------------
+
+    private val S = 1_000_000L
+
+    /** Three 6 s clips on the server, opened in a confirmed editor that has done its first check. */
+    private suspend fun openWithClips(turnGapMs: Long = EditorModel.AGENT_TURN_GAP_MS): EditorModel {
+        val refs = listOf("a1", "b1", "c1").map { AssetRef(it, "$it.mp4", MediaKind.Video, 6 * S) }
+        var n = 0
+        server.store(TimelineOps.addMedia(project("Trip", 0), refs, id = { "clip${++n}" }))
+        val editor = if (turnGapMs == EditorModel.AGENT_TURN_GAP_MS) EditorSessions.open(activity(), server.project())
+            else EditorModel(activity(), server.project(), turnGapMs).also { extra += it }
+        waitFor("the first server check") { server.reads > 0 }
+        delay(200)
+        return editor
+    }
+    private val extra = mutableListOf<EditorModel>()
+    @AfterTest fun closeExtra() = extra.forEach { it.close() }
+
+    /** An agent over MCP writes [change] on the server, and the open editor receives it. */
+    private suspend fun agent(editor: EditorModel, change: (Project) -> Project) {
+        val written = change(server.project())
+        server.store(written)
+        waitFor("the agent's write to arrive") { editor.project.revision == server.project().revision }
+    }
+
+    private fun clip(p: Project, id: String) = TimelineOps.clips(p).first { it.id == id }
+
+    @Test fun anAgentTurnInThreeBatchesIsOneUndoStep() = runBlocking {
+        val editor = openWithClips()
+        val start = editor.project
+        assertFalse(editor.state.value.canUndo)
+        agent(editor) { TimelineOps.trimClip(it, "clip1", 0, 4 * S) }
+        agent(editor) { TimelineOps.trimClip(it, "clip2", 0, 5 * S) }
+        agent(editor) { TimelineOps.delete(it, "clip3") }
+        assertEquals("Deleted clip · Shortened 2 clips · \u22123 s", editor.state.value.agent?.label)
+
+        editor.undo()
+        assertEquals(TimelineOps.clips(start), TimelineOps.clips(editor.project), "one undo takes the whole turn back")
+        assertFalse(editor.state.value.canUndo, "the turn was one step, not three")
+        waitFor("the revert to reach the server") { TimelineOps.clips(server.project()) == TimelineOps.clips(start) }
+    }
+
+    @Test fun aPauseOrALocalEditStartsANewTurn() = runBlocking {
+        val editor = openWithClips(turnGapMs = 1_000)
+        agent(editor) { TimelineOps.setSpeed(it, "clip1", 2.0) }
+        delay(1_500) // longer than the gap: the agent's next write is another turn
+        agent(editor) { TimelineOps.setSpeed(it, "clip2", 2.0) }
+        assertEquals("Speed 2\u00d7", editor.state.value.agent?.label, "the chip tells the new turn only")
+        editor.undo()
+        assertEquals(2.0, clip(editor.project, "clip1").speed, "only the second turn went back")
+        assertEquals(1.0, clip(editor.project, "clip2").speed)
+        assertTrue(editor.state.value.canUndo)
+        editor.undo()
+        assertEquals(1.0, clip(editor.project, "clip1").speed)
+    }
+
+    @Test fun undoTurnAfterALocalEditKeepsTheLocalEdit() = runBlocking {
+        val editor = openWithClips()
+        agent(editor) { TimelineOps.delete(it, "clip3") }
+        editor.edit { TimelineOps.setVolume(it, "clip1", 0.3) }
+        editor.undoAgentTurn()
+        assertEquals(listOf("clip1", "clip2", "clip3"), TimelineOps.clips(editor.project).map { it.id }, "the agent's delete is back")
+        assertEquals(0.3, clip(editor.project, "clip1").volume, "the user's later edit stays")
+        assertNull(editor.state.value.agent)
+        waitFor("the result to reach the server") { TimelineOps.clips(server.project()).size == 3 && clip(server.project(), "clip1").volume == 0.3 }
+    }
+
+    @Test fun aConflictingSaveKeepsBothSidesAndTheUsersSameField() = runBlocking {
+        val editor = openWithClips()
+        // The user changes clip2's speed; before the save leaves, the agent writes clip2's speed and trims clip3.
+        editor.edit { TimelineOps.setSpeed(it, "clip2", 0.5) }
+        server.store(TimelineOps.trimClip(TimelineOps.setSpeed(server.project(), "clip2", 2.0), "clip3", 0, 2 * S))
+        waitFor("the merged project to be saved") {
+            val p = server.project()
+            clip(p, "clip2").speed == 0.5 && clip(p, "clip3").sourceOutUs == 2 * S
+        }
+        assertEquals(0.5, clip(editor.project, "clip2").speed, "the user's value on the same field wins")
+        assertEquals(2 * S, clip(editor.project, "clip3").sourceOutUs, "the agent's other change is kept")
+        assertTrue(editor.state.value.agent?.keptYours == true)
+        // Undo takes the agent's part back and leaves the user's edit.
+        editor.undo()
+        assertEquals(0.5, clip(editor.project, "clip2").speed)
+        assertEquals(6 * S, clip(editor.project, "clip3").sourceOutUs)
+    }
+
+    @Test fun cancellingAPanelKeepsWhatTheAgentDidMeanwhile() = runBlocking {
+        val editor = openWithClips()
+        editor.beginPanel()
+        editor.edit("speed") { TimelineOps.setSpeed(it, "clip1", 3.0) } // the Speed panel's slider
+        waitFor("the slider's value to be saved") { clip(server.project(), "clip1").speed == 3.0 }
+        agent(editor) { TimelineOps.setEffect(TimelineOps.setVolume(it, "clip1", 0.4), "clip2", FilterEffect(FilterLook.Warm)) }
+
+        editor.cancelPanel()
+        val p = editor.project
+        assertEquals(1.0, clip(p, "clip1").speed, "the panel's own change goes back")
+        assertEquals(0.4, clip(p, "clip1").volume, "the agent's change on the same clip stays")
+        assertEquals(FilterLook.Warm, clip(p, "clip2").effects.filterIsInstance<FilterEffect>().firstOrNull()?.look, "and on another clip")
     }
 
     @Test fun cancelStopsTheExportOnTheServer() = runBlocking {

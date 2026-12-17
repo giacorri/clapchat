@@ -426,7 +426,10 @@ class EditorFeaturesTest {
             val agentEdit = TimelineOps.setFormat(server.projects.getValue("p1"), AspectFormat.Square).let { it.copy(revision = it.revision + 1) }
             synchronized(server) { server.projects["p1"] = agentEdit }
             awaitProject(timeoutMs = 8_000) { it.format == AspectFormat.Square }
-            rule.waitUntil(3_000) { runCatching { rule.onNodeWithText("Updated by another editor. Undo to revert.").assertExists() }.isSuccess }
+            // The turn's summary chip says what changed, and its Undo takes the turn back.
+            rule.waitUntil(3_000) { runCatching { rule.onNodeWithText("Agent · Format 1:1").assertExists() }.isSuccess }
+            rule.onNodeWithText("Undo").performClick()
+            awaitProject(timeoutMs = 8_000) { it.format == AspectFormat.Portrait }
         }
     }
 }
