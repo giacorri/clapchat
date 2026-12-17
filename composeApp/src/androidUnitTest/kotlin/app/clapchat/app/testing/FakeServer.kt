@@ -18,6 +18,7 @@ import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ProjectJson
 import app.clapchat.shared.model.ToolKind
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
@@ -27,6 +28,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.serializer
@@ -55,7 +57,11 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
         assets[id] = Asset(id, m.name, m.kind, m.size, AssetState.Ready, m.durationUs, m.width, m.height, m.hasAudio)
     }
 
-    val engine = MockEngine { req -> synchronized(this@FakeServer) { handle(req) } }
+    /** Unconfined: a request is answered on the caller's thread, so a test never waits on an IO thread. */
+    val engine = MockEngine(MockEngineConfig().apply {
+        dispatcher = Dispatchers.Unconfined
+        addHandler { req -> synchronized(this@FakeServer) { handle(req) } }
+    })
 
     private fun MockRequestHandleScope.handle(req: HttpRequestData) = run {
         val path = req.url.encodedPath

@@ -423,13 +423,21 @@ class EditorFeaturesTest {
     @Test fun CC_AI_11_anEditMadeByAnAgentOnTheServerShowsUpAsAnUndoableStep() {
         val server = FakeServer()
         with(editor(server)) {
+            // Two polls (every 2.5 s) confirm the copy against the server first; an edit that lands before that is adopted, not an agent turn.
+            work.elapse(5_000)
+            // The chip dismisses itself after 4 s of the Compose clock, which waitForIdle would run past: freeze it while the edit arrives.
+            rule.mainClock.autoAdvance = false
             val agentEdit = TimelineOps.setFormat(server.projects.getValue("p1"), AspectFormat.Square).let { it.copy(revision = it.revision + 1) }
             synchronized(server) { server.projects["p1"] = agentEdit }
-            awaitProject(timeoutMs = 8_000) { it.format == AspectFormat.Square }
+            work.awaitUntil(what = "the agent summary chip") {
+                rule.mainClock.advanceTimeByFrame()
+                runCatching { rule.onNodeWithText("Agent · Format 1:1").assertExists() }.isSuccess
+            }
+            rule.mainClock.autoAdvance = true
+            awaitProject { it.format == AspectFormat.Square }
             // The turn's summary chip says what changed, and its Undo takes the turn back.
-            rule.waitUntil(3_000) { runCatching { rule.onNodeWithText("Agent · Format 1:1").assertExists() }.isSuccess }
             rule.onNodeWithText("Undo").performClick()
-            awaitProject(timeoutMs = 8_000) { it.format == AspectFormat.Portrait }
+            awaitProject { it.format == AspectFormat.Portrait }
         }
     }
 }

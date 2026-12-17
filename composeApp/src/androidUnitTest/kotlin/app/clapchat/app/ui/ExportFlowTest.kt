@@ -35,8 +35,8 @@ class ExportFlowTest {
         rule.onNodeWithText("Export").performClick()
         preset?.let { rule.onNodeWithText(it.label).performScrollTo().performClick() }
         rule.onNodeWithText("Export video").performClick()
-        rule.waitUntil(10_000) { platform.gallery.isNotEmpty() }
-        rule.waitUntil(3_000) { runCatching { rule.onNodeWithText("Saved to your gallery").assertExists() }.isSuccess }
+        robot.work.awaitUntil(what = "the export in the gallery") { platform.gallery.isNotEmpty() }
+        robot.work.awaitUntil(what = "the saved notice") { runCatching { rule.onNodeWithText("Saved to your gallery").assertExists() }.isSuccess }
         return robot
     }
 

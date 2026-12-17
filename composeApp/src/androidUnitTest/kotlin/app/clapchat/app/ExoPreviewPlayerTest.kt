@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -51,6 +52,17 @@ class ExoPreviewPlayerTest {
     private fun source(id: String) = MediaSource("https://example.test/$id.mp4")
 
     private val music = FakeExoPlayer()
+
+    /**
+     * The first player of a JVM loads Media3's real source factories, which is slow under load. runTest's
+     * limit is wall clock, so that cost is paid here, outside it, and the tests only run virtual time.
+     */
+    @Before fun loadMedia3Classes() {
+        val player = ExoPreviewPlayer(ApplicationProvider.getApplicationContext(), FakeExoPlayer().player, FakeExoPlayer().player,
+            StandardTestDispatcher())
+        player.setTimeline(project, ::source)
+        player.release()
+    }
 
     private inline fun TestScope.withPlayer(video: FakeExoPlayer = this@ExoPreviewPlayerTest.video, test: (ExoPreviewPlayer) -> Unit) {
         val player = ExoPreviewPlayer(ApplicationProvider.getApplicationContext(), video.player, music.player,
@@ -180,27 +192,32 @@ class ExoPreviewPlayerTest {
         }
     }
 
-    @Test fun activityRecreationResumesTheSameClipAndPosition() = runTest {
+    @Test fun activityRecreationResumesTheSameClipAndPosition() {
+        // Activities are built outside runTest: its 60 s limit is wall clock and Robolectric's real work would count.
         val before = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val saved = Bundle()
-        withPlayer { player ->
-            player.usePlaybackStateRegistry(before.get().savedStateRegistry)
-            player.setTimeline(project, ::source)
-            player.seekTo(2_750_000)
-            player.play()
-            video.changeState(Player.STATE_READY)
-            before.pause().saveInstanceState(saved)
+        runTest {
+            withPlayer { player ->
+                player.usePlaybackStateRegistry(before.get().savedStateRegistry)
+                player.setTimeline(project, ::source)
+                player.seekTo(2_750_000)
+                player.play()
+                video.changeState(Player.STATE_READY)
+                before.pause().saveInstanceState(saved)
+            }
         }
         before.stop().destroy()
 
         val after = Robolectric.buildActivity(ComponentActivity::class.java).create(saved)
         val recreatedVideo = FakeExoPlayer()
-        withPlayer(recreatedVideo) { player ->
-            player.usePlaybackStateRegistry(after.get().savedStateRegistry)
-            player.setTimeline(project, ::source)
-            assertEquals(Prepare(1, 1500, true), recreatedVideo.prepares.single())
-            assertEquals(2_750_000L, player.positionUs.value)
-            assertTrue(player.isPlaying.value)
+        runTest {
+            withPlayer(recreatedVideo) { player ->
+                player.usePlaybackStateRegistry(after.get().savedStateRegistry)
+                player.setTimeline(project, ::source)
+                assertEquals(Prepare(1, 1500, true), recreatedVideo.prepares.single())
+                assertEquals(2_750_000L, player.positionUs.value)
+                assertTrue(player.isPlaying.value)
+            }
         }
         after.destroy()
     }

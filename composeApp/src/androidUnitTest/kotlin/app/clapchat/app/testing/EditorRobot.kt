@@ -21,7 +21,8 @@ import app.clapchat.shared.model.Project
  * secondary lane in a 48 dp band (see Timeline.kt).
  */
 class EditorRobot(val rule: ComposeContentTestRule, val platform: FakePlatform, val projectId: String) {
-    val app = AppModel(platform)
+    val work = VirtualWork(rule)
+    val app = AppModel(platform, work.dispatcher)
     val haptics = RecordingHaptics()
     private val density get() = rule.density
     private fun dp(v: Float) = with(density) { v.dp.toPx() }
@@ -34,7 +35,7 @@ class EditorRobot(val rule: ComposeContentTestRule, val platform: FakePlatform, 
     fun open(project: Project) = rule.setEditor(app, project, haptics)
 
     /** The project as the editor last stored it on the phone. */
-    val project: Project get() = platform.savedProject(projectId)
+    val project: Project get() = work.also { it.settle() }.let { platform.savedProject(projectId) }
 
     fun timeline(): SemanticsNodeInteraction = rule.onNodeWithTag(TestTags.TIMELINE)
     fun preview(): SemanticsNodeInteraction = rule.onNodeWithTag(TestTags.PREVIEW)
@@ -58,16 +59,14 @@ class EditorRobot(val rule: ComposeContentTestRule, val platform: FakePlatform, 
     /** Taps a tool of the bottom row, scrolling the row to it first as a finger would. */
     fun tool(label: String) = rule.onNodeWithText(label).performScrollTo().performClick()
 
-    fun idle() = rule.waitForIdle()
+    fun idle() = work.settle()
 
     /** Fetches the server's info (and so its tools), as the project list does before the editor opens. */
     fun connect() {
         app.refreshProjects()
-        rule.waitUntil(5_000) { app.info.value != null }
+        work.awaitUntil(what = "the server info") { app.info.value != null }
     }
 
-    /** Waits for an edit made off the UI thread (a server tool, a save) to reach the stored project. */
-    fun awaitProject(timeoutMs: Long = 5_000, condition: (Project) -> Boolean) {
-        rule.waitUntil(timeoutMs) { runCatching { condition(project) }.getOrDefault(false) }
-    }
+    /** Lets virtual time pass until an edit made by background work (a server tool, a save) to reach the stored project. */
+    fun awaitProject(condition: (Project) -> Boolean) = work.awaitUntil(what = "the stored project") { condition(project) }
 }

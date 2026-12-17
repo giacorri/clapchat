@@ -26,7 +26,6 @@ import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -120,7 +119,7 @@ class EditorModel(
 
     /** Rebound by [EditorSessions] when the activity is recreated. */
     private var app: AppModel = app
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + app.dispatcher)
     private val history = History()
     private val _state = MutableStateFlow(EditorState(initial))
     val state: StateFlow<EditorState> = _state

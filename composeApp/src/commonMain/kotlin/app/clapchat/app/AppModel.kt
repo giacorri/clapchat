@@ -14,6 +14,7 @@ import app.clapchat.shared.api.ServerInfo
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ProjectJson
 import app.clapchat.shared.model.newId
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,8 +45,12 @@ fun Throwable.plain(): String = when (this) {
 }
 
 /** App-wide state: pairing, the project list, and the client for the current server. */
-class AppModel(val platform: Platform) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+class AppModel(
+    val platform: Platform,
+    /** Where the app's background work runs; tests pass a dispatcher they drive, so they never wait on real threads. */
+    internal val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
 
     val settings: StateFlow<ServerSettings> = platform.settings
     private var cachedClient: Pair<ServerSettings, ClapchatClient>? = null

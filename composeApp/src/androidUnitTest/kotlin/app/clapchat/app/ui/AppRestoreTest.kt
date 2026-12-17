@@ -14,6 +14,7 @@ import app.clapchat.app.testing.FakeServer
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.closeEditorSessions
 import app.clapchat.app.testing.initComposeResources
+import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,18 +30,21 @@ class AppRestoreTest {
         val server = FakeServer()
         val project = Fixtures.threeClips()
         server.projects[project.id] = project
-        val app = AppModel(FakePlatform(server))
+        val app = AppModel(FakePlatform(server), Dispatchers.Unconfined)
         initComposeResources()
         closeEditorSessions()
         val restore = StateRestorationTester(rule)
         restore.setContent { App(app, backHandler = { _, _ -> }) }
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Holiday").assertExists() }.isSuccess }
+        rule.waitForIdle()
+        rule.onNodeWithText("Holiday").assertExists()
         rule.onNodeWithText("Holiday").performClick()
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithTag(TestTags.TIMELINE).assertExists() }.isSuccess }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TestTags.TIMELINE).assertExists()
 
         restore.emulateSavedInstanceStateRestore()
 
-        rule.waitUntil(5_000) { runCatching { rule.onNodeWithTag(TestTags.TIMELINE).assertExists() }.isSuccess }
+        rule.waitForIdle()
+        rule.onNodeWithTag(TestTags.TIMELINE).assertExists()
         rule.onNodeWithTag(TestTags.TIMELINE).assertIsDisplayed()
         rule.onNodeWithText("Holiday").assertIsDisplayed()
     }
