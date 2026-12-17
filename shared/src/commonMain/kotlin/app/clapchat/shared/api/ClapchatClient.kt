@@ -8,13 +8,17 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.parameter
 import io.ktor.client.request.prepareGet
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -28,6 +32,8 @@ import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
+import io.ktor.utils.io.readUTF8Line
+import app.clapchat.shared.model.Limits
 
 /** An API call that failed, with the server's [ApiError] when it sent one. */
 class ApiException(val status: Int, val error: ApiError) : Exception("${error.code}: ${error.message}")
@@ -138,6 +144,53 @@ class ClapchatClient(
                 sink(buf, n)
                 done += n
                 progress(done, total)
+            }
+        }
+    }
+
+    // --- the in-app agent
+
+    suspend fun agentChat(projectId: String): AgentChat = http.get(ApiPaths.projectAgent(projectId).drop(1)) { bearerAuth(token) }.ok()
+
+    /**
+     * Sends [text] to the agent and calls [onEvent] for each [AgentEvent] of the turn as it arrives; returns
+     * after the last one. Refusals (busy, no agent set up) throw [ApiException] before any event.
+     */
+    suspend fun sendToAgent(projectId: String, text: String, onEvent: suspend (AgentEvent) -> Unit) =
+        agentStream(ApiPaths.agentMessages(projectId), onEvent) {
+            contentType(ContentType.Application.Json)
+            setBody(AgentMessage(text))
+        }
+
+    /** Like [sendToAgent] with recorded speech; the first event says what the server heard. */
+    suspend fun sendVoiceToAgent(projectId: String, audio: ByteArray, mimeType: String, onEvent: suspend (AgentEvent) -> Unit) =
+        agentStream(ApiPaths.agentVoice(projectId), onEvent) {
+            contentType(ContentType.parse(mimeType))
+            setBody(audio)
+        }
+
+    suspend fun stopAgent(projectId: String) {
+        http.post(ApiPaths.agentStop(projectId).drop(1)) { bearerAuth(token) }.ok<Unit>()
+    }
+
+    /** Writes to a project after [since], and the agent turn still open. */
+    suspend fun changes(projectId: String, since: Long): ChangesReply =
+        http.get(ApiPaths.projectChanges(projectId).drop(1)) { bearerAuth(token); parameter("since", since) }.ok()
+
+    private suspend fun agentStream(path: String, onEvent: suspend (AgentEvent) -> Unit, body: HttpRequestBuilder.() -> Unit) {
+        http.preparePost(path.drop(1)) {
+            bearerAuth(token)
+            timeout { requestTimeoutMillis = Limits.AGENT_STREAM_MS; socketTimeoutMillis = Limits.AGENT_STREAM_IDLE_MS }
+            body()
+        }.execute { resp ->
+            if (!resp.status.isSuccess()) resp.ok<Unit>()
+            val channel = resp.bodyAsChannel()
+            while (true) {
+                val line = channel.readUTF8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val event = ProjectJson.json.decodeFromString(AgentEvent.serializer(), line.removePrefix("data:").trim())
+                onEvent(event)
+                if (event.type == AgentEvents.DONE || event.type == AgentEvents.ERROR) break
             }
         }
     }

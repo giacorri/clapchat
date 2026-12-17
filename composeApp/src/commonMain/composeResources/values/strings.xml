@@ -104,9 +104,43 @@
 
     <!-- Agent -->
     <string name="chat_title">Talk to the editor</string>
-    <string name="chat_body">Soon you will ask an agent to edit for you, by text or voice: “remove the shaky bits”, “make it 30 seconds on the beat”. Every change appears on the timeline and can be undone.</string>
     <string name="chat_now">Already today, any agent that speaks MCP (Claude Code, Codex…) can read and edit this timeline through your server:</string>
-    <string name="chat_placeholder">Ask the editor… (coming in 0.2)</string>
+    <string name="chat_placeholder">Ask the editor…</string>
+    <string name="chat_hint">Ask for an edit, by text or by voice. Changes appear on the timeline as they happen, and Undo takes a whole answer back.</string>
+    <string name="chat_try">Try</string>
+    <string name="chat_suggest_speed">Make the second clip twice as fast</string>
+    <string name="chat_suggest_crossfade">Add a crossfade between all the clips</string>
+    <string name="chat_suggest_title">Add a title that says Summer</string>
+    <string name="chat_connecting">Connecting to the agent…</string>
+    <string name="chat_not_set_up">The agent is not set up yet</string>
+    <string name="chat_offline">No connection to your server. Check that the phone is online, then try again.</string>
+    <string name="chat_retry">Try again</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_stop">Stop</string>
+    <string name="chat_mic">Hold to talk</string>
+    <string name="chat_hold">Hold the button while you speak</string>
+    <string name="chat_recording">Recording · release to send</string>
+    <string name="chat_listening">Listening…</string>
+    <string name="chat_mic_denied">Voice messages need the microphone. Allow it in the app settings.</string>
+    <string name="chat_mic_ready">Microphone on. Now hold the button while you speak.</string>
+    <string name="chat_mic_failed">The microphone could not start. Try again, or type instead.</string>
+    <string name="chat_open_settings">Open settings</string>
+    <string name="chat_thinking">Thinking…</string>
+    <string name="chat_changes">%1$d changes</string>
+    <string name="chat_change_one">1 change</string>
+    <string name="chat_replay">Replay</string>
+    <string name="chat_doing_read">Reading the timeline</string>
+    <string name="chat_doing_split">Splitting a clip</string>
+    <string name="chat_doing_delete">Deleting</string>
+    <string name="chat_doing_move">Moving a clip</string>
+    <string name="chat_doing_trim">Trimming</string>
+    <string name="chat_doing_speed">Changing the speed</string>
+    <string name="chat_doing_volume">Changing the volume</string>
+    <string name="chat_doing_transition">Adding a transition</string>
+    <string name="chat_doing_text">Writing a text</string>
+    <string name="chat_doing_format">Changing the format</string>
+    <string name="chat_doing_projects">Looking at your projects</string>
+    <string name="chat_doing_other">Working</string>
 
     <!-- Settings -->
     <string name="settings_title">Settings</string>

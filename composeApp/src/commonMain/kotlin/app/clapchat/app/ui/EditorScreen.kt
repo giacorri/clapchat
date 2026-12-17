@@ -412,6 +412,7 @@ private fun ToolRow(
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, m.id) } })
                 }
                 else -> {
+                    ToolButton(Icons.Chat, stringResource(Res.string.tool_chat), { open(Sheet.Chat) })
                     ToolButton(Icons.Plus, stringResource(Res.string.add_media), {
                         app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, TimelineOps.clipAt(p, playhead)?.first?.id) }
                     })

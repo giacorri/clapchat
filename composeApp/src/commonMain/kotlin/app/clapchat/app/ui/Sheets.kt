@@ -156,7 +156,9 @@ fun EditorModalSheets(sheet: Sheet, onDismiss: () -> Unit, app: AppModel, model:
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.surfaceRaised, scrimColor = Palette.background.copy(alpha = 0.5f)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            if (sheet == Sheet.Export) ExportSheet(app, model, export) else ChatSheet(app)
+            if (sheet == Sheet.Export) ExportSheet(app, model, export)
+            // Replay is the agent-visuals slice 2 hook (EditorModel.replay(turnId)): until it lands the button does nothing.
+            else ChatPanel(app, model.project.id, onReplay = { })
         }
     }
 }
@@ -332,32 +334,6 @@ private fun Progress(fraction: Float, showPercent: Boolean, message: String, eta
     Spacer(Modifier.height(14.dp))
     Text(message, style = Type.body, textAlign = TextAlign.Center)
     eta?.let { Text(it, style = Type.caption) }
-}
-
-@Composable
-private fun ChatSheet(app: AppModel) {
-    val settings by app.settings.collectAsState()
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Palette.accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-            Icon(Icons.Chat, null, tint = Palette.accent, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Text(stringResource(Res.string.chat_title), style = Type.heading)
-    }
-    Spacer(Modifier.height(12.dp))
-    Text(stringResource(Res.string.chat_body), style = Type.body)
-    Spacer(Modifier.height(12.dp))
-    Text(stringResource(Res.string.chat_now), style = Type.caption)
-    Spacer(Modifier.height(6.dp))
-    Text("${settings.url}/mcp", style = Type.timecode, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.surface).padding(8.dp))
-    Spacer(Modifier.height(16.dp))
-    // The chat input has its place already; it is switched on in 0.2.
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Palette.surface).border(1.dp, Palette.border, RoundedCornerShape(22.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(Res.string.chat_placeholder), style = Type.body.copy(color = Palette.textSecondary), modifier = Modifier.weight(1f))
-    }
 }
 
 @Composable

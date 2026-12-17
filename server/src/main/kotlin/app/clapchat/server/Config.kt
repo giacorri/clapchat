@@ -1,5 +1,6 @@
 package app.clapchat.server
 
+import app.clapchat.server.agent.AgentConfig
 import app.clapchat.server.tools.ToolsConfig
 import java.nio.file.Path
 import kotlin.io.path.Path
@@ -34,6 +35,7 @@ data class Config(
     val backend: String = "openchatcut",
     val openChatCut: OpenChatCutConfig = OpenChatCutConfig(),
     val tools: ToolsConfig = ToolsConfig(),
+    val agent: AgentConfig = AgentConfig(),
 ) {
     /** The URL shown first and used by 0.1 apps. */
     val publicUrl: String? get() = publicUrls.firstOrNull()
@@ -66,6 +68,7 @@ data class Config(
                     exportTimeoutSeconds = env["OPENCHATCUT_EXPORT_TIMEOUT_SECONDS"]?.toLong() ?: 3600,
                 ),
                 tools = ToolsConfig.fromEnv(env),
+                agent = AgentConfig.fromEnv(env),
             )
         }
     }

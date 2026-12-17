@@ -1,5 +1,15 @@
 package app.clapchat.server
 
+import app.clapchat.server.agent.AgentService
+import app.clapchat.server.agent.ApiBrain
+import app.clapchat.server.agent.Brain
+import app.clapchat.server.agent.ChangeLog
+import app.clapchat.server.agent.ClaudeCli
+import app.clapchat.server.agent.CliBrain
+import app.clapchat.server.agent.CodexCli
+import app.clapchat.server.agent.McpTarget
+import app.clapchat.server.agent.Voice
+import app.clapchat.server.agent.agentRoutes
 import app.clapchat.server.backend.EditingBackend
 import app.clapchat.server.backend.NoBackend
 import app.clapchat.server.backend.OpenChatCutBackend
@@ -16,6 +26,7 @@ import app.clapchat.server.tools.ToolService
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ProjectJson
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.newId
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -54,6 +65,8 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
 import io.ktor.util.cio.ChannelWriteException
 import io.ktor.utils.io.ClosedByteChannelException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -68,7 +81,7 @@ object Version {
 }
 
 /** Everything the routes need, built once from [Config]. */
-class Services(val config: Config, val token: String, backend: EditingBackend? = null) {
+class Services(val config: Config, val token: String, backend: EditingBackend? = null, brains: List<Brain>? = null, voice: Voice? = null) {
     val store = Store(config)
     val media = Media(config)
     val assets = AssetService(config, store, media)
@@ -82,7 +95,19 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     }
     val exports = ExportService(store, this.backend)
     val tools = ToolService(config, store, assets)
-    val mcp = TimelineMcp(store)
+    val changes = ChangeLog(store, config.dataDir)
+    val mcp = TimelineMcp(store, changes)
+    val agent = AgentService(store, changes, config.agent, config.dataDir, brains ?: defaultBrains(), voice ?: Voice(config, tools))
+
+    private fun defaultBrains(): List<Brain> {
+        val target = McpTarget(config.agent.mcpUrl(config.host, config.port), token)
+        val work = config.dataDir.resolve("agent").resolve("work")
+        return listOf(
+            CliBrain(CodexCli, config.agent, target, work, config.agent.codexPath),
+            CliBrain(ClaudeCli, config.agent, target, work, config.agent.claudePath),
+            ApiBrain(config.agent, mcp, http),
+        )
+    }
 }
 
 fun Application.clapchat(s: Services) {
@@ -107,7 +132,7 @@ fun Application.clapchat(s: Services) {
         exception<SerializationException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, "Invalid JSON: ${e.message}")) }
         exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, e.message ?: "Bad request")) }
         exception<Throwable> { call, e ->
-            if (e is ClosedByteChannelException || e is ChannelWriteException && e.cause is ClosedByteChannelException) {
+            if (clientWentAway(e)) {
                 call.application.environment.log.debug("Client closed the connection for {}", call.request.path())
             } else {
                 call.application.environment.log.error("Unhandled", e)
@@ -140,7 +165,9 @@ fun Application.clapchat(s: Services) {
                 val incoming = ProjectJson.decode(call.receiveText())
                 if (incoming.id != call.id()) throw badRequest("Project id does not match the URL")
                 val base = call.request.header(ApiPaths.BASE_REVISION)?.toLongOrNull() ?: incoming.revision
-                call.respond(s.store.saveProject(TimelineOps.normalize(incoming), base))
+                val saved = s.store.saveProject(TimelineOps.normalize(incoming), base)
+                s.changes.recordApp(saved.id, saved.revision)
+                call.respond(saved)
             }
             delete("${ApiPaths.PROJECTS}/{id}") {
                 if (!s.store.deleteProject(call.id())) throw notFound("Project")
@@ -194,12 +221,18 @@ fun Application.clapchat(s: Services) {
             }
             get("${ApiPaths.TOOLS}/{id}") { call.respond(s.store.tool(call.id()) ?: throw notFound("Tool job")) }
 
-            // --- the timeline over MCP (Streamable HTTP, JSON replies, stateless)
+            // --- the in-app agent: chat turns and the change log
+            agentRoutes(s.agent, s.changes)
+
+            // --- the timeline over MCP (Streamable HTTP, JSON replies); a session id only groups writes into turns
             post(ApiPaths.MCP) {
                 val body = Json.parseToJsonElement(call.receiveText())
+                val initializing = (body as? JsonObject ?: (body as? JsonArray)?.firstOrNull() as? JsonObject)?.get("method")?.toString() == "\"initialize\""
+                val session = call.request.header(ApiPaths.MCP_SESSION) ?: if (initializing) newId().also { call.response.header(ApiPaths.MCP_SESSION, it) } else null
+                val caller = TimelineMcp.Caller(turnId = call.request.header(ApiPaths.TURN)?.takeIf { it.isNotBlank() }, sessionKey = session ?: "token")
                 val replies = when (body) {
-                    is JsonArray -> body.mapNotNull { s.mcp.handle(it.jsonObject) }.let { if (it.isEmpty()) null else JsonArray(it) }
-                    is JsonObject -> s.mcp.handle(body)
+                    is JsonArray -> body.mapNotNull { s.mcp.handle(it.jsonObject, caller) }.let { if (it.isEmpty()) null else JsonArray(it) }
+                    is JsonObject -> s.mcp.handle(body, caller)
                     else -> throw badRequest("Expected a JSON-RPC message")
                 }
                 if (replies == null) call.respond(HttpStatusCode.Accepted) else call.respondText(replies.toString(), ContentType.Application.Json)
@@ -216,5 +249,15 @@ private fun Project.summary() = ProjectSummary(
     durationUs = TimelineOps.totalDurationUs(this), clipCount = TimelineOps.clips(this).size,
     format = format.label, coverAssetId = TimelineOps.clips(this).firstOrNull()?.assetId,
 )
+
+/**
+ * The client closed the connection mid-response (a player dropping a stream on seek). Depending on timing
+ * Netty reports it as a closed channel or as the response's job being cancelled; either way there is no one
+ * to answer. A timeout is a [CancellationException] too, but a real failure.
+ */
+internal fun clientWentAway(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
+    it is ClosedByteChannelException || it is ChannelWriteException && it.cause is ClosedByteChannelException ||
+        it is CancellationException && it !is TimeoutCancellationException
+}
 
 private fun constantTimeEquals(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())

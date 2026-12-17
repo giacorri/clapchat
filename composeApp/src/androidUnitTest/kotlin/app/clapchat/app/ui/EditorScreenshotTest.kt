@@ -3,6 +3,7 @@ package app.clapchat.app.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -51,6 +52,36 @@ class EditorScreenshotTest {
     @Test fun editorIdle() { editor(); shot("editor") }
 
     @Test fun editorClipSelected() { editor(paired = true).tapClipAt(1 * SECOND); shot("editor_clip_selected") }
+
+    /** The agent's chat after one answer: the request, the reply with its change count and Replay. */
+    @Test fun chatAfterAnAnswer() {
+        val project = Fixtures.threeClips()
+        val server = FakeServer(allTools).also { it.projects[project.id] = project }
+        server.agentEdits = listOf("set_clip_speed" to { p -> app.clapchat.shared.model.TimelineOps.setSpeed(p, app.clapchat.shared.model.TimelineOps.clips(p)[1].id, 2.0) })
+        server.agentReply = "The second clip now plays twice as fast, so the video is 2 seconds shorter."
+        val robot = EditorRobot(rule, FakePlatform(server), project.id)
+        robot.connect()
+        robot.open(project)
+        robot.tool("Agent")
+        robot.work.awaitUntil(what = "the suggestions") { rule.onAllNodesWithText("Make the second clip twice as fast").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Make the second clip twice as fast").performClick()
+        robot.work.awaitUntil(what = "the answer") { rule.onAllNodesWithText("1 change").fetchSemanticsNodes().isNotEmpty() }
+        rule.mainClock.advanceTimeBy(1_000)
+        shot("chat_answer")
+    }
+
+    /** Before the first message: the hint and three requests to try. */
+    @Test fun chatEmpty() {
+        val project = Fixtures.threeClips()
+        val server = FakeServer(allTools).also { it.projects[project.id] = project }
+        val robot = EditorRobot(rule, FakePlatform(server), project.id)
+        robot.connect()
+        robot.open(project)
+        robot.tool("Agent")
+        robot.work.awaitUntil(what = "the suggestions") { rule.onAllNodesWithText("Try").fetchSemanticsNodes().isNotEmpty() }
+        rule.mainClock.advanceTimeBy(1_000)
+        shot("chat_empty")
+    }
 
     @Test @Config(qualifiers = "w760dp-h360dp-mdpi") fun editorLandscape() { editor(); shot("editor_landscape") }
 

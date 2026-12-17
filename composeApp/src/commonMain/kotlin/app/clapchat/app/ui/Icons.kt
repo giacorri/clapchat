@@ -74,4 +74,9 @@ object Icons {
     val Saved = icon("saved", SAVE_CLOUD, "M9.5 14.5l2 2 3.5-3.5")
     val Saving = icon("saving", SAVE_CLOUD, "M12 17v-5M9.8 14.2l2.2-2.2 2.2 2.2")
     val Offline = icon("offline", SAVE_CLOUD, "M3 3l18 18")
+    val Mic = icon("mic", "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z", "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21")
+    val Send = icon("send", "M12 19V5M6 11l6-6 6 6")
+    val Stop = icon("stop", "FM7 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z")
+    /** Play it again: a circular arrow around a small play mark. */
+    val Replay = icon("replay", "M4 12a8 8 0 1 0 2.4-5.7", "M4 4v4.5h4.5", "FM10.5 9.2v5.6l4.5-2.8z")
 }

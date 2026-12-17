@@ -40,7 +40,10 @@ fun initComposeResources() {
  * editor in App closes it. Tests share one process and often the same project id, so each one closes
  * what an earlier test left open; otherwise it would get that test's editor, edits and history back.
  */
-fun closeEditorSessions() = app.clapchat.app.EditorSessions.keepOnly(null)
+fun closeEditorSessions() {
+    app.clapchat.app.EditorSessions.keepOnly(null)
+    app.clapchat.app.ChatSessions.clear()
+}
 
 /** Records the haptic ticks the UI asks for. */
 class RecordingHaptics : HapticFeedback {

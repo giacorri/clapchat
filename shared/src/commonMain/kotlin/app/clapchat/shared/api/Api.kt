@@ -33,11 +33,25 @@ object ApiPaths {
     fun tool(id: String) = "$TOOLS/$id"
     fun export(id: String) = "$EXPORTS/$id"
     fun exportFile(id: String) = "$EXPORTS/$id/file"
+    /** GET: the project's chat and agent status. */
+    fun projectAgent(id: String) = "$PROJECTS/$id/agent"
+    /** POST [AgentMessage]: starts a turn; the reply streams [AgentEvent]s. */
+    fun agentMessages(id: String) = "$PROJECTS/$id/agent/messages"
+    /** POST recorded speech (body = the audio file): transcribed, then the same turn as a typed message. */
+    fun agentVoice(id: String) = "$PROJECTS/$id/agent/voice"
+    /** POST: stops the turn in progress. */
+    fun agentStop(id: String) = "$PROJECTS/$id/agent/stop"
+    /** GET `?since=<revision>`: [ChangesReply]. */
+    fun projectChanges(id: String) = "$PROJECTS/$id/changes"
 
     /** Header carrying the byte offset of an upload chunk (and the server's offset in replies). */
     const val UPLOAD_OFFSET = "Upload-Offset"
     /** Header carrying the project revision a write is based on. */
     const val BASE_REVISION = "Base-Revision"
+    /** Header the in-app agent sends on its MCP calls, so its writes are tagged with the chat turn. */
+    const val TURN = "Clapchat-Turn"
+    /** MCP Streamable HTTP session header, handed out on `initialize`. */
+    const val MCP_SESSION = "Mcp-Session-Id"
 }
 
 @Serializable
@@ -236,6 +250,12 @@ object ErrorCodes {
     const val EXPORT_CANCELLED = "export_cancelled"
     const val TOOL_UNAVAILABLE = "tool_unavailable"
     const val TOOL_FAILED = "tool_failed"
+    /** No agent brain is set up or logged in on the server; the message says how to set one up. */
+    const val AGENT_UNAVAILABLE = "agent_unavailable"
+    /** The agent is still answering the last message of this project. */
+    const val AGENT_BUSY = "agent_busy"
+    /** A turn ended without finishing: stopped, timed out or the brain failed. */
+    const val AGENT_FAILED = "agent_failed"
     const val INTERNAL = "internal"
 }
 

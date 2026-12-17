@@ -87,6 +87,42 @@ assets in the media folder, with proxies like uploads, and the same request made
   (`/opt/venv/bin/pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` and their `lib` folders on `LD_LIBRARY_PATH`).
   Slow motion through ffmpeg is CPU-only and takes minutes for a 1080p clip; RIFE on a GPU takes seconds.
 
+## The agent in the app
+The Agent button in the editor opens a chat: you ask ("make the second clip twice as fast"), an agent on the
+server opens the project, edits it with Clapchat's own MCP tools (the same ones at `/mcp`) and the phone shows the
+changes as they are saved. The agent's brain is one of these, picked by `CLAPCHAT_AGENT`
+(`codex`, `claude`, `api` or `off`); unset, the server uses the first that is installed and logged in, in that
+order, and if one fails a message before doing anything (no credits, expired login) the next one takes it and the
+failing one is skipped for 10 minutes.
+
+| Brain | Needs | One-time setup on the server machine |
+|---|---|---|
+| `codex` | Codex CLI, the owner's ChatGPT plan | `codex login` |
+| `claude` | Claude Code, the owner's Claude plan | `claude`, then `/login` |
+| `api` | an Anthropic API key, paid per use | `ANTHROPIC_API_KEY=...` in the server's private `.env` |
+
+The CLIs run as child processes of the server (`codex exec`, `claude -p`) in an empty folder, with Clapchat's MCP
+server as their only tool: no shell, files or web. The server token reaches them in an environment variable,
+never on the command line. Each run tags its writes with the chat turn (`Clapchat-Turn` header), so the app can
+group them and undo a whole answer; a turn can edit only the project its chat belongs to. Without any brain the
+chat says how to set one up. The Docker image has no CLI installed: there, use `api`, or run the server outside
+Docker. Voice messages are transcribed with the same Whisper helper as captions.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CLAPCHAT_AGENT` | first available | `codex`, `claude`, `api` or `off` |
+| `CLAPCHAT_AGENT_MODEL` | each brain's own (`sonnet` for Claude Code, `claude-sonnet-5-5` for the API) | Model name passed to the brain |
+| `CLAPCHAT_AGENT_TIMEOUT_SECONDS` | `300` | A turn running longer is stopped; the changes saved before stay |
+| `CLAPCHAT_AGENT_MAX_TURNS` | `30` | Most model round trips per message (Claude Code and the API; Codex has no such limit, the timeout bounds it) |
+| `CLAPCHAT_AGENT_MCP_URL` | from the listen address | Where the CLI reaches `/mcp`, e.g. behind a proxy |
+| `CLAPCHAT_CODEX` / `CLAPCHAT_CLAUDE` | searched | Path of the CLI; by default searched on `PATH` and in `~/.local/bin`, `~/.local/node/bin`, `/opt/homebrew/bin`, `/usr/local/bin` |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` | — | Key (and endpoint) for the `api` brain |
+
+Routes: `GET /api/v1/projects/{id}/agent` (chat and status), `POST .../agent/messages` (`{"text": ...}`) and
+`POST .../agent/voice` (the recording as the body) answer with server-sent events (`turn`, `heard`, `text`,
+`tool`, `edit`, `done` or `error`), `POST .../agent/stop`, and `GET /api/v1/projects/{id}/changes?since=<revision>`
+for who wrote each revision (docs/AGENT-VISUALS.md §1.6).
+
 ## Pairing again
 `docker exec clapchat /opt/clapchat/bin/clapchat-server pair` prints the QR code again; add
 `--png /data/pair.png` to write it as an image. To revoke access, delete

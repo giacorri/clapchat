@@ -60,6 +60,8 @@ class AndroidPlatform(
     private val _settings = MutableStateFlow(loadSettings())
     override val settings: StateFlow<ServerSettings> = _settings
 
+    override val voice: VoiceRecorder = AndroidVoiceRecorder(activity)
+
     /** 0.1 kept one "url"; it becomes the only address until the server sends its list. */
     private fun loadSettings(): ServerSettings {
         val urls = prefs.getString("urls", null)?.split('\n')?.filter { it.isNotBlank() }

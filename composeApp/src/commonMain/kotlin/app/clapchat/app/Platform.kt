@@ -79,7 +79,30 @@ interface Platform {
 
     /** The video player for previews. */
     fun createPlayer(): PreviewPlayer
+
+    /** Records voice messages for the agent; null where this phone cannot, and the mic button is hidden. */
+    val voice: VoiceRecorder? get() = null
 }
+
+/** Hold-to-talk recording. One recording at a time; it stops by itself at [app.clapchat.shared.model.Limits.AGENT_VOICE_US]. */
+interface VoiceRecorder {
+    /** Starts recording, or says why not; the first time it asks for the microphone instead ([VoiceStart.Asked]). */
+    fun start(onResult: (VoiceStart) -> Unit)
+    /** Stops and returns what was recorded, or null when nothing usable was. */
+    fun stop(): VoiceClip?
+    /** Stops and throws the recording away. */
+    fun cancel()
+}
+
+enum class VoiceStart {
+    Recording,
+    /** The permission dialog was shown and the microphone is now allowed: the next hold records. */
+    Asked,
+    Denied,
+    Failed,
+}
+
+class VoiceClip(val bytes: ByteArray, val mimeType: String, val durationUs: Long)
 
 /** Plays the timeline from server proxies (or local files still uploading), with the cuts applied. */
 interface PreviewPlayer {

@@ -149,6 +149,23 @@ class ServerTest {
         }
     }
 
+    /** The two shapes a client abort takes, without depending on timing; a timeout stays a server error. */
+    @Test fun aCancelledResponseIsNotAServerErrorButATimeoutIs() {
+        val closed = io.ktor.utils.io.ClosedByteChannelException(null)
+        assertTrue(clientWentAway(closed))
+        assertTrue(clientWentAway(kotlinx.coroutines.CancellationException("Job was cancelled").apply { initCause(closed) }))
+        assertTrue(clientWentAway(kotlinx.coroutines.CancellationException("Job was cancelled")))
+        assertTrue(clientWentAway(IllegalStateException("write failed", kotlinx.coroutines.CancellationException("Job was cancelled"))))
+        val timeout = assertFailsWith<kotlinx.coroutines.TimeoutCancellationException> { runBlocking { kotlinx.coroutines.withTimeout(1) { delay(1_000) } } }
+        kotlin.test.assertFalse(clientWentAway(timeout))
+        kotlin.test.assertFalse(clientWentAway(IllegalStateException("Proxy logic failed")))
+    }
+
+    @Test fun aRouteThatTimesOutStillAnswers500() = withServer { _, _ ->
+        application { routing { get("/test/timeout") { kotlinx.coroutines.withTimeout(1) { delay(1_000) } } } }
+        assertEquals(HttpStatusCode.InternalServerError, client.get("/test/timeout").status)
+    }
+
     @Test fun realFailuresStillAnswer500() = withServer { _, _ ->
         application { routing { get("/test/server-error") { error("Proxy logic failed") } } }
         assertEquals(HttpStatusCode.InternalServerError, client.get("/test/server-error").status)

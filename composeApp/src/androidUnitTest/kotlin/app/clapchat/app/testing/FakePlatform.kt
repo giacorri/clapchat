@@ -81,6 +81,10 @@ class FakePlatform(private val server: FakeServer? = null) : Platform {
 
     val players = mutableListOf<FakePlayer>()
     override fun createPlayer(): PreviewPlayer = FakePlayer().also { players += it }
+
+    /** The microphone: what [voice] does on the next hold. */
+    val recorder = FakeVoice()
+    override val voice: app.clapchat.app.VoiceRecorder = recorder
 }
 
 /** A player that only keeps its position; its picture is a fixed test card so screenshots are stable. */
@@ -99,4 +103,17 @@ class FakePlayer : PreviewPlayer {
     override fun Surface(modifier: Modifier, colorMatrix: FloatArray?) {
         Box(modifier.background(Brush.linearGradient(listOf(Color(0xFF3A6EA5), Color(0xFFE0A458), Color(0xFF6BBF59)))))
     }
+}
+
+class FakeVoice : app.clapchat.app.VoiceRecorder {
+    var next = app.clapchat.app.VoiceStart.Recording
+    var recording = false
+    var cancelled = 0
+    override fun start(onResult: (app.clapchat.app.VoiceStart) -> Unit) { recording = next == app.clapchat.app.VoiceStart.Recording; onResult(next) }
+    override fun stop(): app.clapchat.app.VoiceClip? {
+        if (!recording) return null
+        recording = false
+        return app.clapchat.app.VoiceClip(ByteArray(2048) { 7 }, "audio/mp4", 1_500_000)
+    }
+    override fun cancel() { if (recording) cancelled++; recording = false }
 }

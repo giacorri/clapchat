@@ -1,5 +1,6 @@
 package app.clapchat.server
 
+import app.clapchat.server.agent.ChangeLog
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
@@ -28,24 +29,32 @@ import kotlin.math.roundToLong
  * it. Edits go through the same [TimelineOps] the app uses and bump the project revision; the app picks
  * them up and can undo them like its own.
  */
-class TimelineMcp(private val store: Store) {
+class TimelineMcp(private val store: Store, private val changes: ChangeLog? = null) {
 
-    private data class Tool(val name: String, val description: String, val params: List<Param>, val run: suspend (JsonObject) -> JsonElement)
+    /**
+     * Who is calling: the chat turn from the [app.clapchat.shared.api.ApiPaths.TURN] header (the in-app
+     * agent sends it), and the MCP session or, without one, the caller's token, to group an outside
+     * client's writes into turns.
+     */
+    data class Caller(val turnId: String? = null, val sessionKey: String = "default")
+
+    private data class Tool(val name: String, val description: String, val params: List<Param>, val run: suspend (JsonObject, Caller) -> JsonElement)
     private data class Param(val name: String, val type: String, val description: String, val required: Boolean = true, val enum: List<String>? = null)
 
     // Declared before [tools], which reads it while initialising.
     private val project = Param("projectId", "string", "Project id from list_projects")
 
     private val tools: List<Tool> = listOf(
-        Tool("list_projects", "List Clapchat projects, newest first.", emptyList()) {
+        Tool("list_projects", "List Clapchat projects, newest first.", emptyList()) { _, caller ->
+            val only = scope(caller)
             buildJsonArray {
-                store.projects().sortedByDescending { it.updatedAt }.forEach { p ->
+                store.projects().filter { only == null || it.id == only }.sortedByDescending { it.updatedAt }.forEach { p ->
                     add(buildJsonObject { put("id", p.id); put("name", p.name); put("durationSeconds", sec(TimelineOps.totalDurationUs(p))); put("revision", p.revision) })
                 }
             }
         },
         Tool("read_timeline", "Read a project's timeline: clips in order with start, length, speed, volume and transition; text layers; music; format. Times in seconds.",
-            listOf(project)) { a -> describe(load(a)) },
+            listOf(project)) { a, caller -> describe(load(a, caller)) },
         edit("split_at", "Split the clip under a time on the timeline into two.", listOf(Param("seconds", "number", "Timeline time of the cut"))) { p, a ->
             TimelineOps.split(p, us(a.num("seconds")))
         },
@@ -101,17 +110,25 @@ class TimelineMcp(private val store: Store) {
     )
 
     private fun edit(name: String, description: String, params: List<Param>, change: (Project, JsonObject) -> Project) =
-        Tool(name, "$description Returns the updated timeline.", listOf(project) + params) { a ->
+        Tool(name, "$description Returns the updated timeline.", listOf(project) + params) { a, caller ->
             val id = a.str("projectId")
-            load(a)
+            val before = load(a, caller)
             val saved = store.updateProject(id) { change(it, a) } ?: throw IllegalArgumentException("Project not found")
+            if (saved.revision != before.revision) changes?.recordAgent(id, saved.revision, changes.turnFor(caller.turnId, caller.sessionKey), name)
             describe(saved)
         }
 
-    private fun load(a: JsonObject): Project = store.project(a.str("projectId")) ?: throw IllegalArgumentException("Project not found: ${a.str("projectId")}")
+    /** The one project a chat turn may touch; null for outside clients, which see every project. */
+    private fun scope(caller: Caller): String? = caller.turnId?.let { changes?.chatTurnProject(it) }
+
+    private fun load(a: JsonObject, caller: Caller): Project {
+        val id = a.str("projectId")
+        scope(caller)?.let { if (it != id) throw IllegalArgumentException("This chat edits only project $it") }
+        return store.project(id) ?: throw IllegalArgumentException("Project not found: $id")
+    }
 
     /** Handles one JSON-RPC message; returns null for notifications. */
-    suspend fun handle(message: JsonObject): JsonObject? {
+    suspend fun handle(message: JsonObject, caller: Caller = Caller()): JsonObject? {
         val id = message["id"] ?: return null
         val method = message["method"]?.jsonPrimitive?.contentOrNull
         val params = message["params"] as? JsonObject ?: JsonObject(emptyMap())
@@ -148,7 +165,7 @@ class TimelineMcp(private val store: Store) {
             "tools/call" -> {
                 val name = params["name"]?.jsonPrimitive?.contentOrNull
                 val tool = tools.firstOrNull { it.name == name } ?: return error(id, -32602, "Unknown tool: $name")
-                val out = runCatching { tool.run(params["arguments"] as? JsonObject ?: JsonObject(emptyMap())) }
+                val out = runCatching { tool.run(params["arguments"] as? JsonObject ?: JsonObject(emptyMap()), caller) }
                 result(id) {
                     putJsonArray("content") {
                         add(buildJsonObject { put("type", "text"); put("text", out.getOrNull()?.toString() ?: (out.exceptionOrNull()?.message ?: "Failed")) })

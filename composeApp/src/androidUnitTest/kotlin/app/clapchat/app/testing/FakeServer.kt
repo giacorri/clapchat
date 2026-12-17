@@ -49,6 +49,22 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
     /** The bytes every export "renders". */
     val exportBytes = ByteArray(64 * 1024) { (it % 251).toByte() }
 
+    // --- the agent chat
+    var agentStatus = app.clapchat.shared.api.AgentStatus("claude", true, "Scripted edits for you on the server.", voice = true)
+    val agentLines = mutableMapOf<String, MutableList<app.clapchat.shared.api.ChatLine>>()
+    val agentMessages = mutableListOf<String>()
+    val voiceUploads = mutableListOf<Pair<Int, String>>()
+    /** What a voice message "says". */
+    var heard = "make it shorter"
+    /** A refusal for the next message (status, error), e.g. the agent is busy. */
+    var agentRefusal: Pair<HttpStatusCode, app.clapchat.shared.api.ApiError>? = null
+    /** The agent's edit, applied as one server revision per change; its reply text. */
+    var agentEdits: List<Pair<String, (Project) -> Project>> = emptyList()
+    var agentReply = "Done."
+    /** True: the turn ends as a failure after its edits, with this error. */
+    var agentFailure: String? = null
+    var agentStops = 0
+
     private val exports = mutableMapOf<String, ExportJob>()
     private val toolJobs = mutableMapOf<String, ToolJob>()
     private var polls = mutableMapOf<String, Int>()
@@ -67,6 +83,23 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
         val path = req.url.encodedPath
         val m = req.method
         when {
+            path.startsWith(ApiPaths.PROJECTS + "/") && path.endsWith("/agent") && m == HttpMethod.Get -> {
+                val pid = path.removePrefix(ApiPaths.PROJECTS + "/").removeSuffix("/agent")
+                json(app.clapchat.shared.api.AgentChat(agentStatus, agentLines[pid].orEmpty().toList()))
+            }
+            path.startsWith(ApiPaths.PROJECTS + "/") && path.endsWith("/agent/stop") -> { agentStops++; respond("", HttpStatusCode.NoContent) }
+            path.startsWith(ApiPaths.PROJECTS + "/") && (path.endsWith("/agent/messages") || path.endsWith("/agent/voice")) -> {
+                val pid = path.removePrefix(ApiPaths.PROJECTS + "/").substringBefore("/agent")
+                agentRefusal?.let { (code, err) -> agentRefusal = null; return@run json(err, status = code) }
+                val voice = path.endsWith("/agent/voice")
+                val text = if (voice) {
+                    val b = req.body as OutgoingContent.ByteArrayContent
+                    voiceUploads += b.bytes().size to (b.contentType?.toString() ?: "")
+                    heard
+                } else ProjectJson.json.decodeFromString<app.clapchat.shared.api.AgentMessage>(body(req)).text
+                agentMessages += text
+                respond(agentTurn(pid, text, voice), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "text/event-stream"))
+            }
             path == ApiPaths.INFO -> json(ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720, tools = tools))
             path == ApiPaths.PROJECTS -> json(projects.values.map { p ->
                 ProjectSummary(p.id, p.name, p.updatedAt, p.revision, app.clapchat.shared.model.TimelineOps.totalDurationUs(p),
@@ -122,11 +155,37 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
         }
     }
 
+    /** One scripted turn as the server streams it, applying [agentEdits] to the stored project. */
+    private fun agentTurn(pid: String, text: String, voice: Boolean): String {
+        val turn = "turn${agentMessages.size}"
+        val ev = mutableListOf<app.clapchat.shared.api.AgentEvent>()
+        val lines = agentLines.getOrPut(pid) { mutableListOf() }
+        val user = app.clapchat.shared.api.ChatLine("u$turn", app.clapchat.shared.api.ChatRole.User, text, 0, turn)
+        lines += user
+        if (voice) ev += app.clapchat.shared.api.AgentEvent("heard", turn, text = text)
+        ev += app.clapchat.shared.api.AgentEvent("turn", turn, line = user)
+        ev += app.clapchat.shared.api.AgentEvent("tool", turn, tool = "read_timeline")
+        for ((tool, change) in agentEdits) {
+            ev += app.clapchat.shared.api.AgentEvent("tool", turn, tool = tool)
+            val p = projects.getValue(pid)
+            val next = change(p).copy(revision = p.revision + 1)
+            projects[pid] = next
+            ev += app.clapchat.shared.api.AgentEvent("edit", turn, revision = next.revision, tool = tool)
+        }
+        agentReply.chunked(6).forEach { ev += app.clapchat.shared.api.AgentEvent("text", turn, text = it) }
+        val failed = agentFailure
+        val line = app.clapchat.shared.api.ChatLine("a$turn", app.clapchat.shared.api.ChatRole.Agent, agentReply, 0, turn,
+            if (failed == null) app.clapchat.shared.api.TurnState.Done else app.clapchat.shared.api.TurnState.Failed, agentEdits.size, failed)
+        lines += line
+        ev += app.clapchat.shared.api.AgentEvent(if (failed == null) "done" else "error", turn, line = line)
+        return ev.joinToString("") { "event: ${it.type}\ndata: ${ProjectJson.json.encodeToString(app.clapchat.shared.api.AgentEvent.serializer(), it)}\n\n" }
+    }
+
     private fun body(req: HttpRequestData): String = when (val b = req.body) {
         is OutgoingContent.ByteArrayContent -> b.bytes().decodeToString()
         else -> error("unexpected body ${b::class}")
     }
 
-    private inline fun <reified T> MockRequestHandleScope.json(value: T, s: KSerializer<T> = serializer()) =
-        respond(ProjectJson.json.encodeToString(s, value), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+    private inline fun <reified T> MockRequestHandleScope.json(value: T, s: KSerializer<T> = serializer(), status: HttpStatusCode = HttpStatusCode.OK) =
+        respond(ProjectJson.json.encodeToString(s, value), status, headersOf(HttpHeaders.ContentType, "application/json"))
 }

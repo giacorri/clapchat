@@ -24,6 +24,20 @@ object Limits {
     /** Longest a still image can be stretched. */
     const val IMAGE_MAX_US = 60_000_000L
     const val TEXT_DEFAULT_US = 3_000_000L
+    /** Longest message to the agent, in characters. */
+    const val AGENT_MESSAGE_CHARS = 2_000
+    /** Longest voice message; the recorder stops itself here. */
+    const val AGENT_VOICE_US = 60_000_000L
+    /** Largest voice upload (60 s of AAC is well under it). */
+    const val AGENT_VOICE_BYTES = 8L * 1024 * 1024
+    /** Longest the app waits for one agent turn's stream (the server stops a turn sooner, by its own timeout). */
+    const val AGENT_STREAM_MS = 15 * 60_000L
+    /** The server sends a keep-alive every 15 s: this much silence means the stream is gone. */
+    const val AGENT_STREAM_IDLE_MS = 60_000L
+    /** Writes the server keeps in a project's change log. */
+    const val CHANGE_LOG_ENTRIES = 200
+    /** An outside MCP client's writes belong to one turn until it pauses this long. */
+    const val AGENT_TURN_GAP_MS = 8_000L
 }
 
 /**
