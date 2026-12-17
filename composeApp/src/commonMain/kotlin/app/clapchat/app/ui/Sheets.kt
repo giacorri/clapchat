@@ -81,6 +81,7 @@ fun ToolPanel(
     sheet: Sheet, onCancel: () -> Unit, onDone: () -> Unit, app: AppModel, model: EditorModel, project: Project,
     clip: Clip?, overlay: app.clapchat.shared.model.OverlayItem?, text: TextItem?, flipAvailable: Boolean, transitionClip: Clip?,
     modifier: Modifier = Modifier, keyframes: KeyframeTarget? = null, onSeek: (Long) -> Unit = {},
+    sound: app.clapchat.shared.model.AudioItem? = null,
 ) {
     val title = when (sheet) {
         Sheet.Speed -> Res.string.speed_title
@@ -106,8 +107,12 @@ fun ToolPanel(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             when (sheet) {
                 Sheet.Speed -> clip?.let { SpeedSheet(model, it) }
-                Sheet.Volume -> (clip ?: overlay)?.let { item ->
-                    val (volume, muted) = if (item is Clip) item.volume to item.muted else (item as app.clapchat.shared.model.OverlayItem).let { it.volume to it.muted }
+                Sheet.Volume -> (clip ?: overlay ?: sound)?.let { item ->
+                    val (volume, muted) = when (item) {
+                        is Clip -> item.volume to item.muted
+                        is app.clapchat.shared.model.AudioItem -> item.volume to item.muted
+                        else -> (item as app.clapchat.shared.model.OverlayItem).let { it.volume to it.muted }
+                    }
                     VolumeSheet(volume, muted,
                         onVolume = { v -> model.edit("volume:${item.id}") { TimelineOps.setVolume(it, item.id, v) } },
                         onMute = { m -> model.edit { TimelineOps.setMuted(it, item.id, m) } })

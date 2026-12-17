@@ -92,6 +92,11 @@ sealed class Change {
     }
     data class MusicTimed(val itemId: String) : Change() { override val newIds get() = listOf(itemId) }
 
+    // --- sounds: voice-overs and sound taken out of clips ---
+    data class SoundAdded(val itemId: String, val role: AudioRole) : Change() { override val newIds get() = listOf(itemId) }
+    data class SoundRemoved(val itemId: String) : Change() { override val oldIds get() = listOf(itemId) }
+    data class SoundTimed(val itemId: String) : Change() { override val newIds get() = listOf(itemId) }
+
     // --- overlays ---
     data class OverlayAdded(val itemId: String) : Change() { override val newIds get() = listOf(itemId) }
     data class OverlayRemoved(val itemId: String) : Change() { override val oldIds get() = listOf(itemId) }
@@ -406,7 +411,8 @@ object ProjectDiff {
     private fun lanes(old: Project, new: Project, hints: DiffHints, out: MutableList<Change>) {
         val o = layerItems(old)
         val n = layerItems(new)
-        val removedMusic = o.filter { (id, pl) -> id !in n && pl.item is AudioItem }.keys.toMutableList()
+        fun isSound(pl: Placed) = pl.trackId.startsWith(TimelineOps.SOUND_TRACK_PREFIX)
+        val removedMusic = o.filter { (id, pl) -> id !in n && pl.item is AudioItem && !isSound(pl) }.keys.toMutableList()
         for ((id, pl) in n) {
             val before = o[id]
             val item = pl.item
@@ -414,6 +420,7 @@ object ProjectDiff {
                 when {
                     item is TextItem -> out += Change.TextAdded(id)
                     item is OverlayItem -> out += Change.OverlayAdded(id)
+                    item is AudioItem && isSound(pl) -> out += Change.SoundAdded(id, item.role)
                     item is AudioItem -> {
                         val previous = removedMusic.firstOrNull { o.getValue(it).trackId == pl.trackId }
                         if (previous != null) { removedMusic.remove(previous); out += Change.MusicReplaced(id, previous) }
@@ -428,6 +435,7 @@ object ProjectDiff {
             when {
                 prev is TextItem && item is TextItem -> textFields(prev, item, out)
                 prev is OverlayItem && item is OverlayItem -> overlayFields(old, new, prev, item, hints, out)
+                prev is AudioItem && item is AudioItem && isSound(pl) -> soundFields(prev, item, out)
                 prev is AudioItem && item is AudioItem -> musicFields(prev, item, out)
                 prev != item -> out += Change.Other(id, "item")
             }
@@ -437,7 +445,7 @@ object ProjectDiff {
             when (pl.item) {
                 is TextItem -> out += Change.TextRemoved(id)
                 is OverlayItem -> out += Change.OverlayRemoved(id)
-                is AudioItem -> if (id in removedMusic) out += Change.MusicRemoved(id)
+                is AudioItem -> if (isSound(pl)) out += Change.SoundRemoved(id) else if (id in removedMusic) out += Change.MusicRemoved(id)
                 else -> out += Change.Other(id, "item", removed = true)
             }
         }
@@ -467,6 +475,14 @@ object ProjectDiff {
         transform(id, o.transform, n.transform, out)
         keyframes(id, o.keyframes, n.keyframes, out)
         foldReframe(id, out, before, hints, n.keyframes)
+    }
+
+    private fun soundFields(o: AudioItem, n: AudioItem, out: MutableList<Change>) {
+        val id = n.id
+        if (o.assetId != n.assetId || o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs || o.speed != n.speed) out += Change.SoundTimed(id)
+        if (o.volume != n.volume) out += Change.VolumeChanged(id, o.volume, n.volume)
+        if (o.muted != n.muted) out += Change.Muted(id, n.muted)
+        looks(id, o.effects, n.effects, out)
     }
 
     private fun musicFields(o: AudioItem, n: AudioItem, out: MutableList<Change>) {
@@ -545,7 +561,7 @@ object ProjectDiff {
         OverlayAdded(11), OverlayRemoved(11), OverlayTimed(11),
         TextAdded(12), TextRemoved(12), TextEdited(12), TextMoved(12), TextStyled(12),
         CaptionsAdded(13), CaptionsRemoved(13), CaptionsRestyled(13), CaptionsReplaced(13),
-        MusicAdded(14), MusicRemoved(14), MusicReplaced(14), MusicTimed(14), Volume(14), Muted(14), TrackMuted(14),
+        MusicAdded(14), MusicRemoved(14), MusicReplaced(14), MusicTimed(14), SoundAdded(14), SoundRemoved(14), SoundTimed(14), Volume(14), Muted(14), TrackMuted(14),
         TrackHidden(15), Other(15),
         /** All changes one server tool made (§1.7 rule 1). */
         Tool(0),
@@ -596,6 +612,9 @@ object ProjectDiff {
         is Change.MusicRemoved -> GroupKind.MusicRemoved
         is Change.MusicReplaced -> GroupKind.MusicReplaced
         is Change.MusicTimed -> GroupKind.MusicTimed
+        is Change.SoundAdded -> GroupKind.SoundAdded
+        is Change.SoundRemoved -> GroupKind.SoundRemoved
+        is Change.SoundTimed -> GroupKind.SoundTimed
         is Change.OverlayAdded -> GroupKind.OverlayAdded
         is Change.OverlayRemoved -> GroupKind.OverlayRemoved
         is Change.OverlayTimed -> GroupKind.OverlayTimed
@@ -835,6 +854,13 @@ object ProjectDiff {
             GroupKind.MusicRemoved -> "Music removed"
             GroupKind.MusicReplaced -> "Music replaced"
             GroupKind.MusicTimed -> "Music adjusted"
+            GroupKind.SoundAdded -> list.filterIsInstance<Change.SoundAdded>().let { a ->
+                if (a.all { it.role == AudioRole.Voice }) plural(n, "Voice-over added", "Added # voice-overs")
+                else if (a.all { it.role == AudioRole.Extracted }) plural(n, "Audio extracted", "Extracted audio from # clips")
+                else plural(n, "Sound added", "Added # sounds")
+            }
+            GroupKind.SoundRemoved -> plural(n, "Sound removed", "Removed # sounds")
+            GroupKind.SoundTimed -> plural(n, "Sound moved", "Moved # sounds")
             GroupKind.TrackMuted -> if (list.filterIsInstance<Change.TrackMuted>().all { it.on }) "Track muted" else "Track sound on"
             GroupKind.TrackHidden -> if (list.filterIsInstance<Change.TrackHidden>().all { it.on }) "Track hidden" else "Track shown"
             GroupKind.Format -> list.filterIsInstance<Change.FormatChanged>().firstOrNull()?.let { "Format ${it.to.label}" }

@@ -7,12 +7,17 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.geometry.Offset
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.clapchat.app.testing.EditorRobot
 import app.clapchat.app.testing.FakePlatform
 import app.clapchat.app.testing.FakeServer
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.TextPreset
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
@@ -113,6 +118,45 @@ class EditorScreenshotTest {
         robot.tapClipAt(1 * SECOND)
         repeat(3) { rule.onNodeWithContentDescription("Next keyframe").performClick() }
         shot("timeline_keyframes")
+    }
+
+    /**
+     * Sounds on their own lanes: the first clip's sound taken out under it, a voice-over further on, the song on
+     * the music lane, each in its colour with its icon and the server's waveform; the voice-over selected.
+     */
+    @Test fun timelineSounds() {
+        val server = FakeServer(allTools)
+        var p = Fixtures.threeClips()
+        val first = app.clapchat.shared.model.TimelineOps.clips(p)[0].id
+        p = app.clapchat.shared.model.TimelineOps.extractAudio(p, first, id = { "s1" })
+        val song = AssetRef("song", "Summer.m4a", MediaKind.Audio, 60 * SECOND, hasAudio = true)
+        val voice = AssetRef("v1", "Voice 1.m4a", MediaKind.Audio, 5 * SECOND, hasAudio = true)
+        p = app.clapchat.shared.model.TimelineOps.setMusic(p.copy(assets = p.assets + song), song.id, volume = 0.6, id = { "m1" })
+        p = app.clapchat.shared.model.TimelineOps.addVoice(p, voice, 2 * SECOND, id = { "s2" })
+        listOf("a", "b", "c").forEach { server.addAsset(it, Fixtures.media("$it.mp4", seconds = 4)) }
+        server.addAsset("song", Fixtures.media("Summer.m4a", MediaKind.Audio, seconds = 60))
+        server.addAsset("v1", Fixtures.media("Voice 1.m4a", MediaKind.Audio, seconds = 5))
+        server.projects[p.id] = p
+        val robot = EditorRobot(rule, FakePlatform(server), p.id)
+        robot.connect()
+        robot.open(p)
+        robot.idle()
+        robot.timeline().performTouchInput { click(Offset(centerX + 2.3f * robot.pxPerSecond, robot.laneY(1))) }
+        rule.mainClock.advanceTimeBy(2_000)
+        shot("timeline_sounds")
+    }
+
+    /** Voice-over: the big record button, the mute choice and the one line of help, over the timeline. */
+    @Test fun voiceOverBar() { editor().tool("Voice-over"); rule.mainClock.advanceTimeBy(1_000); shot("voice_over") }
+
+    /** The microphone was refused: the agent beside a struck microphone and the way to the settings. */
+    @Test fun voiceOverNoMicrophone() {
+        val robot = editor()
+        robot.platform.recorder.allowed = false
+        robot.tool("Voice-over")
+        rule.onNodeWithContentDescription("Record").performClick()
+        rule.mainClock.advanceTimeBy(1_000)
+        shot("voice_over_no_microphone")
     }
 
     @Test fun panelKeyframe() {

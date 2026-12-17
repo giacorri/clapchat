@@ -31,8 +31,9 @@ data class Project(
         /**
          * 2: crop, canvas blur, overlays, text styles, derived assets, filter and audio-fade effects.
          * 3: a font per text ([TextStyle.fontFamily]).
+         * 4: voice-overs and audio taken out of clips on `sound-N` tracks ([AudioItem.role], [AudioItem.speed]).
          */
-        const val SCHEMA = 3
+        const val SCHEMA = 4
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -187,7 +188,10 @@ data class TextItem(
 @Serializable
 data class Word(val text: String, val startUs: Long, val endUs: Long)
 
-/** Music or any other sound placed on an audio track. */
+/**
+ * Music or any other sound placed on an audio track. Its asset may be a video: audio taken out of a clip
+ * keeps pointing at the clip's file, so it needs no new upload and renders from the same source.
+ */
 @Serializable
 @SerialName("audio")
 data class AudioItem(
@@ -199,8 +203,20 @@ data class AudioItem(
     val volume: Double = 1.0,
     val muted: Boolean = false,
     override val effects: List<Effect> = emptyList(),
+    /** Playback speed; audio taken out of a sped-up clip keeps the clip's speed so it stays in sync. */
+    val speed: Double = 1.0,
+    val role: AudioRole = AudioRole.Music,
 ) : Item {
-    val durationUs: Long get() = sourceOutUs - sourceInUs
+    val sourceDurationUs: Long get() = sourceOutUs - sourceInUs
+    val durationUs: Long get() = (sourceDurationUs / speed).toLong()
+}
+
+/** What a sound is to the user; the timeline gives each its own colour and icon. */
+@Serializable
+enum class AudioRole {
+    @SerialName("music") Music,
+    @SerialName("voice") Voice,
+    @SerialName("extracted") Extracted,
 }
 
 @Serializable

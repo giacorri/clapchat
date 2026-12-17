@@ -31,6 +31,7 @@ import app.clapchat.shared.api.ToolResult
 import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.FilterEffect
 import app.clapchat.shared.model.FilterLook
@@ -348,6 +349,67 @@ class EditorFeaturesTest {
         assertEquals(setOf(MediaKind.Audio), platform.pickRequests.single())
         val music = assertNotNull(TimelineOps.music(project))
         assertEquals(TimelineOps.totalDurationUs(project), music.durationUs)
+    }
+
+    @Test fun CC_EDIT_09_extractAudioPutsTheClipsSoundUnderItAndMutesIt() = with(editor()) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Extract audio")
+        val sound = TimelineOps.sounds(project).single()
+        assertEquals(AudioRole.Extracted, sound.role)
+        assertEquals(0L to clips()[0].durationUs, sound.startUs to sound.durationUs)
+        assertTrue(clips()[0].muted)
+        // The new sound is selected, with its own tools; one undo puts the clip back as it was.
+        rule.onNodeWithText("Split").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Undo").performClick()
+        assertTrue(TimelineOps.sounds(project).isEmpty())
+        assertTrue(!clips()[0].muted)
+    }
+
+    @Test fun CC_EDIT_09_anExtractedSoundMovesOnItsOwnLane() = with(editor()) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Extract audio")
+        // Its lane sits right under the main track; drag it a second to the right.
+        scrubBy(pxPerSecond, y = laneY(0), from = rule.onNodeWithTag(TestTags.TIMELINE).fetchSemanticsNode().size.width / 2f + pxPerSecond)
+        val sound = TimelineOps.sounds(project).single()
+        assertTrue(sound.startUs in 900_000L..1_100_000L, "moved to ${sound.startUs}")
+        assertEquals(0L, TimelineOps.clipStartUs(project, clips()[0].id))
+    }
+
+    @Test fun CC_AUDIO_03_voiceOverRecordsFromThePlayheadAndLandsThere() = with(editor()) {
+        scrubBy(-2 * pxPerSecond, y = 5f)
+        val at = platform.players.last().positionUs.value
+        tool("Voice-over")
+        rule.onNodeWithText("Records from the playhead while the video plays.").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Record").performClick()
+        // The 3-2-1 countdown, then a moment of recording.
+        rule.mainClock.advanceTimeBy(VoiceOverSession.COUNT * VoiceOverSession.COUNT_STEP_MS + 500)
+        rule.onNodeWithContentDescription("Stop recording").performClick()
+        idle()
+        val voice = TimelineOps.sounds(project).single()
+        assertEquals(AudioRole.Voice, voice.role)
+        assertEquals(at, voice.startUs)
+        assertEquals(platform.recorder.takeUs, voice.durationUs)
+        assertEquals("Voice 1.m4a", platform.uploaded.single().second.name)
+        // The next take follows straight away.
+        rule.onNodeWithText("Take added. Tap to record another.").assertIsDisplayed()
+        Unit
+    }
+
+    @Test fun CC_AUDIO_03_aRefusedMicrophoneGetsACalmWayToSettings() = with(editor()) {
+        platform.recorder.allowed = false
+        tool("Voice-over")
+        rule.onNodeWithContentDescription("Record").performClick()
+        rule.onNodeWithText("Voice-over needs the microphone. Allow it in the app settings.").assertIsDisplayed()
+        rule.onNodeWithText("Open settings").assertIsDisplayed()
+        assertTrue(platform.uploaded.isEmpty())
+    }
+
+    @Test fun CC_AUDIO_03_theVideosSoundChoiceIsRemembered() = with(editor()) {
+        tool("Voice-over")
+        rule.onNodeWithText("Mute video").assertIsSelected().performClick()
+        assertEquals("Low", platform.files["voice-over-sound.txt"])
     }
 
     @Test fun CC_AUDIO_05_cleanAudioSendsTheClipToTheServer() {

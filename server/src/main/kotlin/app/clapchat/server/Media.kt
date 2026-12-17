@@ -1,5 +1,6 @@
 package app.clapchat.server
 
+import app.clapchat.shared.api.Waveform
 import app.clapchat.shared.model.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,6 +86,55 @@ class Media(private val config: Config) {
     }
 
     /** [frames] evenly spaced frames, [height] px tall, side by side in one image. */
+    /**
+     * The sound's peaks, [Waveform.PER_SECOND] a second as one byte each ([Waveform.level]), for the timeline.
+     * ffmpeg decodes to 8 kHz mono; this reads the samples as they stream so a long file never sits in memory.
+     */
+    suspend fun makeWaveform(source: Path, target: Path) = withContext(Dispatchers.IO) {
+        val rate = 8_000
+        val window = rate / Waveform.PER_SECOND
+        val p = ProcessBuilder(listOf(config.ffmpeg, "-v", "error", "-i", source.toString(), "-vn", "-ac", "1", "-ar", "$rate", "-f", "s16le", "-"))
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val out = java.io.ByteArrayOutputStream()
+        p.inputStream.buffered().use { input ->
+            var peak = 0; var n = 0
+            while (true) {
+                val lo = input.read(); if (lo < 0) break
+                val hi = input.read(); if (hi < 0) break
+                val v = kotlin.math.abs(((hi shl 8) or lo).toShort().toInt())
+                if (v > peak) peak = v
+                if (++n == window) { out.write(Waveform.level(peak / 32768.0)); peak = 0; n = 0 }
+            }
+            if (n > 0) out.write(Waveform.level(peak / 32768.0))
+        }
+        if (!p.waitFor(600, TimeUnit.SECONDS)) { p.destroyForcibly(); throw MediaException("ffmpeg timed out") }
+        if (p.exitValue() != 0 || out.size() == 0) throw MediaException("No sound to draw")
+        val tmp = target.resolveSibling("waveform.tmp")
+        Files.write(tmp, out.toByteArray())
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** The sound of a video alone, for renderers that place sound only from audio files. Kept next to the original. */
+    /**
+     * The file's first sound as an audio file of its own, always stereo. The renderer spreads a mono sound file over
+     * two channels at -3 dB (ffmpeg's centre mix level) but plays a video's mono sound at full level, so a mono
+     * sound is copied to both channels as it is: the export then sounds as loud as the preview.
+     */
+    suspend fun extractAudio(source: Path, target: Path) = withContext(Dispatchers.IO) {
+        if (Files.exists(target)) return@withContext
+        val tmp = target.resolveSibling(target.fileName.toString() + ".tmp.m4a")
+        val stereo = if (audioChannels(source) == 1) listOf("-af", "pan=stereo|c0=c0|c1=c0") else emptyList()
+        run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:a:0", "-vn") + stereo +
+            listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tmp.toString()), 1800)
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** Channels of the file's first sound, 0 when it has none. */
+    suspend fun audioChannels(file: Path): Int = withContext(Dispatchers.IO) {
+        run(listOf(config.ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", file.toString()), 60)
+            .trim().lineSequence().firstOrNull()?.trim()?.toIntOrNull() ?: 0
+    }
+
     suspend fun makeFilmstrip(source: Path, probe: Probe, target: Path, frames: Int = FILMSTRIP_FRAMES, height: Int = 120) = withContext(Dispatchers.IO) {
         if (probe.kind != MediaKind.Video || probe.durationUs <= 0) return@withContext
         val fps = frames / (probe.durationUs / 1e6)

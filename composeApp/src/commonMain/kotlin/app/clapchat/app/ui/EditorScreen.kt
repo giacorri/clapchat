@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,6 +73,7 @@ import app.clapchat.app.generated.*
 import app.clapchat.app.plain
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.ToolKind
@@ -134,6 +136,11 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     var transitionClip by remember { mutableStateOf<String?>(null) }
     val images = remember { ClipImages() }
     val p = state.project
+    val uiScope = rememberCoroutineScope()
+    var voiceOver by remember { mutableStateOf(false) }
+    val serverWaves = remember { mutableSetOf<String>() }
+    val voice = remember(model) { VoiceOverSession(app, model, player, uiScope) { id, levels -> images.waveforms[id] = levels } }
+    DisposableEffect(voice) { onDispose { voice.close() } }
     val total = TimelineOps.totalDurationUs(p)
 
     // An agent's edits replay on the timeline over the new state (docs/AGENT-VISUALS.md); the preview and the
@@ -173,6 +180,14 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
         // The playhead moved to stay on the same picture after an agent's edit: the player follows it there.
         pendingSeek?.let { player.seekTo(it); pendingSeek = null }
     }
+    // The shape of each sound on its lane, once the server has the file. A take just recorded shows the levels heard
+    // while recording until the server's own arrive.
+    val heard = (TimelineOps.sounds(p) + listOfNotNull(TimelineOps.music(p))).map { it.assetId }.toSet()
+    LaunchedEffect(heard, assetStates) {
+        for (id in heard) if (assetStates[id] == AssetState.Ready && id !in serverWaves) {
+            app.client()?.bytes(ApiPaths.assetWaveform(id))?.let { images.waveforms[id] = it; serverWaves += id }
+        }
+    }
     LaunchedEffect(p.assets.map { it.id }, assetStates) {
         val local = app.localMedia()
         for (a in p.assets) {
@@ -192,6 +207,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val selectedMusic = TimelineOps.music(p)?.takeIf { it.id == state.selectedId }
     val selectedOverlay = TimelineOps.overlays(p).firstOrNull { it.id == state.selectedId }
     val selectedCaption = TimelineOps.captions(p).firstOrNull { it.id == state.selectedId }
+    val selectedSound = TimelineOps.sounds(p).firstOrNull { it.id == state.selectedId }
     val info by app.info.collectAsState()
     // Server tools show only when this server can run them.
     val tools = info?.tools?.toSet() ?: emptySet()
@@ -206,8 +222,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     }
     // System back closes the panel (keeping its changes) or clears the selection before it leaves the editor.
     @OptIn(ExperimentalComposeUiApi::class)
-    BackHandler(sheet.isPanel() || state.selectedId != null) {
-        if (sheet.isPanel()) closePanel(keep = true) else model.select(null)
+    BackHandler(sheet.isPanel() || state.selectedId != null || voiceOver) {
+        when {
+            sheet.isPanel() -> closePanel(keep = true)
+            voiceOver -> { voice.close(); voiceOver = false }
+            else -> model.select(null)
+        }
     }
 
     val actions = remember(model) {
@@ -221,6 +241,10 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             override fun moveOverlay(overlayId: String, startUs: Long, durationUs: Long) = model.edit("overlay-time:$overlayId") { pr ->
                 val o = TimelineOps.overlays(pr).firstOrNull { it.id == overlayId } ?: return@edit pr
                 TimelineOps.placeOverlay(pr, overlayId, startUs, o.sourceInUs, o.sourceInUs + durationUs)
+            }
+            override fun moveSound(soundId: String, startUs: Long, durationUs: Long) = model.edit("sound-time:$soundId") { pr ->
+                val s = TimelineOps.sounds(pr).firstOrNull { it.id == soundId } ?: return@edit pr
+                TimelineOps.placeSound(pr, soundId, startUs, s.sourceInUs, s.sourceInUs + (durationUs * s.speed).toLong())
             }
             override fun gestureEnd() { scrubbing = false; model.endGesture() }
             override fun move(from: Int, to: Int) = model.edit { TimelineOps.moveClip(it, from, to) }
@@ -256,6 +280,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     if (TimelineOps.clips(shown).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
                     }
+                    if (voiceOver) VoiceOverPreviewOverlay(voice, Modifier.matchParentSize())
                 }
             }
         }
@@ -310,16 +335,24 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             if (panel) CompositionLocalProvider(LocalCropFrameSlot provides cropFrame) {
                 ToolPanel(
                     sheet = sheet, onCancel = { closePanel(keep = false) }, onDone = { closePanel(keep = true) },
-                    app = app, model = model, project = p, clip = selectedClip, overlay = selectedOverlay,
+                    app = app, model = model, project = p, clip = selectedClip, overlay = selectedOverlay, sound = selectedSound,
                     text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
                     transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } },
                     keyframes = keyframes, onSeek = seek,
                     modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
                 )
             } else Column {
-                Timeline(holding ?: p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp), replay)
-                ToolRow(app, model, p, playhead, selectedClip, selectedText, selectedCaption, selectedMusic, selectedOverlay, tools, defaultText,
-                    open = { s -> open(s) }, transitionFor = { transitionClip = it })
+                Timeline(holding ?: p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp), replay,
+                    liveTake = voice.live)
+                AnimatedContent(
+                    voiceOver,
+                    transitionSpec = { (slideInVertically { it / 2 } + fadeIn(tween(Motion.MEDIUM))) togetherWith (slideOutVertically { it / 2 } + fadeOut(tween(Motion.SHORT))) },
+                    label = "voiceOver",
+                ) { recording ->
+                    if (recording) VoiceOverBar(voice, app, onClose = { voiceOver = false })
+                    else ToolRow(app, model, p, playhead, selectedClip, selectedText, selectedCaption, selectedMusic, selectedOverlay, selectedSound, tools, defaultText,
+                        open = { s -> open(s) }, transitionFor = { transitionClip = it }, voiceOver = { model.select(null); voiceOver = true })
+                }
             }
         }
     }
@@ -395,10 +428,11 @@ private fun ToolRow(
     app: AppModel, model: EditorModel, p: Project, playhead: Long,
     selectedClip: app.clapchat.shared.model.Clip?, selectedText: TextItem?, selectedCaption: TextItem?,
     selectedMusic: app.clapchat.shared.model.AudioItem?, selectedOverlay: app.clapchat.shared.model.OverlayItem?,
-    tools: Set<ToolKind>, defaultText: String, open: (Sheet) -> Unit, transitionFor: (String) -> Unit,
+    selectedSound: app.clapchat.shared.model.AudioItem?,
+    tools: Set<ToolKind>, defaultText: String, open: (Sheet) -> Unit, transitionFor: (String) -> Unit, voiceOver: () -> Unit,
 ) {
     AnimatedContent(
-        targetState = when { selectedClip != null -> 1; selectedText != null || selectedCaption != null -> 2; selectedMusic != null -> 3; selectedOverlay != null -> 4; else -> 0 },
+        targetState = when { selectedClip != null -> 1; selectedText != null || selectedCaption != null -> 2; selectedMusic != null -> 3; selectedOverlay != null -> 4; selectedSound != null -> 5; else -> 0 },
         transitionSpec = { (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { it / 2 } + fadeOut()) },
         label = "tools",
     ) { kind ->
@@ -409,6 +443,8 @@ private fun ToolRow(
                     ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.split(it, playhead) } })
                     ToolButton(Icons.Speed, stringResource(Res.string.tool_speed), { open(Sheet.Speed) })
                     ToolButton(if (c.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
+                    if (model.mediaKind(c.assetId) == MediaKind.Video) ToolButton(Icons.ExtractAudio, stringResource(Res.string.tool_extract_audio), { model.extractAudio(c.id) },
+                        enabled = TimelineOps.canExtractAudio(p, c.id))
                     ToolButton(Icons.Transition, stringResource(Res.string.tool_transition), { transitionFor(c.id); open(Sheet.Transition) },
                         enabled = TimelineOps.clips(p).lastOrNull()?.id != c.id)
                     ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })
@@ -437,6 +473,12 @@ private fun ToolRow(
                     ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { pr -> TimelineOps.addText(pr, t.text, t.startUs + t.durationUs) } })
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, t.id) } })
                 }
+                5 -> selectedSound?.let { s ->
+                    ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.splitSound(it, s.id, playhead) } },
+                        enabled = playhead - s.startUs >= Limits.MIN_CLIP_US && s.startUs + s.durationUs - playhead >= Limits.MIN_CLIP_US)
+                    ToolButton(if (s.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, s.id) } })
+                }
                 3 -> selectedMusic?.let { m ->
                     ToolButton(if (m.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Music) })
                     ToolButton(Icons.Music, stringResource(Res.string.music_replace), { pickMusic(app, model) })
@@ -453,6 +495,7 @@ private fun ToolRow(
                         app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { list -> list.firstOrNull()?.let { model.addOverlay(it, playhead) } }
                     }, enabled = TimelineOps.clips(p).isNotEmpty())
                     ToolButton(Icons.Music, stringResource(Res.string.tool_music), { if (TimelineOps.music(p) == null) pickMusic(app, model) else open(Sheet.Music) })
+                    ToolButton(Icons.VoiceOver, stringResource(Res.string.tool_voice_over), voiceOver, enabled = TimelineOps.clips(p).isNotEmpty() && app.platform.voice != null)
                     if (ToolKind.Captions in tools) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { open(Sheet.Captions) }, enabled = TimelineOps.clips(p).isNotEmpty())
                     if (ToolKind.CutSilences in tools) ToolButton(Icons.Silence, stringResource(Res.string.tool_silences), { open(Sheet.Silences) }, enabled = TimelineOps.clips(p).isNotEmpty())
                     ToolButton(Icons.Format, stringResource(Res.string.tool_format), { open(Sheet.Format) })

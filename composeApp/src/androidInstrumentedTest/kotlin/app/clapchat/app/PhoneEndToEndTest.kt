@@ -180,6 +180,94 @@ class PhoneEndToEndTest {
         }
     }
 
+    /**
+     * A voice-over take recorded by the phone's own microphone and a clip's sound taken out, exported through the
+     * server. The clip (a 440 Hz tone) plays twice: its first copy has its sound extracted, the second keeps it, so
+     * the export can show the extracted sound is as loud as the kept one, never doubled. While the take records,
+     * the phone plays a 1.5 kHz beep for the microphone to hear, so the voice is easy to find in the export.
+     * Needs the microphone granted beforehand (`pm grant app.clapchat.app android.permission.RECORD_AUDIO`).
+     * The video is copied to the app's external files (voice-over.mp4) to measure on the computer.
+     */
+    @Test fun CC_EDIT_09_CC_AUDIO_03_voiceAndExtractedSoundExportFromThePhone() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+
+        val file = File(target.cacheDir, "e2e-clip.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("e2e-clip.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val media = LocalMedia(Uri.fromFile(file).toString(), "e2e-clip.mp4", "video/mp4", file.length(), MediaKind.Video, 3_000_000, 320, 568, true)
+        val project = app.newProject("Voice-over ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        var take: VoiceTake? = null
+        try {
+            editor.addMedia(listOf(media, media), null)
+            editor.project.assets.forEach { a -> waitFor(120_000, "upload of ${a.name}") { platform.uploads.value[a.id]?.done == true } }
+            editor.extractAudio(TimelineOps.clips(editor.project)[0].id)
+
+            val voice = checkNotNull(platform.voice)
+            var allowed: Boolean? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { voice.allowMicrophone { allowed = it } }
+            assertEquals(true, allowed, "grant RECORD_AUDIO to the app first")
+            assertTrue(voice.startTake(), "the microphone did not start")
+            Thread.sleep(300)
+            beep(1500.0, 1_500)
+            Thread.sleep(300)
+            take = checkNotNull(voice.stopTake()) { "nothing was recorded" }
+            assertTrue(take.durationUs in 1_800_000L..2_600_000L, "the take lasts ${take.durationUs} µs")
+            val assetId = editor.addVoiceTake(take, 3_500_000)
+            waitFor(120_000, "upload of the take") { platform.uploads.value[assetId]?.done == true }
+            val sounds = TimelineOps.sounds(editor.project)
+            assertEquals(2, sounds.size)
+
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val out = File(target.getExternalFilesDir(null), "voice-over.mp4")
+            target.contentResolver.openInputStream(Uri.parse(saved.uri))!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+            assertTrue(out.length() > 10_000, "the saved video is ${out.length()} bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
+            if (args.getString("keepProject") != "true") app.deleteProject(project.id)
+            take?.let { Uri.parse(it.uri).path?.let { path -> File(path).delete() } }
+            file.delete()
+            scenario.close()
+        }
+    }
+
+    /** A sine at [hz] from the phone's speaker, for [ms], so the microphone has something unmistakable to hear. */
+    private fun beep(hz: Double, ms: Int) {
+        val rate = 48_000
+        val samples = ShortArray(rate * ms / 1000) { i -> (kotlin.math.sin(2 * Math.PI * hz * i / rate) * 0.6 * Short.MAX_VALUE).toInt().toShort() }
+        val track = android.media.AudioTrack.Builder()
+            .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
+            .setAudioFormat(android.media.AudioFormat.Builder().setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate)
+                .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO).build())
+            .setTransferMode(android.media.AudioTrack.MODE_STATIC).setBufferSizeInBytes(samples.size * 2).build()
+        // The test phone usually sits muted: turn the media sound up for the beep, then put it back.
+        val audio = InstrumentationRegistry.getInstrumentation().targetContext.getSystemService(android.media.AudioManager::class.java)
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val volume = audio.getStreamVolume(stream)
+        val muted = audio.isStreamMute(stream)
+        try {
+            audio.adjustStreamVolume(stream, android.media.AudioManager.ADJUST_UNMUTE, 0)
+            audio.setStreamVolume(stream, audio.getStreamMaxVolume(stream) / 2, 0)
+            track.write(samples, 0, samples.size)
+            track.play()
+            Thread.sleep(ms.toLong() + 100)
+        } finally {
+            track.release()
+            audio.setStreamVolume(stream, volume, 0)
+            if (muted) audio.adjustStreamVolume(stream, android.media.AudioManager.ADJUST_MUTE, 0)
+        }
+    }
+
     private fun waitFor(timeoutMs: Long, what: String, done: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (!done()) {

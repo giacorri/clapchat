@@ -115,5 +115,20 @@ class FakeVoice : app.clapchat.app.VoiceRecorder {
         recording = false
         return app.clapchat.app.VoiceClip(ByteArray(2048) { 7 }, "audio/mp4", 1_500_000)
     }
-    override fun cancel() { if (recording) cancelled++; recording = false }
+    override fun cancel() { if (recording || taking) cancelled++; recording = false; taking = false }
+
+    /** Whether the microphone is allowed when voice-over asks. */
+    var allowed = true
+    var taking = false
+    /** How long the next take lasts. */
+    var takeUs = 2_000_000L
+    override fun allowMicrophone(onResult: (Boolean) -> Unit) = onResult(allowed)
+    override fun startTake(): Boolean { taking = true; return true }
+    override fun level() = if (taking) 0.6f else 0f
+    override fun stopTake(): app.clapchat.app.VoiceTake? {
+        if (!taking) return null
+        taking = false
+        return app.clapchat.app.VoiceTake("file:///takes/take-${++takes}.m4a", 32_000, takeUs)
+    }
+    private var takes = 0
 }

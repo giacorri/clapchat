@@ -4,6 +4,7 @@ import app.clapchat.server.OpenChatCutConfig
 import app.clapchat.shared.api.BackendStatus
 import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.model.AudioFadeEffect
+import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.FadeEffect
 import app.clapchat.shared.model.TextItem
@@ -131,7 +132,7 @@ class OpenChatCutBackend(
                 progress(RenderProgress(0.12, "Building the timeline"))
                 client.call("clear_timeline", args { })
                 client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
-                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, textLayers(p).size)
+                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, textLayers(p).size, audioLayers(p).size)
                 buildTimeline(client, ::args, request, occAssets, tracks, fps, warnings)
 
                 progress(RenderProgress(0.18, "Rendering"))
@@ -247,12 +248,12 @@ class OpenChatCutBackend(
     }
 
     /** Video tracks bottom to top: the main one, one per overlay layer, then the text layers (each draws its own box). */
-    private data class Tracks(val video: String, val overlays: List<String>, val text: List<String>, val audio: String)
+    private data class Tracks(val video: String, val overlays: List<String>, val text: List<String>, val audio: List<String>)
 
-    private suspend fun ensureTracks(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, overlayLayers: Int, textLayers: Int): Tracks {
+    private suspend fun ensureTracks(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, overlayLayers: Int, textLayers: Int, audioLayers: Int): Tracks {
         suspend fun list() = client.call("edit_track", args { put("action", "list") })["result"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
         var tracks = list()
-        if (tracks.none { it["trackType"].str() == "audio" }) {
+        repeat(max(0, max(1, audioLayers) - tracks.count { it["trackType"].str() == "audio" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"audio"}""") })
         }
         repeat(max(0, 1 + overlayLayers + textLayers - tracks.count { it["trackType"].str() == "video" })) {
@@ -260,13 +261,28 @@ class OpenChatCutBackend(
         }
         tracks = list()
         val videos = tracks.filter { it["trackType"].str() == "video" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
-        val audio = tracks.first { it["trackType"].str() == "audio" }
+        val audio = tracks.filter { it["trackType"].str() == "audio" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
         val textBase = 1 + overlayLayers
         return Tracks(
             video = videos.first(), overlays = videos.subList(1, textBase),
             text = List(textLayers) { videos[textBase + it] },
-            audio = audio["id"].str()!!,
+            audio = audio,
         )
+    }
+
+    /**
+     * The music and the sounds that play, in layers where none touch. OpenChatCut moves an item that overlaps
+     * another to after it, and a speed change pushes the items that follow it end to end; each item is first
+     * placed at normal speed, so it reserves the longer of its two lengths, plus two frames.
+     */
+    private fun audioLayers(p: Project, gapUs: Long = 2_000_000L / p.fps): List<List<AudioItem>> {
+        val layers = mutableListOf<MutableList<AudioItem>>()
+        fun end(a: AudioItem) = a.startUs + max(a.durationUs, a.sourceDurationUs) + gapUs
+        (listOfNotNull(TimelineOps.music(p)) + TimelineOps.sounds(p)).filter { !it.muted && it.durationUs > 0 }.sortedBy { it.startUs }.forEach { a ->
+            val free = layers.firstOrNull { l -> end(l.last()) <= a.startUs }
+            if (free != null) free += a else layers += mutableListOf(a)
+        }
+        return layers
     }
 
     /**
@@ -384,7 +400,9 @@ class OpenChatCutBackend(
 
         val texts = TimelineOps.allTexts(p)
         val layerOf = textLayers(p).flatMapIndexed { i, l -> l.map { it.id to i } }.toMap()
-        val music = TimelineOps.music(p)?.takeIf { !it.muted && it.durationUs > 0 }
+        val sounds = audioLayers(p).withIndex().flatMap { (i, l) -> l.map { it to tracks.audio[i] } }
+        // A sound taken out of a clip, or a mono one, plays from the stereo audio copy the export made of it.
+        fun audioAsset(a: AudioItem) = RenderRequest.audioKey(a.assetId).takeIf { it in request.assets } ?: a.assetId
         val overlays = buildJsonArray {
             clips.zipWithNext().forEach { (out, inc) -> transitionAdd(out, itemOf.getValue(out.id), itemOf.getValue(inc.id), ::frames)?.let { add(it) } }
             texts.forEach { t ->
@@ -396,18 +414,19 @@ class OpenChatCutBackend(
                     put("align", t.style.align.name.lowercase())
                 })
             }
-            music?.let { m ->
+            sounds.forEach { (a, track) ->
+                val asset = audioAsset(a)
                 add(buildJsonObject {
-                    put("type", "audio"); put("assetId", occAssets.id(m.assetId)); put("track", tracks.audio)
-                    put("fromFrame", frames(m.startUs))
-                    sourceWindow(this, m.sourceInUs, m.sourceOutUs, occAssets.frames(m.assetId), occAssets.pool.fps ?: fps)
+                    put("type", "audio"); put("assetId", occAssets.id(asset)); put("track", track)
+                    put("fromFrame", frames(a.startUs))
+                    sourceWindow(this, a.sourceInUs, a.sourceOutUs, occAssets.frames(asset), occAssets.pool.fps ?: fps)
                 })
             }
         }
         if (overlays.isNotEmpty()) {
             val results = client.call("edit_item", args { put("adds", overlays) })["results"]?.jsonArray ?: JsonArray(emptyList())
             val placedTexts = results.filter { it.jsonObject["kind"].str() == "text" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
-            val placedAudio = results.firstOrNull { it.jsonObject["kind"].str() == "audio" }?.jsonObject?.get("placed")?.jsonObject?.get("itemId").str()
+            val placedAudio = results.filter { it.jsonObject["kind"].str() == "audio" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val follow = buildJsonArray {
                 texts.zip(placedTexts).forEach { (t, id) ->
                     add(buildJsonObject {
@@ -425,19 +444,24 @@ class OpenChatCutBackend(
                         }
                     })
                 }
-                if (placedAudio != null && music != null) {
-                    val fade = music.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()
-                    if (music.volume != 1.0 || fade != null) add(buildJsonObject {
-                        put("type", "audio"); put("itemId", placedAudio)
-                        if (music.volume != 1.0) put("volume", music.volume)
-                        fade?.let { if (it.inUs > 0) put("fadeInSeconds", it.inUs / 1e6); if (it.outUs > 0) put("fadeOutSeconds", it.outUs / 1e6) }
-                    })
-                }
+                sounds.map { it.first }.zip(placedAudio).forEach { (a, id) -> audioUpdate(a, id)?.let { add(it) } }
             }
             if (follow.isNotEmpty()) client.call("edit_item", args { put("updates", follow) })
         }
 
         verifyLayout(client, args, clips, itemOf, ::frames, warnings)
+    }
+
+    /** Speed, volume and fades of a placed sound, or null when it plays as imported. */
+    internal fun audioUpdate(a: AudioItem, itemId: String): JsonObject? {
+        val fade = a.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()?.takeIf { it.inUs > 0 || it.outUs > 0 }
+        if (a.volume == 1.0 && a.speed == 1.0 && fade == null) return null
+        return buildJsonObject {
+            put("type", "audio"); put("itemId", itemId)
+            if (a.speed != 1.0) put("speed", a.speed)
+            if (a.volume != 1.0) put("volume", a.volume)
+            fade?.let { if (it.inUs > 0) put("fadeInSeconds", it.inUs / 1e6); if (it.outUs > 0) put("fadeOutSeconds", it.outUs / 1e6) }
+        }
     }
 
     private fun sourceWindow(out: JsonObjectBuilder, inUs: Long, outUs: Long, assetFrames: Int?, fps: Int) {

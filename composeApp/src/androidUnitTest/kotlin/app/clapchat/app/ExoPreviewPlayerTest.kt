@@ -127,6 +127,36 @@ class ExoPreviewPlayerTest {
         }
     }
 
+    @Test fun CC_AUDIO_03_aSoundStartsUnderThePlayheadAtItsOwnPointAndStopsWithTheVideo() = runTest {
+        val voice = FakeExoPlayer()
+        val withVoice = project.copy(tracks = project.tracks + Track("${TimelineOps.SOUND_TRACK_PREFIX}1", TrackKind.Audio,
+            listOf(AudioItem("v", "take", 3_000_000, 500_000, 2_500_000, volume = 0.8, role = app.clapchat.shared.model.AudioRole.Voice))))
+        val player = ExoPreviewPlayer(ApplicationProvider.getApplicationContext(), video.player, music.player,
+            StandardTestDispatcher(testScheduler)) { voice.player }
+        try {
+            player.setTimeline(withVoice, ::source)
+            assertTrue(voice.prepares.isEmpty(), "a sound far from the playhead waits")
+            player.play()
+            video.changeState(Player.STATE_READY)
+            video.discontinuityTo(1, Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
+            // Clip b starts at 2 s and plays at 2x: its source 0.4 s is the timeline's 2.2 s, 2 s is 3 s.
+            video.positionMs = 400
+            advanceTimeBy(32)
+            assertEquals(1, voice.prepares.size, "readied just before it starts")
+            assertFalse(voice.playingNow)
+            video.positionMs = 2000
+            advanceTimeBy(32)
+            assertTrue(voice.playingNow)
+            assertEquals(0.8f, voice.volume)
+            player.setProjectLevel(0f)
+            assertEquals(0f, voice.volume, "recording a voice-over silences the project")
+            player.pause()
+            assertFalse(voice.playingNow)
+        } finally {
+            player.release()
+        }
+    }
+
     @Test fun anErrorRetryingCannotFixStopsCalmlyAndPlayPreparesAgain() = runTest {
         withPlayer { player ->
             player.setTimeline(project, ::source)
@@ -230,6 +260,8 @@ class ExoPreviewPlayerTest {
         private var index = 0
         private var playWhenReady = false
         private val playing get() = playWhenReady && state == Player.STATE_READY
+        /** Playing, or would be once loaded: a sound player is never made ready by the test. */
+        val playingNow get() = playWhenReady && state != Player.STATE_IDLE
         var positionMs = 0L
         var positionReads = 0
         var parameters = PlaybackParameters.DEFAULT
@@ -241,7 +273,9 @@ class ExoPreviewPlayerTest {
         val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
                 "addListener" -> listener = args[0] as Player.Listener
-                "setRepeatMode", "release" -> Unit
+                "setRepeatMode", "release", "setTrackSelectionParameters" -> Unit
+                "getTrackSelectionParameters" -> androidx.media3.common.TrackSelectionParameters.DEFAULT
+                "stop" -> changeState(Player.STATE_IDLE)
                 "setMediaSources" -> {
                     items = (args[0] as List<*>).size
                     index = 0

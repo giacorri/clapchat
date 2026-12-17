@@ -14,6 +14,7 @@ import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.History
 import app.clapchat.shared.model.MediaKind
@@ -365,6 +366,29 @@ class EditorModel(
         val ref = AssetRef(id, m.name, m.kind, m.durationUs, m.width, m.height, m.hasAudio)
         edit { TimelineOps.addOverlay(it, ref, atUs) }
         TimelineOps.overlays(project).lastOrNull()?.let { select(it.id) }
+    }
+
+    /**
+     * Adds a voice-over take at [atUs] as one undoable step; it uploads like any picked file and plays from the
+     * phone until the server has it. Returns the take's asset id.
+     */
+    fun addVoiceTake(take: VoiceTake, atUs: Long): String {
+        val id = newId()
+        val n = TimelineOps.sounds(project).count { it.role == AudioRole.Voice } + 1
+        val media = LocalMedia(take.uri, "Voice $n.m4a", take.mimeType, take.sizeBytes, MediaKind.Audio, take.durationUs, 0, 0, true)
+        scope.launch { app.rememberLocal(id, take.uri) }
+        app.platform.upload(app.settings.value, id, media)
+        history.seal()
+        edit { TimelineOps.addVoice(it, AssetRef(id, media.name, MediaKind.Audio, take.durationUs, hasAudio = true), atUs) }
+        history.seal()
+        return id
+    }
+
+    /** Takes the clip's sound out to a sound of its own and selects it, so its tools are at hand. */
+    fun extractAudio(clipId: String) {
+        val before = TimelineOps.sounds(project).map { it.id }.toSet()
+        edit { TimelineOps.extractAudio(it, clipId) }
+        TimelineOps.sounds(project).firstOrNull { it.id !in before }?.let { select(it.id) }
     }
 
     // --- saving and syncing --------------------------------------------------------------------

@@ -68,7 +68,8 @@ fun motifOf(c: Change): ReplayMotif = when (c) {
     is Change.MediaReplaced -> ReplayMotif.Media
     is Change.TextAdded, is Change.TextRemoved, is Change.TextEdited, is Change.TextTimed, is Change.TextPlaced, is Change.TextStyled -> ReplayMotif.Text
     is Change.CaptionsAdded, is Change.CaptionsRemoved, is Change.CaptionsRestyled, is Change.CaptionsReplaced -> ReplayMotif.Captions
-    is Change.MusicAdded, is Change.MusicRemoved, is Change.MusicReplaced, is Change.MusicTimed -> ReplayMotif.Music
+    is Change.MusicAdded, is Change.MusicRemoved, is Change.MusicReplaced, is Change.MusicTimed,
+    is Change.SoundAdded, is Change.SoundRemoved, is Change.SoundTimed -> ReplayMotif.Music
     is Change.OverlayAdded, is Change.OverlayRemoved, is Change.OverlayTimed -> ReplayMotif.Overlay
     is Change.FormatChanged, is Change.FpsChanged, is Change.Renamed -> ReplayMotif.Format
     is Change.TrackHidden, is Change.Other -> ReplayMotif.Other
@@ -126,7 +127,7 @@ data class TrackSlot(val key: String, val clip: Clip, val role: SlotRole, val fr
     fun widthAt(t: Float): Long = if (fromUs == toUs) toUs else fromUs + ((toUs - fromUs) * ReplayEasing.geometry(progress(t))).roundToLong()
 }
 
-enum class ReplayLane { Overlay, Text, Caption, Music }
+enum class ReplayLane { Overlay, Text, Caption, Music, Sound }
 
 /** An item of a secondary lane: start and end tween directly (§3.1); one that enters grows from its start. */
 data class LaneSlot(
@@ -493,6 +494,10 @@ object ReplayPlanner {
             TimelineOps.overlays(p).forEach { m[it.id] = Triple(ReplayLane.Overlay, it.startUs to it.startUs + it.durationUs, TimelineOps.asset(p, it.assetId)?.name ?: "Overlay") }
             TimelineOps.textItems(p).forEach { m[it.id] = Triple(ReplayLane.Text, it.startUs to it.startUs + it.durationUs, it.text) }
             TimelineOps.captions(p).forEach { m[it.id] = Triple(ReplayLane.Caption, it.startUs to it.startUs + it.durationUs, it.text) }
+            TimelineOps.sounds(p).forEach { so ->
+                val name = TimelineOps.asset(p, so.assetId)?.name?.substringBeforeLast('.') ?: "Sound"
+                m[so.id] = Triple(ReplayLane.Sound, so.startUs to so.startUs + so.durationUs, if (so.muted) "$name · muted" else "$name · ${(so.volume * 100).roundToInt()}%")
+            }
             TimelineOps.music(p)?.let { mu ->
                 val name = TimelineOps.asset(p, mu.assetId)?.name ?: "Music"
                 m[mu.id] = Triple(ReplayLane.Music, mu.startUs to mu.startUs + mu.durationUs, if (mu.muted) "$name · muted" else "$name · ${(mu.volume * 100).roundToInt()}%")

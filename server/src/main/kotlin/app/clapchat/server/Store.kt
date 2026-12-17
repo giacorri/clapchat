@@ -111,6 +111,7 @@ class Store(private val config: Config) {
     private fun deleteAsset(assetId: String) {
         val id = safe(assetId) ?: return
         asset(id)?.let { original(it).deleteIfExists() }
+        audioCopy(id).deleteIfExists()
         assetsDir.resolve("$id.json").deleteIfExists()
         cacheDir.resolve(id).takeIf { it.exists() }?.deleteRecursively()
         uploadsDir.listDirectoryEntries("*.json").mapNotNull { f -> upload(f.fileName.toString().removeSuffix(".json")) }
@@ -137,6 +138,8 @@ class Store(private val config: Config) {
     fun assets(): List<AssetRecord> = all(assetsDir, AssetRecord.serializer())
 
     fun original(r: AssetRecord): Path = mediaDir.resolve("${r.asset.id}.${r.ext}")
+    /** The sound of a video alone, made when a sound on the timeline plays from it (see [app.clapchat.server.backend.RenderRequest.audioKey]). */
+    fun audioCopy(assetId: String): Path = mediaDir.resolve("${requireNotNull(safe(assetId))}.audio.m4a")
     fun assetCache(id: String): Path = cacheDir.resolve(requireNotNull(safe(id))).also { it.createDirectories() }
 
     // --- uploads ------------------------------------------------------------------------------

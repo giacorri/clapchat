@@ -22,7 +22,7 @@ switching · automatic captions with word timing (local Whisper) and styled pres
 filler words · audio noise reduction · smooth slow motion with generated frames (GPU) · subject-follow
 reframe from horizontal to vertical.
 
-Still open from the 0.2 list: voice-over recording · detach audio · stickers and shapes · 4K export
+Still open from the 0.2 list: stickers and shapes · 4K export
 (OpenChatCut renders up to 1080p).
 
 ## 0.3 — what the server makes possible (beyond a phone editor)

@@ -68,6 +68,12 @@ import androidx.compose.ui.semantics.semantics
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import app.clapchat.shared.api.Waveform
+import app.clapchat.shared.model.AudioItem
+import app.clapchat.shared.model.AudioRole
 import kotlin.math.roundToInt
 
 /** Images for clips: a filmstrip from the server, or a single thumbnail. */
@@ -75,7 +81,12 @@ import kotlin.math.roundToInt
 class ClipImages {
     val filmstrips = mutableStateMapOf<String, ImageBitmap>()
     val thumbnails = mutableStateMapOf<String, ImageBitmap>()
+    /** Each file's sound level, [app.clapchat.shared.api.Waveform.PER_SECOND] bytes a second, by asset id. */
+    val waveforms = mutableStateMapOf<String, ByteArray>()
 }
+
+/** A voice-over take being recorded: where it started and its levels so far, one per 1/[app.clapchat.shared.api.Waveform.PER_SECOND] s. */
+class LiveTake(val startUs: Long, val levels: List<Float>)
 
 interface TimelineActions {
     fun scrub(us: Long)
@@ -86,6 +97,8 @@ interface TimelineActions {
     fun moveText(textId: String, startUs: Long, durationUs: Long)
     /** Moves an overlay in time, or (with the end handle) changes its length. */
     fun moveOverlay(overlayId: String, startUs: Long, durationUs: Long)
+    /** Moves a sound (voice-over, sound taken out of a clip) in time, or (with the end handle) changes its length. */
+    fun moveSound(soundId: String, startUs: Long, durationUs: Long)
     fun gestureEnd()
     fun move(from: Int, to: Int)
     fun transitionTap(clipId: String)
@@ -121,8 +134,21 @@ private class TransitionIcons(val generic: Painter, val crossfade: Painter, val 
     }
 }
 
-/** The secondary lanes, shown only when they hold something; "add music" stands in for an empty music lane. */
-private enum class Lane { Overlay, Text, Caption, Music, AddMusic }
+/**
+ * The secondary lanes, shown only when they hold something; "add music" stands in for an empty music lane. Sounds
+ * take as many rows as they need to never overlap ([TimelineOps.soundRows]), one more while a take that fits none is recorded.
+ */
+private sealed interface Lane {
+    data object Overlay : Lane
+    data object Text : Lane
+    data object Caption : Lane
+    data class Sound(val row: Int) : Lane
+    data object Music : Lane
+    data object AddMusic : Lane
+}
+
+/** What a dragged lane item is, so its move goes to the right edit. */
+private enum class LaneKind { Text, Overlay, Sound }
 
 private data class Reorder(val fromIndex: Int, val clipId: String, val startX: Float, val fingerX: Float, val target: Int)
 
@@ -143,11 +169,16 @@ fun Timeline(
     modifier: Modifier = Modifier,
     /** An agent's edits being replayed: drawn instead of [project] while it runs (docs/AGENT-VISUALS.md §3). */
     replay: AgentReplayState? = null,
+    /** A voice-over take being recorded: it grows on a row of its own up to the playhead. */
+    liveTake: LiveTake? = null,
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val measurer = rememberTextMeasurer()
+    // Ruler times and every lane's label are measured each frame: a cache for all of them keeps that a lookup.
+    val measurer = rememberTextMeasurer(cacheSize = 48)
+    val waves = remember { WavePaths() }
+    val liveWave = remember { LiveWave() }
 
     val laneMain = with(density) { 60.dp.toPx() }
     // A secondary lane is drawn 34 dp tall but owns a 48 dp band, the minimum touch target.
@@ -164,6 +195,7 @@ fun Timeline(
     val square = with(density) { 56.dp.toPx() }
     val addMusicLeft = with(density) { 12.dp.toPx() }
     val musicIcon = rememberVectorPainter(Icons.Music)
+    val soundIcons = SoundIcons(musicIcon, rememberVectorPainter(Icons.VoiceOver), rememberVectorPainter(Icons.ExtractAudio))
     val transitionIcons = TransitionIcons(
         rememberVectorPainter(Icons.Transition), rememberVectorPainter(Icons.Crossfade), rememberVectorPainter(Icons.Slide), rememberVectorPainter(Icons.Zoom),
     )
@@ -174,13 +206,40 @@ fun Timeline(
     val replayBefore = replay?.before
     val replayPlan = replay?.plan
     // During a replay a lane stays while either side has it, so one that appears opens before its items arrive.
-    val lanes = lanesOf(listOfNotNull(project, replayPlan?.let { replayBefore }))
+    // A take being recorded grows in the row it will land in, so no lane comes and goes when it stops.
+    val liveRow = liveTake?.let { t ->
+        val end = max(t.startUs + 1, playheadUs)
+        val rows = TimelineOps.soundRows(project)
+        rows.indexOfFirst { row -> row.none { it.startUs < end && t.startUs < it.startUs + it.durationUs } }.let { if (it < 0) rows.size else it }
+    }
+    val lanes = lanesOf(listOfNotNull(project, replayPlan?.let { replayBefore }), liveRow)
     val lanesTop = ruler + laneMain + gap
     fun laneTop(lane: Lane) = lanesTop + lanes.indexOf(lane) * lanePitch
     val totalHeight = lanesTop + lanes.size * lanePitch
     val animatedHeight by animateFloatAsState(totalHeight, Motion.snappy(), label = "timelineHeight")
     // Touches always land on the project itself: a replay is skipped before the hit test.
-    val laneList by rememberUpdatedState(lanesOf(listOf(project)))
+    val laneList by rememberUpdatedState(lanesOf(listOf(project), liveRow))
+    val soundRows = TimelineOps.soundRows(project)
+    val rowsNow by rememberUpdatedState(soundRows)
+
+    // A sound that arrives (a take just recorded, a clip's sound taken out) grows in from its start; one that
+    // changes row glides there. Sounds already in the project when the timeline opens are simply there.
+    val soundY = remember { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
+    val soundIn = remember { mutableStateMapOf<String, Animatable<Float, AnimationVector1D>>() }
+    val seenSounds = remember { TimelineOps.sounds(project).map { it.id }.toMutableSet() }
+    val rowOf = soundRows.flatMapIndexed { i, r -> r.map { it.id to i } }.toMap()
+    LaunchedEffect(rowOf, lanes) {
+        rowOf.forEach { (id, row) ->
+            val target = laneTop(Lane.Sound(row))
+            val y = soundY.getOrPut(id) { Animatable(target) }
+            if (y.targetValue != target) launch { y.animateTo(target, Motion.snappy()) }
+            if (seenSounds.add(id)) {
+                val grow = Animatable(0f).also { soundIn[id] = it }
+                launch { grow.animateTo(1f, tween(Motion.LONG * 2, easing = FastOutSlowInEasing)); soundIn.remove(id) }
+            }
+        }
+        soundY.keys.retainAll(rowOf.keys)
+    }
 
     val minZoomPx = with(density) { MIN_ZOOM_DP.dp.toPx() }
     /** Zoom: pixels per second of timeline. */
@@ -302,6 +361,7 @@ fun Timeline(
             Lane.Overlay -> lengthItems(TimelineOps.overlays(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Text -> lengthItems(TimelineOps.textItems(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Caption -> lengthItems(TimelineOps.captions(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            is Lane.Sound -> lengthItems(rowsNow.getOrNull(lane.row).orEmpty().map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Music -> TimelineOps.music(p)?.let { m -> if (pos.x in xOf(m.startUs, width)..xOf(m.startUs + m.durationUs, width)) Hit.Music else null } ?: Hit.Empty
             Lane.AddMusic -> if (pos.x in (addMusicLeft - touch / 3)..(addMusicLeft + addMusicWidth + touch / 3)) Hit.AddMusic else Hit.Empty
         }
@@ -348,11 +408,12 @@ fun Timeline(
                         val startPlayhead = playhead
                         var snapped = false
                         var lastSpan = 0f
-                        // Text layers, captions and overlays move the same way: start and length.
+                        // Text layers, captions, overlays and sounds move the same way: start and length.
                         val laneAtStart = (hit as? Hit.TextBody ?: hit as? Hit.TextHandle)?.let { h ->
                             val id = if (h is Hit.TextBody) h.id else (h as Hit.TextHandle).id
-                            TimelineOps.allTexts(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to false }
-                                ?: TimelineOps.overlays(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to true }
+                            TimelineOps.allTexts(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Text }
+                                ?: TimelineOps.overlays(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Overlay }
+                                ?: TimelineOps.sounds(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Sound }
                         }
                         if (hit is Hit.ClipHandle || (hit is Hit.TextHandle) || (hit is Hit.TextBody && hit.id == selected)) {
                             mode = if (hit is Hit.ClipHandle) 2 else 5
@@ -464,11 +525,15 @@ fun Timeline(
                                     change.consume()
                                 }
                                 5 -> {
-                                    val (item, overlay) = laneAtStart ?: break
+                                    val (item, kind) = laneAtStart ?: break
                                     val (id, start, length) = item
                                     val dxUs = (moved.x / pxPerUs).toLong()
                                     val (ns, nl) = if (hit is Hit.TextHandle) start to max(100_000, length + dxUs) else max(0, start + dxUs) to length
-                                    if (overlay) actions.moveOverlay(id, ns, nl) else actions.moveText(id, ns, nl)
+                                    when (kind) {
+                                        LaneKind.Overlay -> actions.moveOverlay(id, ns, nl)
+                                        LaneKind.Sound -> actions.moveSound(id, ns, nl)
+                                        LaneKind.Text -> actions.moveText(id, ns, nl)
+                                    }
                                     change.consume()
                                 }
                             }
@@ -569,10 +634,19 @@ fun Timeline(
                             if (tx.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
                         }
                     }
+                    is Lane.Sound -> {
+                        if (lane.row == liveRow) liveTake?.let { take -> drawLiveTake(take, liveWave.of(take, pxPerUs, laneSmall, this), xOf(take.startUs, w), w / 2, top, laneSmall, radius, soundIcons) }
+                        soundRows.getOrNull(lane.row)?.forEach { s ->
+                        val y = (soundY[s.id]?.value ?: (laneTop(lane))) + inset
+                        val grow = soundIn[s.id]?.value ?: 1f
+                        val x0 = xOf(s.startUs, w); val x1 = xOf(s.startUs + s.durationUs, w)
+                        if (x1 < -40 || x0 > w + 40) return@forEach
+                        drawSound(Rect(x0, y, x0 + (x1 - x0) * grow, y + laneSmall), s, soundLabel(project, s), s.id == selectedId, waves.of(s, images.waveforms[s.assetId], pxPerUs, laneSmall, this), radius, soundIcons, measurer, alpha = 0.3f + 0.7f * grow)
+                        if (s.id == selectedId && grow >= 1f) drawSmallHandle(x1, y, laneSmall, handleW)
+                        }
+                    }
                     Lane.Music -> TimelineOps.music(project)?.let { m ->
-                        val name = TimelineOps.asset(project, m.assetId)?.name ?: "Music"
-                        val label = if (m.muted) "$name · muted" else "$name · ${(m.volume * 100).roundToInt()}%"
-                        drawLaneItem(Rect(xOf(m.startUs, w), top, xOf(m.startUs + m.durationUs, w), top + laneSmall), Palette.musicLane, label, m.id == selectedId, radius, measurer)
+                        drawSound(Rect(xOf(m.startUs, w), top, xOf(m.startUs + m.durationUs, w), top + laneSmall), m, soundLabel(project, m), m.id == selectedId, waves.of(m, images.waveforms[m.assetId], pxPerUs, laneSmall, this), radius, soundIcons, measurer)
                     }
                     Lane.AddMusic -> drawAddMusic(top)
                 }
@@ -757,11 +831,137 @@ private const val MIN_ZOOM_DP = 12f
 /** The clip ids the timeline draws from the project, for tests; empty while a replay draws instead. */
 val TimelineShows = SemanticsPropertyKey<List<String>>("TimelineShows")
 
-private fun lanesOf(projects: List<Project>): List<Lane> = buildList {
+private fun lanesOf(projects: List<Project>, liveRow: Int? = null): List<Lane> = buildList {
     if (projects.any { TimelineOps.overlays(it).isNotEmpty() }) add(Lane.Overlay)
     if (projects.any { TimelineOps.textItems(it).isNotEmpty() }) add(Lane.Text)
     if (projects.any { TimelineOps.captions(it).isNotEmpty() }) add(Lane.Caption)
+    repeat(max(projects.maxOf { TimelineOps.soundRows(it).size }, (liveRow ?: -1) + 1)) { add(Lane.Sound(it)) }
     add(if (projects.any { TimelineOps.music(it) != null }) Lane.Music else Lane.AddMusic)
+}
+
+/** Each kind of sound has its colour and its icon, on the timeline and in its tools. */
+private class SoundIcons(val music: Painter, val voice: Painter, val extracted: Painter) {
+    fun of(role: AudioRole): Painter = when (role) {
+        AudioRole.Music -> music
+        AudioRole.Voice -> voice
+        AudioRole.Extracted -> extracted
+    }
+}
+
+fun soundColor(role: AudioRole): Color = when (role) {
+    AudioRole.Music -> Palette.musicLane
+    AudioRole.Voice -> Palette.voiceLane
+    AudioRole.Extracted -> Palette.soundLane
+}
+
+private fun soundLabel(p: Project, s: AudioItem): String {
+    val name = TimelineOps.asset(p, s.assetId)?.name?.substringBeforeLast('.') ?: when (s.role) {
+        AudioRole.Music -> "Music"; AudioRole.Voice -> "Voice"; AudioRole.Extracted -> "Sound"
+    }
+    return if (s.muted) "$name · muted" else "$name · ${(s.volume * 100).roundToInt()}%"
+}
+
+/**
+ * Each sound's waveform as one path of bars over its whole length, made once per sound, zoom and lane height: a
+ * frame then draws one path per sound instead of a bar at a time, which kept the phone from 60 fps while playing.
+ * Bars sit on the source's own time, so they stay put when the sound is trimmed or moved.
+ */
+private class WavePaths {
+    private class Entry(val key: List<Any>, val path: Path)
+    private val cache = HashMap<String, Entry>()
+
+    fun of(s: AudioItem, levels: ByteArray?, pxPerUs: Float, height: Float, density: androidx.compose.ui.unit.Density): Path? {
+        if (levels == null || levels.isEmpty()) return null
+        val key = listOf(levels, s.sourceInUs, s.sourceOutUs, s.speed, pxPerUs, height)
+        cache[s.id]?.takeIf { it.key == key }?.let { return it.path }
+        val step = with(density) { 3.dp.toPx() }
+        val barW = with(density) { 1.6.dp.toPx() }
+        val half = (height - with(density) { 8.dp.toPx() }) / 2
+        val minH = with(density) { 1.dp.toPx() }
+        val width = s.durationUs * pxPerUs
+        val path = Path()
+        var x = 0f
+        while (x < width) {
+            val sourceUs = s.sourceInUs + (x / pxPerUs * s.speed).toLong()
+            val i = (sourceUs * Waveform.PER_SECOND / 1_000_000).toInt().coerceIn(0, levels.size - 1)
+            val h = max(minH, (levels[i].toInt() and 0xFF) / 255f * half)
+            path.addRoundRect(androidx.compose.ui.geometry.RoundRect(x, height / 2 - h, x + barW, height / 2 + h, barW / 2, barW / 2))
+            x += step
+        }
+        cache[s.id] = Entry(key, path)
+        return path
+    }
+}
+
+/** A sound on its lane: the colour of its kind, its icon, its name and level, and its waveform when the server has drawn it. */
+private fun DrawScope.drawSound(
+    r: Rect, s: AudioItem, label: String, selected: Boolean, wave: Path?, radius: Float,
+    icons: SoundIcons, measurer: androidx.compose.ui.text.TextMeasurer, alpha: Float = 1f,
+) {
+    val color = soundColor(s.role)
+    drawRoundRect(color.copy(alpha = (if (selected) 0.42f else 0.24f) * alpha), r.topLeft, r.size, CornerRadius(radius))
+    if (r.width < 2f) return
+    clipRect(max(r.left, 0f), r.top, min(r.right, size.width), r.bottom) {
+        if (wave != null) translate(r.left, r.top) { drawPath(wave, color.copy(alpha = 0.75f * alpha)) }
+        val icon = 14.dp.toPx()
+        val left = max(r.left, 0f) + 6.dp.toPx()
+        if (r.right - left > icon + 4.dp.toPx()) translate(left, r.top + (r.height - icon) / 2) {
+            with(icons.of(s.role)) { draw(Size(icon, icon), alpha = alpha, colorFilter = ColorFilter.tint(Color.White)) }
+        }
+        if (r.right - left > 48.dp.toPx()) {
+            // Measured for the sound's whole width, not the part on screen, so scrolling never lays it out again;
+            // the clip cuts what runs past the sound's end.
+            val room = (min(r.width, size.width) - icon - 12.dp.toPx()).toInt()
+            if (room < 1) return@clipRect
+            val layout = measurer.measure(label, TextStyle(fontSize = 11.sp, color = Palette.text.copy(alpha = alpha)),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, constraints = androidx.compose.ui.unit.Constraints(maxWidth = room))
+            drawText(layout, topLeft = Offset(left + icon + 5.dp.toPx(), r.top + (r.height - layout.size.height) / 2))
+        }
+    }
+    if (selected) drawRoundRect(Color.White, r.topLeft, r.size, CornerRadius(radius), style = Stroke(2.dp.toPx()))
+}
+
+/**
+ * The bars of a take being recorded, added to one path as its levels arrive instead of redrawn bar by bar each
+ * frame. Bars sit where their sound was heard, so they scroll with the timeline and never slide under the head.
+ */
+private class LiveWave {
+    private var key: List<Any>? = null
+    private val path = Path()
+    private var next = 0f
+
+    fun of(take: LiveTake, pxPerUs: Float, height: Float, density: androidx.compose.ui.unit.Density): Path {
+        val k = listOf(take.startUs, pxPerUs, height)
+        if (k != key) { path.reset(); next = 0f; key = k }
+        val step = with(density) { 3.dp.toPx() }
+        val barW = with(density) { 1.6.dp.toPx() }
+        val half = (height - with(density) { 8.dp.toPx() }) / 2
+        val minH = with(density) { 1.dp.toPx() }
+        val usPerLevel = 1_000_000f / Waveform.PER_SECOND
+        val heard = take.levels.size * usPerLevel * pxPerUs
+        while (next + step <= heard) {
+            val v = take.levels.getOrNull((next / pxPerUs / usPerLevel).toInt()) ?: 0f
+            val h = max(minH, v * half)
+            path.addRoundRect(androidx.compose.ui.geometry.RoundRect(next, height / 2 - h, next + barW, height / 2 + h, barW / 2, barW / 2))
+            next += step
+        }
+        return path
+    }
+}
+
+/** The take being recorded: from where it started to the playhead, its live levels as bars, a red dot at the head. */
+private fun DrawScope.drawLiveTake(take: LiveTake, wave: Path, x0: Float, head: Float, top: Float, h: Float, radius: Float, icons: SoundIcons) {
+    val r = Rect(min(x0, head), top, head, top + h)
+    val color = Palette.voiceLane
+    drawRoundRect(color.copy(alpha = 0.3f), r.topLeft, r.size, CornerRadius(radius))
+    clipRect(max(r.left, 0f), r.top, r.right, r.bottom) {
+        translate(x0, top) { drawPath(wave, color) }
+        val icon = 14.dp.toPx()
+        if (r.width > icon + 12.dp.toPx()) translate(max(r.left, 0f) + 6.dp.toPx(), top + (h - icon) / 2) {
+            with(icons.voice) { draw(Size(icon, icon), colorFilter = ColorFilter.tint(Color.White)) }
+        }
+    }
+    drawCircle(Palette.danger, 4.dp.toPx(), Offset(head, r.center.y))
 }
 
 private class ReplayDims(val ruler: Float, val laneMain: Float, val laneSmall: Float, val lanePitch: Float, val gap: Float, val radius: Float, val dot: Float, val addMusicLeft: Float)
@@ -886,7 +1086,7 @@ private fun DrawScope.drawReplay(
     fun laneY(l: Lane) = lanesTop + lanes.indexOf(l) * d.lanePitch + inset
     if (Lane.AddMusic in lanes) drawAddMusic(laneY(Lane.AddMusic))
     for (ls in plan.lanes) {
-        val lane = when (ls.lane) { ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music }
+        val lane = when (ls.lane) { ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music; ReplayLane.Sound -> Lane.Sound(0) }
         if (lane !in lanes) continue
         val q = ReplayEasing.geometry(ls.progress(t))
         val a = ls.fromStart + ((ls.toStart - ls.fromStart) * q).toLong()
@@ -895,7 +1095,7 @@ private fun DrawScope.drawReplay(
         if (x1 < -40 || x0 > w + 40 || x1 - x0 < 0.5f) continue
         val y = laneY(lane)
         val alpha = when { ls.entering -> (0.3f + q).coerceAtMost(1f); ls.leaving -> 1f - q; else -> 1f }
-        val color = when (lane) { Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; else -> Palette.textLane }
+        val color = when (lane) { Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; is Lane.Sound -> Palette.voiceLane; else -> Palette.textLane }
         val r = Rect(x0, y, x1, y + d.laneSmall)
         drawLaneItem(r, color, if (q < 0.5f) ls.oldLabel else ls.label, false, d.radius, measurer, alpha)
         if (ls.touched && t >= ls.startMs && t <= ls.startMs + ls.motionMs) {

@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -46,6 +47,7 @@ import app.clapchat.app.generated.preview_stopped
 import app.clapchat.app.ui.Motion
 import app.clapchat.app.ui.Palette
 import app.clapchat.app.ui.Type
+import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
@@ -66,7 +68,8 @@ import kotlin.math.min
 /**
  * Preview with Media3: the clips become a playlist with clipping (no encoding on the phone). Speed and
  * volume are applied per clip as playback moves from one to the next; music plays on a second player
- * kept in step with the timeline.
+ * kept in step with the timeline, and each sound (voice-over, sound taken out of a clip) on a player of its
+ * own that starts and stops as the playhead crosses it.
  */
 @OptIn(UnstableApi::class)
 class ExoPreviewPlayer internal constructor(
@@ -74,6 +77,7 @@ class ExoPreviewPlayer internal constructor(
     private val video: ExoPlayer,
     private val music: ExoPlayer,
     dispatcher: CoroutineDispatcher,
+    private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context).build() },
 ) : PreviewPlayer {
     constructor(context: Context) : this(
         context,
@@ -81,6 +85,12 @@ class ExoPreviewPlayer internal constructor(
         ExoPlayer.Builder(context).build(),
         Dispatchers.Main,
     )
+
+    /** A sound's own player; [prepared] stays false until the playhead comes near, so far sounds hold no decoder. */
+    private class SoundSlot(val player: ExoPlayer, var item: AudioItem, var signature: Any?, var prepared: Boolean = false)
+    private val sounds = LinkedHashMap<String, SoundSlot>()
+    /** The project's sound level while recording a voice-over: 1, ducked or 0. */
+    private var projectLevel = 1f
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val headers = HashMap<String, String>()
@@ -125,10 +135,12 @@ class ExoPreviewPlayer internal constructor(
                 if (isPlaying) {
                     updatePosition()
                     syncMusic(true)
+                    syncSounds(true, reseek = true)
                     startTicker()
                 } else {
                     stopTicker()
                     music.pause()
+                    pauseSounds()
                 }
                 updatePlaying()
             }
@@ -146,6 +158,7 @@ class ExoPreviewPlayer internal constructor(
                         updatePosition()
                         video.playWhenReady = false
                         music.pause()
+                        pauseSounds()
                     }
                 }
                 updatePlaying()
@@ -155,6 +168,7 @@ class ExoPreviewPlayer internal constructor(
                 stopTicker()
                 updatePosition()
                 music.pause()
+                pauseSounds()
                 if (entries.isNotEmpty() && error.isRetryable()) {
                     scheduleRetry()
                 } else {
@@ -250,13 +264,77 @@ class ExoPreviewPlayer internal constructor(
                 syncMusic(video.isPlaying)
             } else music.clearMediaItems()
         }
-        music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat()
+        music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat() * projectLevel
+        setSounds(project, sources)
     }
+
+    private fun setSounds(project: Project, sources: (String) -> MediaSource?) {
+        val items = TimelineOps.sounds(project).associateBy { it.id }
+        sounds.keys.filter { it !in items }.forEach { id -> sounds.remove(id)?.player?.release() }
+        for ((id, s) in items) {
+            val source = sources(s.assetId)
+            val sig = listOf(s.assetId, s.sourceInUs, s.sourceOutUs, source?.uri)
+            val slot = sounds.getOrPut(id) { SoundSlot(newSoundPlayer(), s, null) }
+            slot.item = s
+            if (slot.signature != sig) {
+                slot.signature = sig
+                slot.prepared = false
+                if (source == null) slot.player.clearMediaItems()
+                else {
+                    // A sound taken out of a clip plays the clip's video file: only its sound is decoded.
+                    slot.player.trackSelectionParameters = slot.player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+                    slot.player.setMediaSource(sourceFactory().createMediaSource(MediaItem.Builder().setUri(source.uri)
+                        .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(s.sourceInUs / 1000).setEndPositionMs(s.sourceOutUs / 1000).build()).build()))
+                }
+            }
+            slot.player.volume = if (s.muted) 0f else min(1.0, s.volume).toFloat() * projectLevel
+            slot.player.playbackParameters = PlaybackParameters(s.speed.toFloat())
+        }
+        syncSounds(video.isPlaying, reseek = true)
+    }
+
+    override fun setProjectLevel(level: Float) {
+        projectLevel = level.coerceIn(0f, 1f)
+        applyClipParams()
+        project?.let { p ->
+            val m = TimelineOps.music(p)
+            music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat() * projectLevel
+        }
+        sounds.values.forEach { it.player.volume = if (it.item.muted) 0f else min(1.0, it.item.volume).toFloat() * projectLevel }
+    }
+
+    /**
+     * Starts the sounds under the playhead, stops the others, and readies the ones about to come. [reseek] puts
+     * each playing sound exactly where the playhead is (after a seek or a start); otherwise one only moves when
+     * it has drifted audibly.
+     */
+    private fun syncSounds(play: Boolean, reseek: Boolean = false, checkDrift: Boolean = true) {
+        val at = _position.value
+        for (slot in sounds.values) {
+            val s = slot.item
+            val p = slot.player
+            if (p.mediaItemCount == 0) continue
+            val local = at - s.startUs
+            val inside = local >= 0 && local < s.durationUs
+            val target = (local.coerceAtLeast(0) * s.speed / 1000).toLong()
+            if (local >= -SOUND_READY_US && local < s.durationUs && !slot.prepared) { p.prepare(); p.seekTo(target); slot.prepared = true }
+            else if (slot.prepared && (local < -SOUND_RELEASE_US || local > s.durationUs + SOUND_RELEASE_US)) { p.stop(); slot.prepared = false; continue }
+            if (play && inside) {
+                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                // A player still loading is behind by nature: seeking it again would only restart the load.
+                val drifted = checkDrift && p.playbackState == Player.STATE_READY && kotlin.math.abs(p.currentPosition - target) > SOUND_DRIFT_MS
+                if (reseek || !p.playWhenReady || drifted) p.seekTo(target)
+                p.playWhenReady = true
+            } else if (p.playWhenReady) p.pause()
+        }
+    }
+
+    private fun pauseSounds() = sounds.values.forEach { it.player.pause() }
 
     private fun applyClipParams(index: Int = video.currentMediaItemIndex) {
         val (c, _) = entries.getOrNull(index) ?: return
         video.playbackParameters = PlaybackParameters(c.speed.toFloat())
-        video.volume = if (c.muted) 0f else min(1.0, c.volume).toFloat()
+        video.volume = if (c.muted) 0f else min(1.0, c.volume).toFloat() * projectLevel
     }
 
     private fun timelinePosition(): Long {
@@ -306,8 +384,11 @@ class ExoPreviewPlayer internal constructor(
     private fun startTicker() {
         stopTicker()
         ticker = scope.launch {
+            var tick = 0
             while (isActive) {
                 updatePosition()
+                // Sounds start and stop on time at every tick; drift is checked a few times a second.
+                syncSounds(true, checkDrift = tick++ % SOUND_DRIFT_EVERY == 0)
                 delay(16)
             }
         }
@@ -321,6 +402,7 @@ class ExoPreviewPlayer internal constructor(
     override fun pause() {
         video.playWhenReady = false
         music.pause()
+        pauseSounds()
         stopTicker()
         updatePosition()
         _playing.value = false
@@ -341,6 +423,7 @@ class ExoPreviewPlayer internal constructor(
         video.seekTo(idx, offsetMs.coerceAtMost(c.sourceDurationUs / 1000))
         applyClipParams()
         syncMusic(video.isPlaying)
+        syncSounds(video.isPlaying, reseek = true)
     }
 
     private fun syncMusic(play: Boolean) {
@@ -357,6 +440,8 @@ class ExoPreviewPlayer internal constructor(
         scope.cancel()
         video.release()
         music.release()
+        sounds.values.forEach { it.player.release() }
+        sounds.clear()
     }
 
     @Composable
@@ -402,5 +487,12 @@ class ExoPreviewPlayer internal constructor(
     private companion object {
         const val FIRST_RETRY_MS = 500L
         const val MAX_RETRY_MS = 8_000L
+        /** A sound this close ahead of the playhead is loaded, so it starts on time. */
+        const val SOUND_READY_US = 1_500_000L
+        /** A sound this far from the playhead lets go of its decoder. */
+        const val SOUND_RELEASE_US = 6_000_000L
+        /** A playing sound further than this from the picture is put back in step. */
+        const val SOUND_DRIFT_MS = 120L
+        private const val SOUND_DRIFT_EVERY = 12
     }
 }

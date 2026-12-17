@@ -35,6 +35,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import kotlin.io.path.deleteIfExists
@@ -126,6 +127,8 @@ class AssetService(private val config: Config, private val store: Store, private
             media.makeThumbnail(original, probe, cache.resolve("thumbnail.jpg"))
             media.makeFilmstrip(original, probe, cache.resolve("filmstrip.jpg"))
             media.makeProxy(original, probe, cache.resolve("proxy.mp4"))
+            if (probe.hasAudio) runCatching { media.makeWaveform(original, cache.resolve(WAVEFORM)) }
+                .onFailure { log.warn("Asset {}: no waveform ({})", assetId, it.message) }
             store.saveAsset(record.copy(asset = record.asset.copy(
                 kind = probe.kind, state = AssetState.Ready, durationUs = probe.durationUs,
                 width = probe.width, height = probe.height, hasAudio = probe.hasAudio, error = null,
@@ -137,6 +140,14 @@ class AssetService(private val config: Config, private val store: Store, private
         }
     }
 
+    /** The waveform file of a ready asset with sound, made now for media processed before waveforms existed. */
+    suspend fun waveform(assetId: String): Path? {
+        val record = store.asset(assetId)?.takeIf { it.asset.state == AssetState.Ready && it.asset.hasAudio } ?: return null
+        val file = store.assetCache(assetId).resolve(WAVEFORM)
+        if (!file.exists()) processing.withLock { if (!file.exists()) runCatching { media.makeWaveform(store.original(record), file) } }
+        return file.takeIf { it.exists() }
+    }
+
     /** Picks up uploads finished before a restart whose processing never completed. */
     fun resume() {
         // Failed ones too: a server update may have fixed what made them fail.
@@ -144,6 +155,8 @@ class AssetService(private val config: Config, private val store: Store, private
     }
 
     companion object {
+        const val WAVEFORM = "waveform.bin"
+
         fun kindFromMime(mime: String): MediaKind = when {
             mime.startsWith("image/") -> MediaKind.Image
             mime.startsWith("audio/") -> MediaKind.Audio
@@ -163,7 +176,7 @@ class AssetService(private val config: Config, private val store: Store, private
 }
 
 /** Export jobs: queued and rendered one at a time by the configured backend. */
-class ExportService(private val store: Store, private val backend: EditingBackend) {
+class ExportService(private val store: Store, private val backend: EditingBackend, private val media: Media) {
     private val log = LoggerFactory.getLogger(ExportService::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<String>(Channel.UNLIMITED)
@@ -250,6 +263,17 @@ class ExportService(private val store: Store, private val backend: EditingBacken
             val assets = needed.associateWith { a ->
                 val r = store.asset(a) ?: throw BackendException(ErrorCodes.ASSETS_NOT_READY, "A clip's media is missing on the server")
                 RenderAsset(r.asset, store.original(r), r.ext)
+            }.toMutableMap()
+            // Sound taken out of a clip plays from the clip's video, and a mono sound file would come out quieter than
+            // the preview plays it: renderers get such sounds as a stereo audio file of their own (Media.extractAudio).
+            val heard = (TimelineOps.sounds(stored) + listOfNotNull(TimelineOps.music(stored))).map { it.assetId }.toSet()
+            for (id in heard) {
+                val source = assets[id] ?: continue
+                if (source.asset.kind != MediaKind.Video && media.audioChannels(source.original) != 1) continue
+                val copy = store.audioCopy(id)
+                media.extractAudio(source.original, copy)
+                val key = RenderRequest.audioKey(id)
+                assets[key] = RenderAsset(source.asset.copy(id = key, kind = MediaKind.Audio, width = 0, height = 0, hasAudio = true), copy, "m4a")
             }
             val project = TimelineOps.fitToMedia(stored, assets.mapValues { it.value.asset.durationUs })
             job = job.copy(state = ExportState.Preparing, message = "Preparing")
@@ -295,9 +319,10 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         /** How long a cancel waits for the backend to stop before it gives up waiting. */
         const val CANCEL_WAIT_MS = 20_000L
 
-        /** Every asset the render reads: clips, overlays and music. */
+        /** Every asset the render reads: clips, overlays, music and sounds. */
         fun neededAssets(p: Project): Set<String> =
-            (TimelineOps.clips(p).map { it.assetId } + TimelineOps.overlays(p).map { it.assetId } + listOfNotNull(TimelineOps.music(p)?.assetId)).toSet()
+            (TimelineOps.clips(p).map { it.assetId } + TimelineOps.overlays(p).map { it.assetId } + listOfNotNull(TimelineOps.music(p)?.assetId) +
+                TimelineOps.sounds(p).map { it.assetId }).toSet()
 
         /** Video bitrate that lands a file near [bytes], leaving room for audio and the container. */
         fun bitrateFor(bytes: Long, durationUs: Long): Long {

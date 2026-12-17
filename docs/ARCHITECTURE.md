@@ -13,7 +13,9 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
 
 - A project has **tracks**; the main video track holds **clips** in order, `overlay-N` tracks hold one
   picture-in-picture layer each, the `text` track holds text items, `captions` the automatic captions,
-  the `music` track one audio item.
+  the `music` track one audio item, `sound-N` tracks one sound each: a voice-over take or the sound taken out
+  of a clip (`AudioItem.role`; the clip is muted and the sound points at the clip's own file). The app packs
+  sounds into as few rows as never overlap (`TimelineOps.soundRows`).
 - Server tools (captions, silences, slow motion, reverse, freeze, denoise, reframe) return a `ToolResult`;
   `TimelineOps.applyTool` turns it into one ordinary, undoable edit. Files they make are new assets whose
   `origin` says what they came from.
@@ -29,12 +31,14 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
 2. **Upload**: each picked file becomes an asset id; WorkManager uploads it in 4 MB chunks (`PATCH` with
    `Upload-Offset`), resuming from the offset the server reports.
 3. **Processing**: the server probes the file and makes a proxy (H.264, short side 540, key frame every 0.5 s),
-   a thumbnail and a filmstrip. Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
+   a thumbnail, a filmstrip and, for a file with sound, its waveform (`GET /assets/{id}/waveform`: one byte
+   a 1/50 s, `Waveform` in `shared/.../api/Api.kt`). Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
 4. **Editing**: the app edits locally with undo/redo and saves the whole project with `Base-Revision`; a
    conflict adopts the server version. The app polls the project, so edits made by agents appear live and can
    be undone.
 5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied; music
-   plays on a second player kept in sync. Nothing is encoded on the phone.
+   plays on a second player kept in sync, each sound on a player of its own readied just before it starts.
+   Voice-over takes are recorded on the phone and upload like any picked file. Nothing is encoded on the phone.
 6. **Export**: the server queues one export at a time and hands the timeline to the editing backend, then the
    app downloads the MP4 into the gallery (`Movies/Clapchat`).
 
@@ -75,7 +79,7 @@ faster-whisper and OpenCV), `ToolMath` the pure parts (silence cuts, caption gro
 ## The timeline as MCP
 `POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects` and a few edits
 (`split_at`, `move_clip`, `trim_clip`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
-`update_text`, `delete_item`, `set_format`). Edits bump the revision exactly like the app's saves. This is the
+`update_text`, `delete_item`, `set_format`, `extract_audio`). Edits bump the revision exactly like the app's saves. This is the
 API the in-app agent chat (0.2) will use.
 
 ## API

@@ -17,7 +17,15 @@ data class RenderRequest(
     val videoBitrate: Long? = null,
     /** Where the finished MP4 must end up. */
     val output: Path,
-)
+) {
+    companion object {
+        /**
+         * Key in [assets] of the audio-only copy of video [assetId], there when a sound on the timeline plays
+         * from a video (audio taken out of a clip). Its file sits next to the original, named after the key.
+         */
+        fun audioKey(assetId: String) = "$assetId.audio"
+    }
+}
 
 data class RenderProgress(val fraction: Double, val message: String)
 

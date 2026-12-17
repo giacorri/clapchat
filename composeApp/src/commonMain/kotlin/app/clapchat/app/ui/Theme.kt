@@ -41,6 +41,10 @@ object Palette {
     val musicLane = Color(0xFF69F0AE)
     val overlayLane = Color(0xFFFFB74D)
     val captionLane = Color(0xFF80CBC4)
+    /** A voice-over: warm, a person speaking. */
+    val voiceLane = Color(0xFFFF8A80)
+    /** Sound taken out of a clip: the blue of the clips it came from. */
+    val soundLane = Color(0xFF82B1FF)
 }
 
 /** Motion tokens: short, consistent durations and one spring for everything that is dragged. */

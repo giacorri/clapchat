@@ -28,6 +28,8 @@ object ApiPaths {
     fun assetProxy(id: String) = "$ASSETS/$id/proxy"
     fun assetThumbnail(id: String) = "$ASSETS/$id/thumbnail"
     fun assetFilmstrip(id: String) = "$ASSETS/$id/filmstrip"
+    /** The loudness of a file's sound, [Waveform.PER_SECOND] bytes a second (0 silent, 255 full scale); 404 when it has none. */
+    fun assetWaveform(id: String) = "$ASSETS/$id/waveform"
     const val TOOLS = "$BASE/tools"
     fun projectTools(id: String) = "$PROJECTS/$id/tools"
     fun tool(id: String) = "$TOOLS/$id"
@@ -339,4 +341,12 @@ enum class PairingProblem(val message: String) {
     NoAddress("This pairing code has no server address the phone can use. Set CLAPCHAT_PUBLIC_URLS on the server, print a new code and scan it."),
     NoToken("This pairing code has no token, so the server would refuse the phone. Print a new code on the server and scan it."),
     NotPairing("This is not a Clapchat pairing code. Scan the code your Clapchat server prints, or tap Enter by hand."),
+}
+
+/** The waveform format the server writes and the timeline draws. */
+object Waveform {
+    const val PER_SECOND = 50
+
+    /** One byte from a peak amplitude 0..1: a square root, so quiet speech still shows. */
+    fun level(peak: Double): Int = (kotlin.math.sqrt(peak.coerceIn(0.0, 1.0)) * 255).toInt()
 }

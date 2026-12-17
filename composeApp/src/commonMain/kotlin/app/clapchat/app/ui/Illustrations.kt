@@ -96,6 +96,19 @@ object Art {
         sparkle(146f, 18f, 3.5f, Palette.text, 0.5f)
     }
 
+    /** The microphone is not allowed: the agent, a little worried, beside a microphone with a gentle slash. */
+    val NoMicrophone: ImageVector = picture("no-microphone", 160f, 104f) {
+        glow(70f, 56f)
+        shadow(52f, 97f, 18f)
+        agent(28f, 42f, 2f, Mood.Worried)
+        fill(rr(104f, 18f, 22f, 40f, 11f), Palette.control)
+        line(rr(104f, 18f, 22f, 40f, 11f), Palette.textSecondary, 2f)
+        line("M95 46a20 20 0 0 0 40 0M115 66v12M106 78h18", Palette.textSecondary, 2.4f)
+        line("M98 20l36 52", Palette.background, 7f)
+        line("M98 20l36 52", Palette.voiceLane, 3f)
+        sparkle(146f, 20f, 3.5f, Palette.text, 0.5f)
+    }
+
     val NotSetUp: ImageVector = picture("not-set-up", 160f, 104f) {
         glow(78f, 56f)
         shadow(78f, 97f, 18f)

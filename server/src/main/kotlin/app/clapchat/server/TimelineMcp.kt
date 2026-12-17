@@ -2,6 +2,7 @@ package app.clapchat.server
 
 import app.clapchat.server.agent.ChangeLog
 import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
@@ -53,12 +54,17 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
                 }
             }
         },
-        Tool("read_timeline", "Read a project's timeline: clips in order with start, length, speed, volume and transition; text layers; music; format. Times in seconds.",
+        Tool("read_timeline", "Read a project's timeline: clips in order with start, length, speed, volume and transition; text layers; music; sounds (voice-overs and sound taken out of clips); format. Times in seconds.",
             listOf(project)) { a, caller -> describe(load(a, caller)) },
         edit("split_at", "Split the clip under a time on the timeline into two.", listOf(Param("seconds", "number", "Timeline time of the cut"))) { p, a ->
             TimelineOps.split(p, us(a.num("seconds")))
         },
-        edit("delete_item", "Delete a clip, text layer or music by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
+        edit("extract_audio", "Take a clip's sound out to a sound of its own under it (same place, length and speed) and mute the clip, so the sound can be moved, cut or deleted alone.",
+            listOf(Param("clipId", "string", "Clip id; a video with sound that is not muted"))) { p, a ->
+            require(TimelineOps.canExtractAudio(p, a.str("clipId"))) { "That clip has no sound to take out (a photo, a silent or muted clip, or an unknown id)." }
+            TimelineOps.extractAudio(p, a.str("clipId"))
+        },
+        edit("delete_item", "Delete a clip, text layer, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
             TimelineOps.delete(p, a.str("itemId"))
         },
         edit("move_clip", "Move a clip to a new position in the sequence (0 = first).",
@@ -73,8 +79,8 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
         edit("set_clip_speed", "Set a clip's speed, 0.25 to 4.", listOf(Param("clipId", "string", "Clip id"), Param("speed", "number", "Speed factor"))) { p, a ->
             TimelineOps.setSpeed(p, a.str("clipId"), a.num("speed"))
         },
-        edit("set_volume", "Set the volume (0 to 2) and/or mute of a clip or the music.",
-            listOf(Param("itemId", "string", "Clip or music id"), Param("volume", "number", "Volume, 1 = original", required = false), Param("muted", "boolean", "Mute", required = false))) { p, a ->
+        edit("set_volume", "Set the volume (0 to 2) and/or mute of a clip, the music or a sound.",
+            listOf(Param("itemId", "string", "Clip, music or sound id"), Param("volume", "number", "Volume, 1 = original", required = false), Param("muted", "boolean", "Mute", required = false))) { p, a ->
             var next = p
             a.numOrNull("volume")?.let { next = TimelineOps.setVolume(next, a.str("itemId"), it) }
             a["muted"]?.jsonPrimitive?.booleanOrNull?.let { next = TimelineOps.setMuted(next, a.str("itemId"), it) }
@@ -210,6 +216,16 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
         put("music", TimelineOps.music(p)?.let { m ->
             buildJsonObject { put("id", m.id); put("media", TimelineOps.asset(p, m.assetId)?.name ?: m.assetId); put("volume", m.volume); put("muted", m.muted) }
         } ?: JsonNull)
+        putJsonArray("sounds") {
+            TimelineOps.sounds(p).forEach { s ->
+                add(buildJsonObject {
+                    put("id", s.id); put("kind", if (s.role == AudioRole.Voice) "voice-over" else "sound from a clip")
+                    put("media", TimelineOps.asset(p, s.assetId)?.name ?: s.assetId)
+                    put("startSeconds", sec(s.startUs)); put("durationSeconds", sec(s.durationUs)); put("speed", s.speed)
+                    put("volume", s.volume); put("muted", s.muted)
+                })
+            }
+        }
     }
 
     private fun sec(us: Long) = (us / 1000.0).roundToLong() / 1000.0

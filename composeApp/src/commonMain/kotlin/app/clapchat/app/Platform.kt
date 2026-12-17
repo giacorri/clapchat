@@ -93,9 +93,27 @@ interface VoiceRecorder {
     fun start(onResult: (VoiceStart) -> Unit)
     /** Stops and returns what was recorded, or null when nothing usable was. */
     fun stop(): VoiceClip?
-    /** Stops and throws the recording away. */
+    /** Stops and throws the recording away (a voice message or a voice-over take). */
     fun cancel()
+
+    /** Makes sure the microphone may be used, asking the first time; the answer comes back on the main thread. */
+    fun allowMicrophone(onResult: (Boolean) -> Unit) = onResult(false)
+
+    /**
+     * Starts a voice-over take: studio quality, kept as a file for its upload. Call after [allowMicrophone];
+     * false when the microphone could not start. It stops by itself at [app.clapchat.shared.model.Limits.VOICE_OVER_US].
+     */
+    fun startTake(): Boolean = false
+
+    /** The loudest the take has been since the last call, 0..1 on the waveform's scale ([app.clapchat.shared.api.Waveform.level]). */
+    fun level(): Float = 0f
+
+    /** Stops the take and keeps it on the phone; null when nothing usable was recorded. */
+    fun stopTake(): VoiceTake? = null
 }
+
+/** A voice-over take kept on the phone until it is uploaded: a file uri, its size and length. */
+class VoiceTake(val uri: String, val sizeBytes: Long, val durationUs: Long, val mimeType: String = "audio/mp4")
 
 enum class VoiceStart {
     Recording,
@@ -117,6 +135,9 @@ interface PreviewPlayer {
     fun pause()
     fun seekTo(timelineUs: Long)
     fun release()
+
+    /** The level of everything the project plays, 0..1: lowered or silenced while a voice-over is recorded. */
+    fun setProjectLevel(level: Float) {}
 
     /** The video, stretched to [modifier]'s size (the caller keeps the aspect); [colorMatrix] is a 4x5 matrix or null. */
     @Composable

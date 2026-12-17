@@ -93,7 +93,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
         "openchatcut" -> OpenChatCutBackend(config.openChatCut, http, store.backendDir)
         else -> NoBackend()
     }
-    val exports = ExportService(store, this.backend)
+    val exports = ExportService(store, this.backend, media)
     val tools = ToolService(config, store, assets)
     val changes = ChangeLog(store, config.dataDir)
     val mcp = TimelineMcp(store, changes)
@@ -196,6 +196,10 @@ fun Application.clapchat(s: Services) {
             get("${ApiPaths.ASSETS}/{id}/filmstrip") {
                 val file = s.store.assetCache(call.id()).resolve("filmstrip.jpg").takeIf { it.exists() } ?: throw notFound("Filmstrip")
                 call.respond(LocalPathContent(file, ContentType.Image.JPEG))
+            }
+            get("${ApiPaths.ASSETS}/{id}/waveform") {
+                val file = s.assets.waveform(call.id()) ?: throw notFound("Waveform")
+                call.respond(LocalPathContent(file, ContentType.Application.OctetStream))
             }
 
             // --- exports

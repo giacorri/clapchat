@@ -23,6 +23,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
@@ -46,6 +47,8 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
+import kotlin.math.abs
+import kotlin.test.assertContains
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -265,6 +268,53 @@ class ServerTest {
         return api.save(TimelineOps.addMedia(project(), listOf(AssetRef("a1", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 1_000_000))))
     }
 
+    @Test fun CC_AUDIO_09_aFileWithSoundGetsAWaveformAndASilentOneDoesNot() = withServer { api, dir ->
+        exportable(api, dir)
+        val r = client.get("/api/v1/assets/a1/waveform") { bearerAuth(token) }
+        assertEquals(HttpStatusCode.OK, r.status)
+        val peaks = r.readRawBytes()
+        // One second of ffmpeg's test sine, whose peaks are 1/8 of full scale: 50 even peaks at that level.
+        assertTrue(peaks.size in 49..52, "${peaks.size} peaks")
+        val expected = app.clapchat.shared.api.Waveform.level(0.125)
+        assertTrue(peaks.drop(2).dropLast(2).all { abs((it.toInt() and 0xFF) - expected) <= 3 }, "$expected vs ${peaks.map { it.toInt() and 0xFF }}")
+        val silent = dir.resolve("silent.mp4")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", silent.toString())
+        val bytes = silent.readBytes()
+        api.uploadChunk(api.createUpload(CreateUpload("s1", "s.mp4", bytes.size.toLong(), "video/mp4")).id, 0, bytes)
+        repeat(120) { if (api.asset("s1").state == AssetState.Ready) return@repeat; delay(250) }
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/assets/s1/waveform") { bearerAuth(token) }.status)
+    }
+
+    @Test fun CC_EDIT_09_soundTakenOutOfAClipReachesTheBackendAsAnAudioFile() {
+        val backend = FakeBackend(byteArrayOf(1))
+        withServer(backend) { api, dir ->
+            val base = exportable(api, dir).let { it.copy(assets = it.assets.map { a -> a.copy(hasAudio = true) }) }
+            val p = api.save(TimelineOps.extractAudio(base, TimelineOps.clips(base).single().id))
+            var j = api.startExport(p.id)
+            repeat(100) { if (j.state == ExportState.Done || j.state == ExportState.Failed) return@repeat; delay(100); j = api.export(j.id) }
+            assertEquals(ExportState.Done, j.state, j.error?.message)
+            val copy = backend.lastRequest!!.assets.getValue(RenderRequest.audioKey("a1"))
+            assertEquals(app.clapchat.shared.model.MediaKind.Audio, copy.asset.kind)
+            assertEquals(dir.resolve("media").resolve("a1.audio.m4a"), copy.original)
+            val probe = ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels", "-of", "csv=p=0", copy.original.toString()).start()
+            assertEquals(listOf("audio,2"), probe.inputStream.bufferedReader().readLines().filter { it.isNotBlank() })
+            // Mono in, stereo out at the same level on each side: the renderer would play a mono file 3 dB down.
+            val source = rmsPerChannel(dir.resolve("media").resolve("a1.mp4"))
+            assertEquals(1, source.size)
+            rmsPerChannel(copy.original).forEach { assertEquals(source.single(), it, 0.5) }
+            // The copy goes with the media when the project is deleted.
+            api.deleteProject(p.id)
+            assertTrue(!copy.original.toFile().exists())
+        }
+    }
+
+    /** RMS level of each channel of the file's sound, in dB. */
+    private fun rmsPerChannel(file: Path): List<Double> {
+        val p = ProcessBuilder("ffmpeg", "-v", "info", "-i", file.toString(), "-vn", "-af", "astats=measure_overall=none:measure_perchannel=RMS_level", "-f", "null", "-")
+            .redirectErrorStream(true).start()
+        return p.inputStream.bufferedReader().readLines().mapNotNull { Regex("RMS level dB: (-?[0-9.]+)").find(it)?.groupValues?.get(1)?.toDouble() }
+    }
+
     @Test fun cancellingARunningExportStopsTheRenderAndDeletesItsFile() {
         val backend = EndlessBackend()
         withServer(backend) { api, dir ->
@@ -341,6 +391,25 @@ class ServerTest {
 
         val bad = rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"split_at","arguments":{"projectId":"nope","seconds":1}}}""")
         assertEquals("true", bad["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun CC_EDIT_09_theAgentCanTakeAClipsSoundOut() = withServer { api, _ ->
+        val p = TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000, hasAudio = true)))
+        api.save(p)
+        val clipId = TimelineOps.clips(p).single().id
+        suspend fun rpc(body: String) = Json.parseToJsonElement(client.post("/mcp") {
+            bearerAuth(token); contentType(ContentType.Application.Json); setBody(body)
+        }.bodyAsText()).jsonObject["result"]!!.jsonObject
+        val call = { name: String, args: String -> runBlocking { rpc("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"$name","arguments":{"projectId":"p1"$args}}}""") } }
+
+        assertEquals("false", call("extract_audio", ""","clipId":"$clipId"""")["isError"]!!.jsonPrimitive.content)
+        val after = api.project("p1")
+        assertTrue(TimelineOps.clips(after).single().muted)
+        val sound = TimelineOps.sounds(after).single()
+        val read = call("read_timeline", "")["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertContains(read, sound.id); assertContains(read, "sound from a clip")
+        // Twice: the clip is muted now, there is nothing left to take out.
+        assertEquals("true", call("extract_audio", ""","clipId":"$clipId"""")["isError"]!!.jsonPrimitive.content)
     }
 
     @Test fun pairingQrEncodes() {

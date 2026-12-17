@@ -48,6 +48,11 @@ arguments it does nothing. Run it on the USB test phone only:
 ```
 With more than one device attached, pick the test phone with `ANDROID_SERIAL=<serial>`.
 
+`CC_EDIT_09_CC_AUDIO_03_voiceAndExtractedSoundExportFromThePhone` records a take with the phone's microphone while
+the phone plays a 1.5 kHz beep, takes a clip's sound out, exports and copies the video to `voice-over.mp4`: the beep
+must sit where the take was placed and the extracted tone must be as loud as the kept one. Grant the microphone
+first (`pm grant <app id> android.permission.RECORD_AUDIO`).
+
 `CC_OVER_03_textFontsExportFromThePhone` makes three texts in three fonts on the phone, exports them through the
 server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
 frame; `-e keepProject true` leaves its project in the app to look at.

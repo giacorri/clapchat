@@ -34,6 +34,8 @@ object Limits {
     const val AGENT_STREAM_MS = 15 * 60_000L
     /** The server sends a keep-alive every 15 s: this much silence means the stream is gone. */
     const val AGENT_STREAM_IDLE_MS = 60_000L
+    /** Longest voice-over take; the recorder stops itself here (and at the end of the video). */
+    const val VOICE_OVER_US = 10 * 60_000_000L
     /** Writes the server keeps in a project's change log. */
     const val CHANGE_LOG_ENTRIES = 200
     /** An outside MCP client's writes belong to one turn until it pauses this long. */
@@ -94,6 +96,22 @@ object TimelineOps {
 
     fun music(p: Project): AudioItem? = p.tracks.firstOrNull { it.id == MUSIC_TRACK_ID }?.items?.filterIsInstance<AudioItem>()?.firstOrNull()
 
+    /** Voice-overs and sounds taken out of clips, each on its own `sound-N` track, in the order they were added. */
+    fun sounds(p: Project): List<AudioItem> = p.tracks.filter { it.id.startsWith(SOUND_TRACK_PREFIX) }.flatMap { it.items }.filterIsInstance<AudioItem>()
+
+    /**
+     * The sounds laid out in rows for the timeline: each takes the first row where it overlaps nothing placed
+     * before it. Placing them in the order they were added keeps every row steady while one is dragged.
+     */
+    fun soundRows(p: Project): List<List<AudioItem>> {
+        val rows = mutableListOf<MutableList<AudioItem>>()
+        for (a in sounds(p)) {
+            val row = rows.firstOrNull { r -> r.none { b -> a.startUs < b.startUs + b.durationUs && b.startUs < a.startUs + a.durationUs } }
+            if (row != null) row += a else rows += mutableListOf(a)
+        }
+        return rows
+    }
+
     fun overlays(p: Project): List<OverlayItem> = p.tracks.filter { it.kind == TrackKind.Video && it.id != Project.MAIN_TRACK_ID }
         .flatMap { it.items }.filterIsInstance<OverlayItem>()
 
@@ -105,6 +123,7 @@ object TimelineOps {
     const val MUSIC_TRACK_ID = "music"
     const val CAPTIONS_TRACK_ID = "captions"
     const val OVERLAY_TRACK_PREFIX = "overlay-"
+    const val SOUND_TRACK_PREFIX = "sound-"
 
     // --- main track edits ---------------------------------------------------------------------
 
@@ -226,6 +245,67 @@ object TimelineOps {
         val tracks = ensureTrack(p.tracks, MUSIC_TRACK_ID, TrackKind.Audio)
         val item = AudioItem(id = id(), assetId = assetId, startUs = 0, sourceInUs = 0, sourceOutUs = 0, volume = volume.coerceIn(0.0, Limits.MAX_VOLUME))
         return normalize(p.copy(tracks = tracks.map { if (it.id == MUSIC_TRACK_ID) it.copy(items = listOf(item)) else it }))
+    }
+
+    // --- sounds: voice-over and audio taken out of clips --------------------------------------
+
+    /** A clip whose sound can be taken out: a video with sound that is not muted. */
+    fun canExtractAudio(p: Project, clipId: String): Boolean {
+        val c = clips(p).firstOrNull { it.id == clipId } ?: return false
+        val a = asset(p, c.assetId) ?: return false
+        return a.kind == MediaKind.Video && a.hasAudio && !c.muted
+    }
+
+    /**
+     * Takes a clip's sound out to a sound of its own under it: same place, length, speed and volume, its sound
+     * fades with it. The clip is muted, so the sound plays once; the new sound moves, trims and splits by itself.
+     */
+    fun extractAudio(p: Project, clipId: String, id: () -> String = ::newId): Project {
+        if (!canExtractAudio(p, clipId)) return p
+        val c = clips(p).first { it.id == clipId }
+        val start = clipStartUs(p, clipId) ?: return p
+        val sound = AudioItem(
+            id = id(), assetId = c.assetId, startUs = start, sourceInUs = c.sourceInUs, sourceOutUs = c.sourceOutUs,
+            volume = c.volume, speed = c.speed, role = AudioRole.Extracted, effects = c.effects.filterIsInstance<AudioFadeEffect>(),
+        )
+        val muted = mapClip(p, clipId) { it.copy(muted = true, effects = it.effects.filterNot { e -> e is AudioFadeEffect }) }
+        return addSound(muted, sound)
+    }
+
+    /** A recorded voice at [atUs] (the playhead when recording started), as long as the take. */
+    fun addVoice(p: Project, media: AssetRef, atUs: Long, id: () -> String = ::newId): Project {
+        if (media.kind != MediaKind.Audio) return p
+        val total = max(totalDurationUs(p), Limits.MIN_CLIP_US)
+        val start = atUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
+        val sound = AudioItem(id = id(), assetId = media.id, startUs = start, sourceInUs = 0, sourceOutUs = max(media.durationUs, Limits.MIN_CLIP_US), role = AudioRole.Voice)
+        return addSound(p.copy(assets = (p.assets.filterNot { it.id == media.id } + media)), sound)
+    }
+
+    /** Moves a sound in time and sets its source window, clamped to its media and the video. */
+    fun placeSound(p: Project, itemId: String, startUs: Long, sourceInUs: Long, sourceOutUs: Long): Project {
+        if (sounds(p).none { it.id == itemId }) return p
+        return mapItems(p) { item -> if (item is AudioItem && item.id == itemId) clampSound(p, item.copy(startUs = startUs, sourceInUs = sourceInUs, sourceOutUs = sourceOutUs)) else item }
+    }
+
+    /** Splits a sound at timeline [atUs]; the second half gets a track of its own. Refuses a cut closer than [Limits.MIN_CLIP_US] to an edge. */
+    fun splitSound(p: Project, itemId: String, atUs: Long, id: () -> String = ::newId): Project {
+        val a = sounds(p).firstOrNull { it.id == itemId } ?: return p
+        val offset = atUs - a.startUs
+        if (offset < Limits.MIN_CLIP_US || a.durationUs - offset < Limits.MIN_CLIP_US) return p
+        val cut = a.sourceInUs + (offset * a.speed).toLong()
+        val fade = a.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()
+        fun withFade(x: AudioItem, f: AudioFadeEffect?) = x.copy(effects = x.effects.filterNot { it is AudioFadeEffect } + listOfNotNull(f?.takeIf { it.inUs > 0 || it.outUs > 0 }))
+        val first = withFade(a.copy(sourceOutUs = cut), fade?.copy(outUs = 0))
+        val second = withFade(a.copy(id = id(), startUs = a.startUs + offset, sourceInUs = cut), fade?.copy(inUs = 0))
+        val replaced = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it.id == itemId) first else it }) })
+        return addSound(replaced, second)
+    }
+
+    /** Puts [sound] on a new `sound-N` track, after the other audio tracks. */
+    private fun addSound(p: Project, sound: AudioItem): Project {
+        val used = p.tracks.map { it.id }.toSet()
+        val trackId = generateSequence(1) { it + 1 }.map { "$SOUND_TRACK_PREFIX$it" }.first { it !in used }
+        return normalize(p.copy(tracks = p.tracks + Track(trackId, TrackKind.Audio, listOf(clampSound(p, sound)))))
     }
 
     // --- clip look: crop, rotation, canvas, effects, keyframes --------------------------------
@@ -616,6 +696,26 @@ object TimelineOps {
         )
     }
 
+    private fun clampSound(p: Project, a: AudioItem): AudioItem {
+        val media = asset(p, a.assetId)
+        val maxOut = media?.durationUs?.let { max(it, Limits.MIN_CLIP_US) } ?: a.sourceOutUs
+        val speed = a.speed.coerceIn(Limits.MIN_SPEED, Limits.MAX_SPEED)
+        val minSource = (Limits.MIN_CLIP_US * speed).toLong()
+        val inUs = a.sourceInUs.coerceIn(0, max(0, maxOut - minSource))
+        return a.copy(
+            startUs = max(0, a.startUs), sourceInUs = inUs, sourceOutUs = a.sourceOutUs.coerceIn(inUs + minSource, max(inUs + minSource, maxOut)),
+            speed = speed, volume = a.volume.coerceIn(0.0, Limits.MAX_VOLUME),
+        )
+    }
+
+    /** A sound stays inside the video, as an overlay does. */
+    private fun fitSound(a: AudioItem, total: Long): AudioItem {
+        if (total <= 0) return a
+        val start = a.startUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
+        val len = a.durationUs.coerceIn(Limits.MIN_CLIP_US, max(Limits.MIN_CLIP_US, total - start))
+        return if (start == a.startUs && len == a.durationUs) a else a.copy(startUs = start, sourceOutUs = a.sourceInUs + (len * a.speed).toLong())
+    }
+
     private fun fitOverlay(o: OverlayItem, total: Long): OverlayItem? {
         if (total <= 0) return o
         val start = o.startUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
@@ -680,15 +780,15 @@ object TimelineOps {
                 else -> track.copy(items = track.items.mapNotNull { item ->
                     when (item) {
                         is TextItem -> fitText(item, total)
-                        is AudioItem -> fitMusic(p, item, total)
+                        is AudioItem -> if (track.id.startsWith(SOUND_TRACK_PREFIX)) fitSound(item, total) else fitMusic(p, item, total)
                         is OverlayItem -> fitOverlay(item, total)
                         else -> item
                     }
                 })
             }
         }
-        // An overlay layer left empty by a delete goes away with it.
-        return p.copy(tracks = tracks.filterNot { it.id.startsWith(OVERLAY_TRACK_PREFIX) && it.items.isEmpty() })
+        // An overlay layer or a sound track left empty by a delete goes away with it.
+        return p.copy(tracks = tracks.filterNot { (it.id.startsWith(OVERLAY_TRACK_PREFIX) || it.id.startsWith(SOUND_TRACK_PREFIX)) && it.items.isEmpty() })
     }
 
     /**
@@ -706,6 +806,7 @@ object TimelineOps {
                 when (item) {
                     is Clip -> fitClip(q, item)
                     is OverlayItem -> clampOverlay(q, item)
+                    is AudioItem -> if (sounds(q).any { it.id == item.id }) clampSound(q, item) else item
                     else -> item
                 }
             })

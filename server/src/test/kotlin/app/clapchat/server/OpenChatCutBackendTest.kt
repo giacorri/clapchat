@@ -118,6 +118,34 @@ class OpenChatCutBackendTest {
         assertTrue(fake.adds.none { it["type"]?.jsonPrimitive?.contentOrNull == "solid" }, "no separate box layers")
     }
 
+    @Test fun CC_EDIT_09_CC_AUDIO_03_soundsPlayFromAudioFilesOnTracksWhereNoneTouch() = runBlocking {
+        val a = phoneClip("x1"); val b = phoneClip("x2")
+        val copy = dir.resolve("${RenderRequest.audioKey("x2")}.m4a")
+        ffmpeg("-i", b.original.toString(), "-vn", "-c:a", "aac", copy.toString())
+        val audioCopy = RenderAsset(b.asset.copy(id = RenderRequest.audioKey("x2"), kind = MediaKind.Audio), copy, "m4a")
+        val voiceFile = dir.resolve("vo.m4a")
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=300:duration=1.5", "-c:a", "aac", voiceFile.toString())
+        val voice = RenderAsset(Asset("vo", "voice.m4a", MediaKind.Audio, voiceFile.fileSize(), AssetState.Ready, 1_500_000, 0, 0, true), voiceFile, "m4a")
+
+        var p = project(a, b)
+        val second = TimelineOps.clips(p)[1].id
+        p = TimelineOps.setSpeed(p, second, 2.0)
+        p = TimelineOps.setVolume(p, second, 0.5)
+        p = TimelineOps.extractAudio(p, second) { "sx" }
+        // A take over the end of the first clip and the start of the extracted sound: it needs its own track.
+        p = TimelineOps.addVoice(p, AssetRef("vo", "voice.m4a", MediaKind.Audio, 1_500_000, hasAudio = true), 1_500_000) { "vx" }
+        backend.render(request(p, a, b, audioCopy, voice)) { }
+
+        val audio = fake.adds.filter { it["type"]?.jsonPrimitive?.contentOrNull == "audio" }
+        assertEquals(2, audio.size)
+        assertEquals(2, audio.map { it["track"]!!.jsonPrimitive.content }.toSet().size, "an overlapping take is on another track")
+        val sped = fake.updates.single { it["type"]?.jsonPrimitive?.contentOrNull == "audio" && it["speed"] != null }
+        assertEquals(2.0, sped["speed"]!!.jsonPrimitive.doubleOrNull)
+        assertEquals(0.5, sped["volume"]!!.jsonPrimitive.doubleOrNull)
+        val mutedClip = fake.updates.filter { it["type"]?.jsonPrimitive?.contentOrNull == "video" }[1]
+        assertEquals(0.0, mutedClip["volume"]!!.jsonPrimitive.doubleOrNull, "the clip itself is silent: its sound plays once")
+    }
+
     @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {
         val clip = phoneClip("a1")
         val p = project(clip)
@@ -203,6 +231,9 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     private data class PoolAsset(val id: String, val name: String, val frames: Int)
     val committedNames get() = synchronized(this) { committed.map { it.name } }
     private val created = mutableListOf<String>()
+    private val tracks = mutableListOf("v1", "v2", "v3", "a1")
+    /** Audio placed so far, per track: start and end frame. */
+    private val audioSpans = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
     private val committed = mutableListOf<PoolAsset>()
     private val drafted = mutableListOf<PoolAsset>()
     private var items = 0
@@ -266,11 +297,12 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             }
             "clear_timeline", "set_aspect_ratio" -> buildJsonObject { put("ok", true) }
             "edit_track" -> buildJsonObject {
+                if (a["action"]?.jsonPrimitive?.content == "create") {
+                    val type = Json.parseToJsonElement(a["json"]!!.jsonPrimitive.content).jsonObject["trackType"]!!.jsonPrimitive.content
+                    tracks += "${type.first()}${tracks.count { it.first() == type.first() } + 1}"
+                }
                 put("result", buildJsonArray {
-                    add(buildJsonObject { put("id", "v1"); put("trackType", "video"); put("order", 0) })
-                    add(buildJsonObject { put("id", "v2"); put("trackType", "video"); put("order", 1) })
-                    add(buildJsonObject { put("id", "v3"); put("trackType", "video"); put("order", 2) })
-                    add(buildJsonObject { put("id", "a1"); put("trackType", "audio"); put("order", 3) })
+                    tracks.forEachIndexed { i, t -> add(buildJsonObject { put("id", t); put("trackType", if (t.startsWith("v")) "video" else "audio"); put("order", i) }) }
                 })
             }
             "edit_item" -> editItem(a)
@@ -297,6 +329,19 @@ class FakeOpenChatCut(private val mediaDir: Path) {
                 add["sourceEndSeconds"]?.jsonPrimitive?.doubleOrNull?.let { end ->
                     if (Math.round(end * 30) > asset.frames) return failed("adds[$i]: source end ${end}s exceeds the asset length (${"%.2f".format(asset.frames / 30.0)}s)")
                 }
+                // Media kinds must match: an audio item cannot play a video's sound.
+                val kind = if (asset.name.endsWith(".m4a") || asset.name.endsWith(".mp3")) "audio" else "video"
+                if (type == "audio" && kind != "audio") return failed("adds[$i]: asset ${asset.id} is kind=$kind, not audio")
+            }
+            if (type == "audio") {
+                val track = add["track"]!!.jsonPrimitive.content
+                if (!track.startsWith("a")) return failed("adds[$i]: $track is not an audio track")
+                val from = add["fromFrame"]!!.jsonPrimitive.content.toInt()
+                val len = Math.round((add["sourceEndSeconds"]!!.jsonPrimitive.doubleOrNull!! - add["sourceStartSeconds"]!!.jsonPrimitive.doubleOrNull!!) * 30).toInt()
+                val spans = audioSpans.getOrPut(track) { mutableListOf() }
+                // The real one would move an overlapping item to after the other; touching ones ripple on a speed change.
+                if (spans.any { (s, e) -> from <= e && s <= from + len }) return failed("adds[$i]: overlaps or touches another audio item on $track")
+                spans += from to from + len
             }
             adds += add
             buildJsonObject { put("kind", type); put("placed", buildJsonObject { put("itemId", "item-${++items}") }) }
@@ -305,7 +350,8 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     }
 
     private fun frames(file: Path): Int {
-        val p = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", file.toString()).start()
+        val stream = if (file.toString().endsWith(".m4a")) "a:0" else "v:0"
+        val p = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "stream=duration", "-of", "csv=p=0", file.toString()).start()
         val out = p.inputStream.bufferedReader().readText().trim(); p.waitFor(30, TimeUnit.SECONDS)
         return Math.round(out.toDouble() * 30).toInt()
     }

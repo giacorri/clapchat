@@ -145,6 +145,14 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
                 val p = projects[path.removePrefix(ApiPaths.PROJECTS + "/")] ?: return@run respondError(HttpStatusCode.NotFound)
                 json(p)
             }
+            path.startsWith(ApiPaths.ASSETS + "/") && path.endsWith("/waveform") -> {
+                val a = assets[path.removePrefix(ApiPaths.ASSETS + "/").removeSuffix("/waveform")]
+                if (a == null || !a.hasAudio) return@run respondError(HttpStatusCode.NotFound)
+                // Words and pauses: a level that swells and falls, the same every time.
+                val n = (a.durationUs * app.clapchat.shared.api.Waveform.PER_SECOND / 1_000_000).toInt()
+                val levels = ByteArray(n) { i -> (40 + 180 * kotlin.math.abs(kotlin.math.sin(i / 9.0) * kotlin.math.sin(i / 31.0))).toInt().toByte() }
+                respond(levels, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/octet-stream"))
+            }
             path.startsWith(ApiPaths.ASSETS + "/") && path.count { it == '/' } == 4 -> {
                 val a = assets[path.removePrefix(ApiPaths.ASSETS + "/")] ?: return@run respondError(HttpStatusCode.NotFound)
                 json(a)

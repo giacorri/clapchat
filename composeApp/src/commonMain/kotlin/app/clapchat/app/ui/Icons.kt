@@ -154,6 +154,12 @@ object Icons {
     val Saved = icon("saved", CLOUD, "M9.5 14l2 2 3.5-3.5")
     val Saving = icon("saving", CLOUD, "M12 16.5v-5M9.8 13.7l2.2-2.2 2.2 2.2")
     val Offline = icon("offline", CLOUD, "M3.5 3.5l17 17")
+    /** Voice-over: the microphone with the voice leaving it. */
+    val VoiceOver = icon("voice-over", "S" + rr(4.5f, 3f, 6f, 10.5f, 3f), rr(4.5f, 3f, 6f, 10.5f, 3f),
+        "M2 10.5a5.5 5.5 0 0 0 11 0M7.5 16v4.5M5 20.5h5", "M15.5 8.5a4 4 0 0 1 0 5M18.5 6a7.5 7.5 0 0 1 0 10")
+    /** Extract audio: the clip above, its sound dropping out of it as a wave. */
+    val ExtractAudio = icon("extract-audio", "S" + rr(3f, 3f, 18f, 7f, 2f), rr(3f, 3f, 18f, 7f, 2f), "M12 10v3.5M10 11.8l2 2 2-2",
+        "M3 18h2.5l1.5-2.5 2 5 2-6 2 6 2-4 1.5 1.5H21")
     val Mic = icon("mic", "S" + rr(9f, 3f, 6f, 11f, 3f), rr(9f, 3f, 6f, 11f, 3f), "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6")
     val Send = icon("send", "M12 19V5M6 11l6-6 6 6")
     val Stop = icon("stop", "F" + rr(6.5f, 6.5f, 11f, 11f, 2.5f))

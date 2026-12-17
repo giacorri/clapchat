@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -117,7 +118,8 @@ fun IconButton(icon: ImageVector, contentDescription: String, onClick: () -> Uni
 @Composable
 fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, active: Boolean = false) {
     PressScale(onClick, modifier, enabled) { m ->
-        Column(m.width(64.dp).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        // At least 64 dp, wider for a two-word label so it is never cut.
+        Column(m.widthIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             val bg by androidx.compose.animation.animateColorAsState(if (active) Palette.accent.copy(alpha = 0.18f) else Color.Transparent, label = "tool")
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(bg), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = if (active) Palette.accent else Palette.text, modifier = Modifier.size(22.dp))
