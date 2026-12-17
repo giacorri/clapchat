@@ -419,6 +419,7 @@ class OpenChatCutBackend(
                             if (t.transform.rotation != 0.0) put("rotation", t.transform.rotation)
                             if (t.transform.opacity != 1.0) put("opacity", t.transform.opacity)
                         }
+                        map.textKeyframes(this, t.transform, t.keyframes)
                         t.effects.filterIsInstance<FadeEffect>().firstOrNull()?.let { f ->
                             if (f.inUs > 0) put("fadeInSeconds", f.inUs / 1e6); if (f.outUs > 0) put("fadeOutSeconds", f.outUs / 1e6)
                         }

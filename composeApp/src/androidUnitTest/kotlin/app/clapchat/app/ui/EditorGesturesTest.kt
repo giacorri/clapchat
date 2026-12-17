@@ -17,6 +17,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -126,10 +129,60 @@ class EditorGesturesTest {
         // Fingers three times as far apart; the gesture only starts zooming past the touch slop.
         val zoomed = clips()[0].transform
         assertTrue(zoomed.scale in 1.8..3.0, "scale ${zoomed.scale}")
+        assertEquals(0.0, zoomed.rotation, "a pinch does not tilt the picture")
         robot.preview().performTouchInput {
             down(center); repeat(5) { moveBy(Offset(10f, 0f), delayMillis = 30) }; up()
         }
         assertTrue(clips()[0].transform.x > zoomed.x + 0.05, "x ${clips()[0].transform.x}")
+    }
+
+    /** Two fingers 80 px apart around the middle of [node], turned by [degrees] in ten steps. */
+    private fun twist(node: androidx.compose.ui.test.SemanticsNodeInteraction, degrees: Double) = node.performTouchInput {
+        val c = center
+        fun at(deg: Double, sign: Int) = c + Offset((sign * 40 * kotlin.math.cos(Math.toRadians(deg))).toFloat(), (sign * 40 * kotlin.math.sin(Math.toRadians(deg))).toFloat())
+        down(0, at(0.0, -1)); down(1, at(0.0, 1))
+        for (step in 1..10) { updatePointerTo(0, at(step * degrees / 10, -1)); updatePointerTo(1, at(step * degrees / 10, 1)); move(delayMillis = 30) }
+        up(0); up(1)
+    }
+
+    @Test fun CC_AI_09_twistingTheSelectedPictureTurnsItAndOnADiamondKeysTheAngle() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        twist(robot.preview(), 40.0)
+        // The first 10 degrees only tell a twist from a pinch; the rest turns the picture.
+        val turned = clips()[0].transform.rotation
+        assertTrue(turned in 30.0..44.0, "rotation $turned")
+        // With a diamond under the playhead the twist changes the diamond, not the clip.
+        rule.onNodeWithContentDescription("Add keyframe").performClick()
+        twist(robot.preview(), -40.0)
+        val c = clips()[0]
+        assertEquals(turned, c.transform.rotation)
+        assertTrue(TimelineOps.transformAt(c.transform, c.keyframes, 0).rotation < turned - 20, "keyed ${TimelineOps.transformAt(c.transform, c.keyframes, 0).rotation}")
+    }
+
+    @Test fun CC_AI_09_diamondsOnTheTimelineJumpOnTapAndOpenThePanelOnLongPress() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithContentDescription("Add keyframe").performClick()
+        // Two seconds on, a drag in the preview between diamonds makes a new one there.
+        robot.scrubBy(-2 * robot.pxPerSecond, y = 5f)
+        val at = platform.players.single().seeks.last()
+        robot.preview().performTouchInput { down(center); repeat(5) { moveBy(Offset(10f, 0f), delayMillis = 30) }; up() }
+        assertEquals(2, TimelineOps.keyframeTimes(clips()[0].keyframes).size)
+        near(at, TimelineOps.keyframeTimes(clips()[0].keyframes)[1])
+        // The first diamond sits on the clip's bottom edge, just inside its trim handle.
+        val diamondY = with(rule.density) { (22f + 60f - 11f).dp.toPx() }
+        val inside = with(rule.density) { 22.dp.toPx() }
+        robot.timeline().performTouchInput { click(Offset(with(robot) { xAt(0, at) } + inside, diamondY)) }
+        assertEquals(0L, platform.players.single().seeks.last())
+        // The arrows walk from diamond to diamond.
+        rule.onNodeWithContentDescription("Next keyframe").performClick()
+        near(at, platform.players.single().seeks.last())
+        rule.onNodeWithContentDescription("Next keyframe").assertIsNotEnabled()
+        // A long press on a diamond opens its panel there.
+        robot.timeline().performTouchInput { longClick(Offset(with(robot) { xAt(0, at) } + inside, diamondY)) }
+        assertEquals(0L, platform.players.single().seeks.last())
+        rule.onNodeWithText("Keyframes").assertIsDisplayed()
     }
 
     /** A text typed with the Text tool, its panel closed, so the preview holds it alone. */

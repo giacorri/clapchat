@@ -31,6 +31,7 @@ import app.clapchat.shared.api.ToolResult
 import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.FilterEffect
 import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.Keyframe
@@ -412,12 +413,45 @@ class EditorFeaturesTest {
         }
     }
 
-    @Test fun CC_AI_09_keyframeButtonAddsAndRemovesKeyframesAtThePlayhead() = with(editor()) {
+    @Test fun CC_AI_09_theDiamondByThePlayheadAddsAndRemovesAKeyframe() = with(editor()) {
+        // Nothing selected: no diamond.
+        rule.onNodeWithContentDescription("Add keyframe").assertDoesNotExist()
         selectFirst()
+        rule.onNodeWithContentDescription("Add keyframe").performClick()
+        assertEquals(TimelineOps.KEYED.toSet(), clips()[0].keyframes.map { it.property }.toSet())
+        // On the keyframe the diamond is lit and the tool says so too.
+        rule.onNodeWithContentDescription("Remove keyframe").assertIsSelected().performClick()
+        rule.onNodeWithContentDescription("Add keyframe").assertIsDisplayed()
+        assertTrue(clips()[0].keyframes.isEmpty())
+    }
+
+    @Test fun CC_AI_09_aSlowZoomOnAPictureTakesThreeTaps() = with(editor()) {
+        selectFirst()                                        // 1
+        tool("Keyframe")                                     // 2
+        rule.onNodeWithText("Slow zoom").performClick()      // 3
+        val c = clips()[0]
+        assertEquals(listOf(0L, c.durationUs), TimelineOps.keyframeTimes(c.keyframes))
+        assertEquals(TimelineOps.SLOW_ZOOM, TimelineOps.transformAt(c.transform, c.keyframes, c.durationUs).scale, 1e-9)
+        // ✕ puts the panel's work back.
+        rule.onNodeWithContentDescription("Cancel changes").performClick()
+        assertTrue(clips()[0].keyframes.isEmpty())
+    }
+
+    @Test fun CC_AI_09_theCurveIsPickedPerKeyframeAndRemembered() = with(editor()) {
+        selectFirst()
+        rule.onNodeWithContentDescription("Add keyframe").performClick()
         tool("Keyframe")
-        assertEquals(setOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale, AnimatedProperty.Opacity), clips()[0].keyframes.map { it.property }.toSet())
-        tool("Keyframe")
-        assertTrue(clips()[0].keyframes.all { it.keyframes.isEmpty() })
+        rule.onNodeWithText("Curve to the next keyframe").assertIsDisplayed()
+        rule.onNodeWithText("Ease in").performClick()
+        assertEquals(Easing.EaseIn, TimelineOps.easingAt(clips()[0].keyframes, 0))
+        rule.onNodeWithText("Copy look").performClick()
+        rule.onNodeWithText("Clear all").performClick()
+        assertTrue(clips()[0].keyframes.isEmpty())
+        rule.onNodeWithText("Curve for new keyframes").assertIsDisplayed()
+        rule.onNodeWithText("Paste look").performClick()
+        assertEquals(listOf(0L), TimelineOps.keyframeTimes(clips()[0].keyframes))
+        keep()
+        assertEquals(Easing.EaseIn, TimelineOps.easingAt(clips()[0].keyframes, 0), "a new keyframe takes the last curve picked")
     }
 
     @Test fun CC_AI_11_anEditMadeByAnAgentOnTheServerShowsUpAsAnUndoableStep() {

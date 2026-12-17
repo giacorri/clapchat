@@ -116,6 +116,8 @@ class TextLookTest {
         val t = text(p, id)
         assertEquals(0.0, t.transform.rotation, "the base stays; the angle is keyframed")
         assertEquals(30.0, TimelineOps.transformAt(t.transform, t.keyframes, 1_000_000).rotation, 1e-9)
-        assertEquals(1.5, t.transform.scale, "an unanimated property changes directly")
+        assertEquals(1.0, t.transform.scale, "the whole look is keyed in one diamond, not only the animated property")
+        assertEquals(1.5, TimelineOps.transformAt(t.transform, t.keyframes, 1_000_000).scale, 1e-9)
+        assertEquals(listOf(0L, 1_000_000L), TimelineOps.keyframeTimes(t.keyframes))
     }
 }

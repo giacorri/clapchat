@@ -79,18 +79,22 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
         }
         val geometric = setOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale, AnimatedProperty.Rotation)
         val times = keyframes.filter { it.property in geometric }.flatMap { k -> k.keyframes.map { it.atUs } }.distinct().sorted()
-        val easingAt = keyframes.flatMap { it.keyframes }.associate { it.atUs to it.easing }
+        // Each sampled series leaves a time with its own property's curve; one that is not keyed there takes
+        // the curve of the geometry keyed there (x and y follow the zoom while a crop is compensated).
+        fun easingAt(prop: AnimatedProperty, at: Long): Easing? =
+            keyframes.firstOrNull { it.property == prop }?.keyframes?.firstOrNull { it.atUs == at }?.easing
+                ?: keyframes.filter { it.property in geometric }.firstNotNullOfOrNull { k -> k.keyframes.firstOrNull { it.atUs == at }?.easing }
         val volumeKeys = volumeKeyframes(keyframes, volume, effects, lengthUs)
         val opacity = keyframes.firstOrNull { it.property == AnimatedProperty.Opacity }?.keyframes.orEmpty()
         if (times.isEmpty() && volumeKeys.isEmpty() && opacity.isEmpty()) return
         out.putJsonObject("keyframes") {
             if (times.isNotEmpty()) {
                 val placed = times.map { at -> at to place(TimelineOps.transformAt(t, keyframes, at), crop, src, contain) }
-                fun series(key: String, v: (Placement) -> Double) = put(key, buildJsonArray {
-                    placed.forEach { (at, pl) -> add(buildJsonObject { put("frame", frames(at)); put("value", round(v(pl))); put("easing", easing(easingAt[at])) }) }
+                fun series(prop: AnimatedProperty, v: (Placement) -> Double) = put(prop.name.lowercase(), buildJsonArray {
+                    placed.forEach { (at, pl) -> add(buildJsonObject { put("frame", frames(at)); put("value", round(v(pl))); put("easing", easing(easingAt(prop, at))) }) }
                 })
-                series("x") { it.x }; series("y") { it.y }; series("scale") { it.scale.coerceIn(0.05, 16.0) }
-                if (keyframes.any { it.property == AnimatedProperty.Rotation }) series("rotation") { it.rotation }
+                series(AnimatedProperty.X) { it.x }; series(AnimatedProperty.Y) { it.y }; series(AnimatedProperty.Scale) { it.scale.coerceIn(0.05, 16.0) }
+                if (keyframes.any { it.property == AnimatedProperty.Rotation }) series(AnimatedProperty.Rotation) { it.rotation }
             }
             if (opacity.isNotEmpty()) put("opacity", buildJsonArray {
                 opacity.forEach { k -> add(buildJsonObject { put("frame", frames(k.atUs)); put("value", round(k.value.coerceIn(0.0, 1.0))); put("easing", easing(k.easing)) }) }
@@ -98,6 +102,29 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
             if (volumeKeys.isNotEmpty()) put("volume", buildJsonArray {
                 volumeKeys.forEach { (at, v) -> add(buildJsonObject { put("frame", frames(at)); put("value", round(v)); put("easing", "linear") }) }
             })
+        }
+    }
+
+    /**
+     * `keyframes` for a text. Its own transform's scale is already in the font size, so a scale key is sent
+     * relative to it; position is the offset from the centre in percent, as for the text's `transform`.
+     */
+    fun textKeyframes(out: JsonObjectBuilder, t: Transform, keyframes: List<KeyframeTrack>) {
+        val kept = keyframes.filter { it.property != AnimatedProperty.Volume && it.keyframes.isNotEmpty() }
+        if (kept.isEmpty()) return
+        val base = if (t.scale > 0) t.scale else 1.0
+        out.putJsonObject("keyframes") {
+            kept.forEach { track ->
+                val value: (Double) -> Double = when (track.property) {
+                    AnimatedProperty.X, AnimatedProperty.Y -> ::pct
+                    AnimatedProperty.Scale -> { v -> (v / base).coerceIn(0.05, 16.0) }
+                    AnimatedProperty.Opacity -> { v -> v.coerceIn(0.0, 1.0) }
+                    else -> { v -> v }
+                }
+                put(track.property.name.lowercase(), buildJsonArray {
+                    track.keyframes.forEach { k -> add(buildJsonObject { put("frame", frames(k.atUs)); put("value", round(value(k.value))); put("easing", easing(k.easing)) }) }
+                })
+            }
         }
     }
 

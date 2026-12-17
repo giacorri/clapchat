@@ -6,7 +6,10 @@ import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.api.ExportRequest
+import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.Easing
+import app.clapchat.shared.model.Keyframe
 import app.clapchat.shared.model.AudioFadeEffect
 import app.clapchat.shared.model.CaptionPreset
 import app.clapchat.shared.model.Crop
@@ -268,5 +271,58 @@ class EndToEndTest {
             assertTrue(kotlin.math.abs(ink - default) > default * 0.12, "$family must not look like the default face")
             assertEquals(1080 / 2.0, (l + r) / 2.0, 1080 * 0.02, "$family centred")
         }
+    }
+
+    /** The white run along the row at height [y] of the frame at [seconds]: its left and right ends in pixels, or null. */
+    private fun whiteRun(f: Path, seconds: Double, y: Double, w: Int = 1080): Pair<Int, Int>? {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "format=rgb24,crop=iw:2:0:ih*$y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(30, TimeUnit.SECONDS)
+        check(b.size >= 3 * w) { "no frame at $seconds s" }
+        val white = (0 until w).filter { x -> minOf(b[3 * x].toInt() and 0xFF, b[3 * x + 1].toInt() and 0xFF, b[3 * x + 2].toInt() and 0xFF) > 200 }
+        return white.takeIf { it.isNotEmpty() }?.let { it.first() to it.last() }
+    }
+
+    /**
+     * Keyframes render as the preview computes them: a white square glides with an ease-in curve and turns to
+     * 45 degrees, a text slides down; positions read from the frames match [TimelineOps.transformAt] (the curve's
+     * CSS shape, not a quadratic one), the square's chord through its centre grows by √2 once turned.
+     */
+    @Test fun CC_AI_09_keyframesRenderWhereThePreviewShowsThem() = withBackend {
+        val clip = work.resolve("dark.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x203040:s=1080x1920:r=30:d=3", "-f", "lavfi", "-i", "sine=frequency=330:duration=3",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip.toString())
+        val square = work.resolve("square.png")
+        ffmpeg("-f", "lavfi", "-i", "color=c=white:s=400x400", "-frames:v", "1", square.toString())
+        var p = Project(id = "e2ekf${System.currentTimeMillis()}", name = "End to end keyframes", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(upload(clip)))
+        p = TimelineOps.addOverlay(p, upload(square, "image/png"), 0)
+        val o = TimelineOps.overlays(p).single()
+        p = TimelineOps.updateOverlay(p, o.id) { it.copy(sourceOutUs = it.sourceInUs + 3_000_000, transform = Transform(x = 0.2, y = 0.3, scale = 0.2)) }
+        p = TimelineOps.setKeyframes(p, o.id, AnimatedProperty.X, listOf(Keyframe(0, 0.2, Easing.EaseIn), Keyframe(2_000_000, 0.8)))
+        p = TimelineOps.setKeyframes(p, o.id, AnimatedProperty.Rotation, listOf(Keyframe(0, 0.0), Keyframe(2_000_000, 45.0)))
+        p = TimelineOps.addText(p, "MOVE", 0) { "move" }
+        p = TimelineOps.updateText(p, "move") { it.copy(durationUs = 3_000_000, style = it.style.copy(color = "#FFFFFF", size = 0.06)) }
+        p = TimelineOps.setKeyframes(p, "move", AnimatedProperty.Y, listOf(Keyframe(0, 0.5), Keyframe(2_000_000, 0.75)))
+        p = api.save(p)
+        val out = export(p, "keyframes")
+        System.getenv("CLAPCHAT_E2E_OUTPUT")?.let { dir -> listOf(0.0, 0.5, 1.0, 1.5, 2.5).forEach { t ->
+            ffmpeg("-ss", "$t", "-i", out.toString(), "-frames:v", "1", Path(dir).resolve("keyframes-$t.png").toString()) } }
+        val ov = TimelineOps.overlays(p).single()
+        // The square's centre follows the eased path; a quadratic ease-in would be 40 px behind at 0.5 s.
+        listOf(0.25, 0.5, 1.0, 1.5).forEach { t ->
+            val expected = TimelineOps.transformAt(ov.transform, ov.keyframes, (t * 1_000_000).toLong()).x * 1080
+            val (l, r) = whiteRun(out, t, 0.3) ?: error("no square at $t s")
+            println("square at $t s: centre ${(l + r) / 2.0}, expected $expected")
+            assertEquals(expected, (l + r) / 2.0, 14.0, "square centre at $t s")
+        }
+        // Turned by 45 degrees its chord through the centre is √2 times its side (216 px: 0.2 of the width).
+        val (l, r) = whiteRun(out, 2.5, 0.3) ?: error("no square at 2.5 s")
+        assertEquals(216 * kotlin.math.sqrt(2.0), (r - l + 1).toDouble(), 216 * 0.08, "turned square")
+        // The text moves down: on its path's middle at 1 s, at its end after 2 s, gone from where it started.
+        val textAt = { t: Double -> TimelineOps.transformAt(TimelineOps.textItems(p).single().transform, TimelineOps.textItems(p).single().keyframes, (t * 1_000_000).toLong()).y }
+        assertTrue(whitestInRow(out, 1.0, textAt(1.0)) > 200, "text at 1 s on y=${textAt(1.0)}")
+        assertTrue(whitestInRow(out, 2.5, 0.75) > 200, "text at its end")
+        assertTrue(whitestInRow(out, 2.5, 0.5) < 150, "text left its start")
     }
 }

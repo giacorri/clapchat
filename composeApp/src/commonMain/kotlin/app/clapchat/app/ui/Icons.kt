@@ -116,6 +116,22 @@ object Icons {
     val Flip = icon("flip", "M12 3.5v17", "SM9 7.5L4 16.5h5z", "M9 7.5L4 16.5h5z", "M15 7.5l5 9h-5z")
     val FlipV = icon("flipv", "M3.5 12h17", "SM7.5 9l9-5v5z", "M7.5 9l9-5v5z", "M7.5 15l9 5v-5z")
     val Keyframe = icon("keyframe", "SM12 3.5l7 8.5-7 8.5-7-8.5z", "M12 3.5l7 8.5-7 8.5-7-8.5z")
+    /** The diamond filled: a keyframe under the playhead. */
+    val KeyframeOn = icon("keyframeon", "FM12 3.5l7 8.5-7 8.5-7-8.5z", "M12 3.5l7 8.5-7 8.5-7-8.5z")
+    /** Jump to the keyframe before: the chevron leads, the diamond follows. */
+    val KeyframePrev = icon("keyframeprev", "SM14.5 6.5l5 5.5-5 5.5-5-5.5z", "M14.5 6.5l5 5.5-5 5.5-5-5.5z", "M6.5 8L3 12l3.5 4")
+    val KeyframeNext = icon("keyframenext", "SM9.5 6.5l5 5.5-5 5.5-5-5.5z", "M9.5 6.5l5 5.5-5 5.5-5-5.5z", "M17.5 8L21 12l-3.5 4")
+    /** A slow zoom on a photo: the picture's frame with a smaller one inside pushing out to its corners. */
+    val SlowZoom = icon("slowzoom", "S" + rr(3f, 5f, 18f, 14f, 2.5f), rr(3f, 5f, 18f, 14f, 2.5f), rr(9f, 10f, 6f, 4f, 1f),
+        "M8.5 9.5L6.5 8M15.5 9.5L17.5 8M8.5 14.5L6.5 16M15.5 14.5L17.5 16")
+    /** Paste a keyframe's look: the clipboard holding a diamond. */
+    val Paste = icon("paste", "S" + rr(5f, 4.5f, 14f, 16.5f, 2.5f), rr(5f, 4.5f, 14f, 16.5f, 2.5f), "M9 4.5V3h6v1.5", "FM12 9.5l3.2 3.8-3.2 3.8-3.2-3.8z")
+
+    // Keyframe curves: each is the path the value takes from one diamond to the next.
+    val EaseLinear = icon("easelinear", "M4.5 19L19.5 5", "F" + circle(4.5f, 19f, 1.7f), "F" + circle(19.5f, 5f, 1.7f))
+    val EaseIn = icon("easein", "M4.5 19C12 19 17 13 19.5 5", "F" + circle(4.5f, 19f, 1.7f), "F" + circle(19.5f, 5f, 1.7f))
+    val EaseOut = icon("easeout", "M4.5 19C7 11 12 5 19.5 5", "F" + circle(4.5f, 19f, 1.7f), "F" + circle(19.5f, 5f, 1.7f))
+    val EaseInOut = icon("easeinout", "M4.5 19C12.5 19 11.5 5 19.5 5", "F" + circle(4.5f, 19f, 1.7f), "F" + circle(19.5f, 5f, 1.7f))
     /** Rewind: two triangles pointing back, unlike the curved arrow of [Undo]. */
     val Reverse = icon("reverse", "SM11 6.5v11L4 12z", "M11 6.5v11L4 12z", "M20 6.5v11L13 12z")
     val Freeze = icon("freeze", "M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9",
@@ -240,6 +256,8 @@ object Icons {
             "Saturation" to Saturation, "Temperature" to Temperature, "FadeIn" to FadeIn, "FadeOut" to FadeOut, "Cut" to Cut,
             "Crossfade" to Crossfade, "Slide" to Slide, "Zoom" to Zoom, "Globe" to Globe, "Filler" to Filler, "Vertical" to Vertical,
             "Widescreen" to Widescreen, "Smooth" to Smooth, "Smaller" to Smaller, "PaperPlane" to PaperPlane,
+            "KeyframeOn" to KeyframeOn, "KeyframePrev" to KeyframePrev, "KeyframeNext" to KeyframeNext, "SlowZoom" to SlowZoom,
+            "Paste" to Paste, "EaseLinear" to EaseLinear, "EaseIn" to EaseIn, "EaseOut" to EaseOut, "EaseInOut" to EaseInOut,
         )
     }
 }

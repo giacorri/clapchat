@@ -100,7 +100,7 @@ data class Fx(val alpha: Float = 1f, val scale: Float = 1f, val shift: Float = 0
 /**
  * The output frame: the clip under the playhead placed by [Geometry] (crop, rotation, zoom,
  * keyframes) with its colour adjustments, the blurred canvas behind it, overlays and texts on top.
- * When a clip or overlay is selected, dragging moves it and pinching zooms it. A text under the
+ * When a clip or overlay is selected, dragging moves it, pinching zooms it and two fingers turn it. A text under the
  * finger is picked and takes drag, pinch and two-finger rotation, snapping to the centre and the safe
  * edges with a tick; a double tap on it asks to edit it.
  */
@@ -177,6 +177,7 @@ fun PreviewStage(
                 val start = text?.let { TimelineOps.transformAt(it.transform, it.keyframes, localUs!!) }
                 var pan = Offset.Zero; var zoom = 1f; var turn = 0f
                 var moving = false
+                var turning = false
                 // What the text already sits on does not tick again when the drag starts.
                 var held = if (text != null && start != null) {
                     val size = textSizes[text.id] ?: IntSize.Zero
@@ -196,7 +197,13 @@ fun PreviewStage(
                         if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + pan.x / w, y = t.y + pan.y / h, scale = t.scale * zoom) } }
                     } else {
                         pan += dp; zoom *= dz; turn += dr
-                        if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + dp.x / w, y = t.y + dp.y / h, scale = t.scale * dz) } }
+                        // A picture turns only once the fingers clearly twist, so a pinch does not tilt it by accident.
+                        val spin = when {
+                            turning -> dr
+                            abs(turn) > CLIP_TURN_THRESHOLD -> { turning = true; turn }
+                            else -> 0f
+                        }
+                        if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + dp.x / w, y = t.y + dp.y / h, scale = t.scale * dz, rotation = t.rotation + spin) } }
                     }
                     if (text != null && start != null) {
                         val size = textSizes[text.id] ?: IntSize.Zero
@@ -519,3 +526,6 @@ internal fun dragCrop(c: app.clapchat.shared.model.Crop, grab: Grab, du: Double,
     val l = if (west) ax - w else ax; val t = if (north) ay - h else ay
     return app.clapchat.shared.model.Crop(l, t, l + w, t + h)
 }
+
+/** Degrees of twist before two fingers on a picture start turning it. */
+private const val CLIP_TURN_THRESHOLD = 10f

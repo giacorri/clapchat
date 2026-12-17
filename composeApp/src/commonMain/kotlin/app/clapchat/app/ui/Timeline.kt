@@ -30,7 +30,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -88,17 +90,35 @@ interface TimelineActions {
     fun move(from: Int, to: Int)
     fun transitionTap(clipId: String)
     fun addMusic()
+    /** A tap on a keyframe diamond: the playhead goes to it. */
+    fun keyframeTap(us: Long)
+    /** A long press on a diamond: the playhead goes to it and its panel opens. */
+    fun keyframeHold(us: Long)
 }
 
 private sealed interface Hit {
     data class ClipBody(val clip: Clip, val index: Int) : Hit
     data class ClipHandle(val clip: Clip, val left: Boolean) : Hit
     data class TransitionDot(val clip: Clip) : Hit
+    data class Diamond(val us: Long) : Hit
     data class TextBody(val id: String) : Hit
     data class TextHandle(val id: String) : Hit
     data object Music : Hit
     data object AddMusic : Hit
     data object Empty : Hit
+}
+
+/** A keyframe diamond of the selected item where it is drawn, the timeline time it shows, and whether the playhead is on it. */
+private data class DiamondMark(val x: Float, val y: Float, val us: Long, val on: Boolean)
+
+/** The transition marks' icons: each kind drawn as what it does, the generic mark on a plain cut. */
+private class TransitionIcons(val generic: Painter, val crossfade: Painter, val slide: Painter, val zoom: Painter) {
+    fun of(kind: TransitionKind?): Painter = when (kind) {
+        TransitionKind.Crossfade -> crossfade
+        TransitionKind.Slide -> slide
+        TransitionKind.Zoom -> zoom
+        TransitionKind.Cut, null -> generic
+    }
 }
 
 /** The secondary lanes, shown only when they hold something; "add music" stands in for an empty music lane. */
@@ -144,7 +164,10 @@ fun Timeline(
     val square = with(density) { 56.dp.toPx() }
     val addMusicLeft = with(density) { 12.dp.toPx() }
     val musicIcon = rememberVectorPainter(Icons.Music)
-    val transitionIcon = rememberVectorPainter(Icons.Transition)
+    val transitionIcons = TransitionIcons(
+        rememberVectorPainter(Icons.Transition), rememberVectorPainter(Icons.Crossfade), rememberVectorPainter(Icons.Slide), rememberVectorPainter(Icons.Zoom),
+    )
+    val diamondHalf = with(density) { 6.dp.toPx() }
     val addMusicLayout = remember(addMusicLabel) { measurer.measure(addMusicLabel, TextStyle(fontSize = 12.sp, color = Palette.textSecondary), maxLines = 1) }
     val addMusicWidth = addMusicLayout.size.width + with(density) { 44.dp.toPx() }
 
@@ -201,8 +224,39 @@ fun Timeline(
         else -> boundaryX
     }
 
+    /**
+     * The diamonds of the selected item: on the bottom of its tile on the main track, or across the middle of
+     * its lane. They stay inside its trim handles, where a finger can reach each one.
+     */
+    fun diamonds(p: Project, width: Float): List<DiamondMark> {
+        val target = keyframeTarget(p, selected, playhead) ?: return emptyList()
+        val times = TimelineOps.keyframeTimes(target.keyframes)
+        if (times.isEmpty()) return emptyList()
+        val x0 = xOf(target.startUs, width); val x1 = xOf(target.startUs + target.lengthUs, width)
+        val onMain = TimelineOps.clips(p).any { it.id == target.itemId }
+        val (y, lo, hi) = if (onMain) {
+            Triple(ruler + laneMain - diamondHalf - 5 * density.density, x0 + handleW + diamondHalf + 2 * density.density, x1 - handleW - diamondHalf - 2 * density.density)
+        } else {
+            val item = TimelineOps.item(p, target.itemId)
+            val lane = when {
+                item is app.clapchat.shared.model.OverlayItem -> Lane.Overlay
+                TimelineOps.captions(p).any { it.id == target.itemId } -> Lane.Caption
+                else -> Lane.Text
+            }
+            val top = laneTop(lane) + (lanePitch - laneSmall) / 2
+            Triple(top + laneSmall / 2, x0 + diamondHalf + 3 * density.density, x1 - handleW * 0.8f - diamondHalf - 2 * density.density)
+        }
+        val current = target.current
+        return times.map { at ->
+            val x = xOf(target.startUs + at, width)
+            DiamondMark(if (hi > lo) x.coerceIn(lo, hi) else (x0 + x1) / 2, y, target.timelineUs(at), at == current)
+        }
+    }
+
     fun hitTest(pos: Offset, width: Float): Hit {
         val p = state
+        // 0. the selected item's diamonds, over its handles and its body
+        diamonds(p, width).filter { abs(it.y - pos.y) < touch * 0.75f && abs(it.x - pos.x) < touch }.minByOrNull { abs(it.x - pos.x) }?.let { return Hit.Diamond(it.us) }
         val list = TimelineOps.clips(p)
         if (pos.y < ruler + laneMain + gap / 2) {
             if (pos.y < ruler / 2) return Hit.Empty
@@ -290,7 +344,7 @@ fun Timeline(
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
                         var moved = Offset.Zero
-                        var mode = 0 // 0 undecided, 1 scrub, 2 trim, 3 reorder, 4 pinch, 5 move text
+                        var mode = 0 // 0 undecided, 1 scrub, 2 trim, 3 reorder, 4 pinch, 5 move text, 6 diamond held
                         val startPlayhead = playhead
                         var snapped = false
                         var lastSpan = 0f
@@ -306,12 +360,17 @@ fun Timeline(
                         }
                         val clipAtStart = (hit as? Hit.ClipHandle)?.clip
                         while (true) {
-                            val event = if (mode == 0 && hit is Hit.ClipBody) {
+                            val event = if (mode == 0 && (hit is Hit.ClipBody || hit is Hit.Diamond)) {
                                 val remaining = longPress - (currentEvent.changes.first().uptimeMillis - down.uptimeMillis)
                                 withTimeoutOrNull(max(1L, remaining)) { awaitPointerEvent() } ?: run {
-                                    mode = 3
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val i = hit.index
+                                    if (hit is Hit.Diamond) {
+                                        mode = 6
+                                        actions.keyframeHold(hit.us)
+                                        return@run null
+                                    }
+                                    mode = 3
+                                    val i = (hit as Hit.ClipBody).index
                                     TimelineOps.clips(state).forEachIndexed { idx, c -> slotX[c.id] = Animatable(idx.toFloat()) }
                                     reorder = Reorder(i, hit.clip.id, down.position.x, down.position.x, i)
                                     actions.select(hit.clip.id)
@@ -334,6 +393,7 @@ fun Timeline(
                                     0 -> when (hit) {
                                         is Hit.ClipBody -> actions.select(if (selected == hit.clip.id) null else hit.clip.id)
                                         is Hit.TransitionDot -> actions.transitionTap(hit.clip.id)
+                                        is Hit.Diamond -> actions.keyframeTap(hit.us)
                                         is Hit.TextBody -> actions.select(hit.id)
                                         is Hit.Music -> actions.select(TimelineOps.music(state)?.id)
                                         is Hit.AddMusic -> actions.addMusic()
@@ -356,6 +416,7 @@ fun Timeline(
                                         }
                                     }
                                     2, 5 -> actions.gestureEnd()
+                                    6 -> Unit
                                     3 -> {
                                         reorder?.let { r -> if (r.target != r.fromIndex) actions.move(r.fromIndex, r.target) }
                                         reorder = null
@@ -371,6 +432,7 @@ fun Timeline(
                                 0 -> if (abs(moved.x) > slop || abs(moved.y) > slop) {
                                     mode = 1; actions.scrubStart()
                                 }
+                                6 -> change.consume()
                                 1 -> {
                                     scrubTo(startPlayhead - (moved.x / pxPerUs).toLong())
                                     change.consume()
@@ -418,7 +480,7 @@ fun Timeline(
             replay?.viewport = ReplayView(playheadUs, (w / pxPerUs).toLong(), (w / (minZoomPx / 1_000_000f)).toLong())
             if (replayPlan != null && replay != null) {
                 drawReplay(replayPlan, replay.time.floatValue, replay.marks, ReplayDims(ruler, laneMain, laneSmall, lanePitch, gap, radius, dotSize, addMusicLeft),
-                    lanes, images, replayBefore ?: project, project, uploads, assetStates, measurer, transitionIcon) { drawAddMusic(it) }
+                    lanes, images, replayBefore ?: project, project, uploads, assetStates, measurer, transitionIcons) { drawAddMusic(it) }
                 return@Canvas
             }
             drawRuler(w, ruler, pxPerUs, playheadUs, total, measurer)
@@ -433,6 +495,17 @@ fun Timeline(
                     }
                     t += c.durationUs
                 }
+                // Each transition over the stretch it really takes: both ends fade into each other across the cut.
+                t = 0L
+                clips.forEachIndexed { i, c ->
+                    t += c.durationUs
+                    val tr = c.transitionOut
+                    if (i < clips.lastIndex && tr != null && tr.kind != TransitionKind.Cut) {
+                        val half = minOf(tr.durationUs / 2, c.durationUs, clips[i + 1].durationUs)
+                        val zx0 = xOf(t - half, w); val zx1 = xOf(t + half, w)
+                        if (zx1 > -40 && zx0 < w + 40) drawTransitionZone(zx0, xOf(t, w), zx1, mainTop, laneMain)
+                    }
+                }
                 // Handles on the selected clip.
                 clips.firstOrNull { it.id == selectedId }?.let { c ->
                     val s = TimelineOps.clipStartUs(project, c.id) ?: 0
@@ -445,7 +518,8 @@ fun Timeline(
                     t += c.durationUs
                     if (i < clips.lastIndex) {
                         val cx = dotX(xOf(t, w), c.id == selectedId, clips[i + 1].id == selectedId)
-                        if (cx > -dotSize && cx < w + dotSize) drawTransitionDot(Offset(cx, mainTop + laneMain / 2), c.transitionOut?.kind, dotSize, transitionIcon)
+                        val kind = c.transitionOut?.kind
+                        if (cx > -dotSize && cx < w + dotSize) drawTransitionDot(Offset(cx, mainTop + laneMain / 2), kind, dotSize, transitionIcons.of(kind))
                     }
                 }
                 // Replay off: what the agent changed keeps an accent border for a moment (§2.4), so nothing changes without a trace.
@@ -503,6 +577,9 @@ fun Timeline(
                     Lane.AddMusic -> drawAddMusic(top)
                 }
             }
+
+            // The selected item's keyframes, over everything but the playhead.
+            if (r == null) diamonds(project, w).forEach { d -> if (d.x > -diamondHalf && d.x < w + diamondHalf) drawDiamond(Offset(d.x, d.y), diamondHalf, d.on) }
 
             // The playhead.
             val px = w / 2
@@ -612,7 +689,41 @@ private fun DrawScope.drawDurationTag(x: Float, top: Float, us: Long, speed: Dou
     drawText(layout, topLeft = tl + Offset(pad, 0f))
 }
 
-/** A small white square on the cut with the Transition icon inside; filled with the accent when the cut has a transition. */
+/**
+ * The stretch a transition takes, [x0] to [x1] across the cut at [cut]: the outgoing clip darkens into the cut
+ * and the incoming one out of it, and two accent lines cross over the overlap.
+ */
+private fun DrawScope.drawTransitionZone(x0: Float, cut: Float, x1: Float, top: Float, h: Float) {
+    if (x1 - x0 < 2f) return
+    val shade = Color.Black.copy(alpha = 0.5f)
+    drawRect(Brush.horizontalGradient(listOf(Color.Transparent, shade), startX = x0, endX = cut), Offset(x0, top), Size(cut - x0, h))
+    drawRect(Brush.horizontalGradient(listOf(shade, Color.Transparent), startX = cut, endX = x1), Offset(cut, top), Size(x1 - cut, h))
+    drawRect(Palette.accent.copy(alpha = 0.14f), Offset(x0, top), Size(x1 - x0, h))
+    if (x1 - x0 < 8.dp.toPx()) return
+    val inset = 4.dp.toPx()
+    val stroke = 1.5.dp.toPx()
+    val line = Palette.accent.copy(alpha = 0.9f)
+    drawLine(line, Offset(x0, top + inset), Offset(x1, top + h - inset), strokeWidth = stroke)
+    drawLine(line, Offset(x0, top + h - inset), Offset(x1, top + inset), strokeWidth = stroke)
+    // Brackets at the edges, so the length reads even where the clips are dark.
+    val tick = 5.dp.toPx()
+    listOf(x0 to 1f, x1 to -1f).forEach { (x, dir) ->
+        drawLine(line, Offset(x, top + inset), Offset(x, top + h - inset), strokeWidth = stroke)
+        drawLine(line, Offset(x, top + inset), Offset(x + dir * tick, top + inset), strokeWidth = stroke)
+        drawLine(line, Offset(x, top + h - inset), Offset(x + dir * tick, top + h - inset), strokeWidth = stroke)
+    }
+}
+
+/** A keyframe diamond: filled with the accent under the playhead, hollow elsewhere. */
+private fun DrawScope.drawDiamond(c: Offset, half: Float, on: Boolean) {
+    val h = if (on) half * 1.2f else half
+    val path = Path().apply { moveTo(c.x, c.y - h); lineTo(c.x + h, c.y); lineTo(c.x, c.y + h); lineTo(c.x - h, c.y); close() }
+    translate(0f, 1.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.4f)) }
+    drawPath(path, if (on) Palette.accent else Palette.background.copy(alpha = 0.75f))
+    drawPath(path, if (on) Color.White else Color.White.copy(alpha = 0.9f), style = Stroke(1.5.dp.toPx()))
+}
+
+/** A small square on the cut with the icon of its transition inside, accent-filled when there is one; the generic mark on a plain cut. */
 private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, size: Float, icon: androidx.compose.ui.graphics.painter.Painter, scale: Float = 1f) {
     if (scale != 1f) { if (scale > 0.01f) withTransform({ scale(scale, scale, center) }) { drawTransitionDot(center, kind, size, icon) }; return }
     val on = kind != null && kind != TransitionKind.Cut
@@ -663,7 +774,7 @@ private class ReplayDims(val ruler: Float, val laneMain: Float, val laneSmall: F
 private fun DrawScope.drawReplay(
     plan: ReplayPlan, t: Float, marks: Map<String, List<ReplayMark>>, d: ReplayDims, lanes: List<Lane>, images: ClipImages, old: Project, new: Project,
     uploads: Map<String, UploadProgress>, assetStates: Map<String, AssetState>, measurer: androidx.compose.ui.text.TextMeasurer,
-    transitionIcon: androidx.compose.ui.graphics.painter.Painter, drawAddMusic: DrawScope.(Float) -> Unit,
+    transitionIcons: TransitionIcons, drawAddMusic: DrawScope.(Float) -> Unit,
 ) {
     val w = size.width
     val center = plan.centerAt(t)
@@ -742,7 +853,7 @@ private fun DrawScope.drawReplay(
                     t < m.startMs -> change.from?.kind to 1f
                     else -> change.to?.kind to ReplayEasing.bouncy(m.progress(t))
                 }
-                drawTransitionDot(Offset(cx, top + h / 2), kind, d.dot, transitionIcon, scale)
+                drawTransitionDot(Offset(cx, top + h / 2), kind, d.dot, transitionIcons.of(kind), scale)
             }
         }
         prev = i

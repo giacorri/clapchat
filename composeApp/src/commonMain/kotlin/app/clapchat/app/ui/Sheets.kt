@@ -80,7 +80,7 @@ fun Sheet.isPanel() = this != Sheet.None && this != Sheet.Export && this != Shee
 fun ToolPanel(
     sheet: Sheet, onCancel: () -> Unit, onDone: () -> Unit, app: AppModel, model: EditorModel, project: Project,
     clip: Clip?, overlay: app.clapchat.shared.model.OverlayItem?, text: TextItem?, flipAvailable: Boolean, transitionClip: Clip?,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, keyframes: KeyframeTarget? = null, onSeek: (Long) -> Unit = {},
 ) {
     val title = when (sheet) {
         Sheet.Speed -> Res.string.speed_title
@@ -94,6 +94,7 @@ fun ToolPanel(
         Sheet.Captions -> Res.string.captions_title
         Sheet.Silences -> Res.string.silences_title
         Sheet.SlowMotion -> Res.string.slowmo_title
+        Sheet.Keyframe -> Res.string.keyframe_title
         else -> null
     }
     Column(modifier.fillMaxWidth().testTag(TestTags.PANEL).clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Palette.surfaceRaised)) {
@@ -128,6 +129,7 @@ fun ToolPanel(
                 Sheet.Captions -> CaptionsSheet(model, project, onDone)
                 Sheet.Silences -> SilencesSheet(model, onDone)
                 Sheet.SlowMotion -> clip?.let { SlowMotionSheet(model, it, onDone) }
+                Sheet.Keyframe -> keyframes?.let { KeyframePanel(model, it, onSeek) }
                 Sheet.None, Sheet.Export, Sheet.Chat -> Unit
             }
         }

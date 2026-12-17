@@ -11,11 +11,9 @@ import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolState
 import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AssetRef
-import app.clapchat.shared.model.Clip
-import app.clapchat.shared.model.OverlayItem
-import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.History
 import app.clapchat.shared.model.MediaKind
@@ -218,50 +216,43 @@ class EditorModel(
     }
 
     /**
-     * Moves or zooms a clip or overlay from the preview. With keyframes on a property the change
-     * becomes a keyframe at the playhead, as in a good mobile video editor; without, it changes the item's transform.
+     * Moves, zooms or turns a visual item from the preview at item-local [localUs]: with diamonds the change
+     * keys the look there ([TimelineOps.transformAt]), without it changes the item's transform.
      */
     fun editTransform(itemId: String, localUs: Long, change: (Transform) -> Transform) = edit("xf:$itemId") { pr ->
-        val item = TimelineOps.item(pr, itemId)
-        val (base, keys) = when (item) {
-            is Clip -> item.transform to item.keyframes
-            is OverlayItem -> item.transform to item.keyframes
-            else -> return@edit pr
-        }
-        val now = TimelineOps.transformAt(base, keys, localUs)
-        val next = change(now)
-        val animated = keys.map { it.property }.toSet()
-        var out = TimelineOps.setTransform(pr, itemId) { t ->
-            t.copy(
-                x = if (AnimatedProperty.X in animated) t.x else next.x,
-                y = if (AnimatedProperty.Y in animated) t.y else next.y,
-                scale = if (AnimatedProperty.Scale in animated) t.scale else next.scale,
-            )
-        }
-        if (AnimatedProperty.X in animated) out = TimelineOps.setKeyframe(out, itemId, AnimatedProperty.X, localUs, next.x)
-        if (AnimatedProperty.Y in animated) out = TimelineOps.setKeyframe(out, itemId, AnimatedProperty.Y, localUs, next.y)
-        if (AnimatedProperty.Scale in animated) out = TimelineOps.setKeyframe(out, itemId, AnimatedProperty.Scale, localUs, next.scale.coerceIn(0.05, 16.0))
-        out
+        TimelineOps.transformAt(pr, itemId, localUs, change)
     }
 
-    /** Adds a keyframe of position, zoom and opacity at the playhead, or removes the one there. */
-    fun toggleKeyframe(itemId: String, localUs: Long) = edit { pr ->
-        val item = TimelineOps.item(pr, itemId)
-        val (base, keys) = when (item) {
-            is Clip -> item.transform to item.keyframes
-            is OverlayItem -> item.transform to item.keyframes
-            is TextItem -> item.transform to item.keyframes
-            else -> return@edit pr
-        }
-        val existing = keys.any { k -> k.keyframes.any { kotlin.math.abs(it.atUs - localUs) < TimelineOps.KEYFRAME_SNAP_US } }
-        if (existing) return@edit TimelineOps.removeKeyframesAt(pr, itemId, localUs)
-        val t = TimelineOps.transformAt(base, keys, localUs)
-        var out = pr
-        listOf(AnimatedProperty.X to t.x, AnimatedProperty.Y to t.y, AnimatedProperty.Scale to t.scale, AnimatedProperty.Opacity to t.opacity).forEach { (prop, v) ->
-            out = TimelineOps.setKeyframe(out, itemId, prop, localUs, v)
-        }
-        out
+    /** The curve a new diamond leaves with: the last one the user picked, as a good editor remembers it. */
+    private val _keyframeEasing = MutableStateFlow(Easing.EaseInOut)
+    val keyframeEasing: StateFlow<Easing> = _keyframeEasing
+
+    /** The look copied from a diamond, ready to paste on another; null until one is copied. */
+    private val _copiedKeyframe = MutableStateFlow<Map<AnimatedProperty, Double>?>(null)
+    val copiedKeyframe: StateFlow<Map<AnimatedProperty, Double>?> = _copiedKeyframe
+
+    /** The diamond button: removes the diamond at item-local [localUs], or keys the whole look there. */
+    fun toggleKeyframe(itemId: String, localUs: Long) = edit { pr -> TimelineOps.toggleKeyframe(pr, itemId, localUs, _keyframeEasing.value) }
+
+    /** Sets the curve leaving the diamond at item-local [localUs] (none: only for diamonds still to come). */
+    fun setKeyframeEasing(itemId: String, localUs: Long?, easing: Easing) {
+        _keyframeEasing.value = easing
+        if (localUs != null) edit { pr -> TimelineOps.setEasingAt(pr, itemId, localUs, easing) }
     }
+
+    fun copyKeyframe(itemId: String, localUs: Long) {
+        val (base, keys) = TimelineOps.look(TimelineOps.item(project, itemId)) ?: return
+        _copiedKeyframe.value = TimelineOps.valuesAt(base, keys, localUs)
+    }
+
+    fun pasteKeyframe(itemId: String, localUs: Long) {
+        val values = _copiedKeyframe.value ?: return
+        edit { pr -> TimelineOps.pasteKeyframe(pr, itemId, localUs, values, _keyframeEasing.value) }
+    }
+
+    fun slowZoom(itemId: String) = edit { pr -> TimelineOps.slowZoom(pr, itemId) }
+
+    fun clearKeyframes(itemId: String) = edit { pr -> TimelineOps.clearKeyframes(pr, itemId) }
 
     /** Ends a continuous gesture so the next edit is its own undo step. */
     fun endGesture() = history.seal()

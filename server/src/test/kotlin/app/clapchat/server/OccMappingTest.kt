@@ -5,6 +5,7 @@ import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AudioFadeEffect
 import app.clapchat.shared.model.ColorEffect
 import app.clapchat.shared.model.Crop
+import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.FilterEffect
 import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.Keyframe
@@ -70,6 +71,32 @@ class OccMappingTest {
         // x follows the scale so the crop stays centred.
         val x = k["x"]!!.jsonArray.map { it.jsonObject["value"]!!.jsonPrimitive.double }
         assertEquals(2.0, x[1] / x[0], 1e-3)
+    }
+
+    @Test fun CC_AI_09_rotationAndEasingReachTheRenderer() {
+        val keys = listOf(
+            KeyframeTrack(AnimatedProperty.Rotation, listOf(Keyframe(0, 0.0, Easing.EaseIn), Keyframe(1_000_000, 90.0))),
+            KeyframeTrack(AnimatedProperty.Opacity, listOf(Keyframe(0, 1.0, Easing.EaseOut), Keyframe(1_000_000, 0.25))),
+        )
+        val k = buildJsonObject { m.visual(this, Transform(), null, keys, wide, 2_000_000, 1.0, emptyList(), contain = true) }["keyframes"]!!.jsonObject
+        val rot = k["rotation"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf(0.0, 90.0), rot.map { it["value"]!!.jsonPrimitive.double })
+        assertEquals("easeIn", rot[0]["easing"]!!.jsonPrimitive.content)
+        assertEquals("easeOut", k["opacity"]!!.jsonArray[0].jsonObject["easing"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun CC_AI_09_textKeyframesAreSentRelativeToItsFontSize() {
+        val keys = listOf(
+            KeyframeTrack(AnimatedProperty.Scale, listOf(Keyframe(0, 2.0, Easing.EaseInOut), Keyframe(1_000_000, 4.0))),
+            KeyframeTrack(AnimatedProperty.X, listOf(Keyframe(0, 0.5), Keyframe(1_000_000, 0.75))),
+            KeyframeTrack(AnimatedProperty.Rotation, listOf(Keyframe(500_000, 30.0))),
+        )
+        val k = buildJsonObject { m.textKeyframes(this, Transform(scale = 2.0), keys) }["keyframes"]!!.jsonObject
+        assertEquals(listOf(1.0, 2.0), k["scale"]!!.jsonArray.map { it.jsonObject["value"]!!.jsonPrimitive.double }, "the base scale is in the font size")
+        assertEquals("easeInOut", k["scale"]!!.jsonArray[0].jsonObject["easing"]!!.jsonPrimitive.content)
+        assertEquals(listOf(0.0, 25.0), k["x"]!!.jsonArray.map { it.jsonObject["value"]!!.jsonPrimitive.double })
+        assertEquals(15, k["rotation"]!!.jsonArray[0].jsonObject["frame"]!!.jsonPrimitive.double.toInt())
+        assertTrue(buildJsonObject { m.textKeyframes(this, Transform(), emptyList()) }.isEmpty())
     }
 
     @Test fun CC_AUDIO_07_audioFadeBecomesVolumeKeyframes() {

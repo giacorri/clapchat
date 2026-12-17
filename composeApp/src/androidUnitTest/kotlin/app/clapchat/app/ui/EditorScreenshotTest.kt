@@ -99,6 +99,30 @@ class EditorScreenshotTest {
     @Test fun panelTransition() = clipPanel("Transition", "panel_transition")
     @Test fun panelSlowMotion() = clipPanel("Slow-mo", "panel_slowmo", paired = true)
 
+    /**
+     * The first clip selected with three keyframes, the playhead walked onto the last by the arrows: the diamonds
+     * on its tile (the one under the playhead lit) and the crossfade into the next clip over the stretch it takes.
+     */
+    @Test fun timelineKeyframesAndTransition() {
+        var p = Fixtures.threeClips()
+        val first = app.clapchat.shared.model.TimelineOps.clips(p)[0].id
+        listOf(1_500_000L, 2_500_000L, 3_500_000L).forEach { p = app.clapchat.shared.model.TimelineOps.toggleKeyframe(p, first, it) }
+        p = app.clapchat.shared.model.TimelineOps.setTransition(p, first, app.clapchat.shared.model.TransitionKind.Crossfade, 1_000_000)
+        val robot = EditorRobot(rule, FakePlatform(), p.id)
+        robot.open(p)
+        robot.tapClipAt(1 * SECOND)
+        repeat(3) { rule.onNodeWithContentDescription("Next keyframe").performClick() }
+        shot("timeline_keyframes")
+    }
+
+    @Test fun panelKeyframe() {
+        val robot = editor()
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithContentDescription("Add keyframe").performClick()
+        robot.tool("Keyframe")
+        shot("panel_keyframe")
+    }
+
     private fun textPanel(tab: String, name: String, then: () -> Unit = {}) {
         editor().tool("Text")
         rule.onNodeWithText(tab).performClick()

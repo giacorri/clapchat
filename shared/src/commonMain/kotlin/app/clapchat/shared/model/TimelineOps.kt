@@ -249,31 +249,19 @@ object TimelineOps {
     }
 
     /**
-     * Sets the look of a visual item at item-local [localUs] from the preview's gestures: a property
-     * that has keyframes gets a keyframe there, as in a good mobile video editor; any other property
-     * changes the item's own transform.
+     * Sets the look of a visual item at item-local [localUs] from the preview's gestures. An item with diamonds
+     * gets one there (the one under the playhead changes, between two a new one appears), as in a good mobile
+     * video editor; an item without changes its own transform.
      */
     fun transformAt(p: Project, itemId: String, localUs: Long, change: (Transform) -> Transform): Project {
-        val (base, keys) = when (val item = item(p, itemId)) {
-            is Clip -> item.transform to item.keyframes
-            is OverlayItem -> item.transform to item.keyframes
-            is TextItem -> item.transform to item.keyframes
-            else -> return p
-        }
+        val (base, keys) = look(item(p, itemId)) ?: return p
+        if (keyframeTimes(keys).isEmpty()) return setTransform(p, itemId) { change(it) }
         val next = change(transformAt(base, keys, localUs))
-        val animated = keys.map { it.property }.toSet()
-        var out = setTransform(p, itemId) { t ->
-            t.copy(
-                x = if (AnimatedProperty.X in animated) t.x else next.x,
-                y = if (AnimatedProperty.Y in animated) t.y else next.y,
-                scale = if (AnimatedProperty.Scale in animated) t.scale else next.scale,
-                rotation = if (AnimatedProperty.Rotation in animated) t.rotation else next.rotation,
-            )
-        }
-        listOf(AnimatedProperty.X to next.x, AnimatedProperty.Y to next.y, AnimatedProperty.Scale to next.scale, AnimatedProperty.Rotation to next.rotation)
-            .filter { it.first in animated }
-            .forEach { (prop, v) -> out = setKeyframe(out, itemId, prop, localUs, v) }
-        return out
+        val values = mapOf(AnimatedProperty.X to next.x, AnimatedProperty.Y to next.y, AnimatedProperty.Scale to next.scale,
+            AnimatedProperty.Rotation to next.rotation, AnimatedProperty.Opacity to next.opacity)
+        // A new diamond between two takes the curve of the one before it, so the motion keeps its feel.
+        val easing = easingAt(keys, localUs) ?: keyframeTimes(keys).lastOrNull { it <= localUs }?.let { easingAt(keys, it) } ?: Easing.EaseInOut
+        return pasteKeyframe(p, itemId, localUs, values, easing)
     }
 
     /** Rotates by a quarter turn clockwise, as the Rotate button does. */
@@ -325,13 +313,7 @@ object TimelineOps {
         val i = ks.indexOfLast { it.atUs <= atUs }
         val a = ks[i]; val b = ks[i + 1]
         val t = (atUs - a.atUs).toDouble() / (b.atUs - a.atUs)
-        val e = when (a.easing) {
-            Easing.Linear -> t
-            Easing.EaseIn -> t * t
-            Easing.EaseOut -> 1 - (1 - t) * (1 - t)
-            Easing.EaseInOut -> if (t < 0.5) 2 * t * t else 1 - 2 * (1 - t) * (1 - t)
-        }
-        return a.value + (b.value - a.value) * e
+        return a.value + (b.value - a.value) * KeyframeCurves.ease(t, a.easing)
     }
 
     /** The transform of an item at item-local [atUs], keyframes applied. */
@@ -344,6 +326,100 @@ object TimelineOps {
     )
 
     const val KEYFRAME_SNAP_US = 100_000L
+
+    /** The properties a diamond keys: the whole look of the item at that instant. */
+    val KEYED = listOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale, AnimatedProperty.Rotation, AnimatedProperty.Opacity)
+
+    /** Transform and keyframes of a visual item (clip, overlay, text); null for anything else. */
+    fun look(item: Item?): Pair<Transform, List<KeyframeTrack>>? = when (item) {
+        is Clip -> item.transform to item.keyframes
+        is OverlayItem -> item.transform to item.keyframes
+        is TextItem -> item.transform to item.keyframes
+        else -> null
+    }
+
+    /** Where a visual item starts on the timeline and how long it lasts; null for anything else. */
+    fun span(p: Project, itemId: String): Pair<Long, Long>? = when (val item = item(p, itemId)) {
+        is Clip -> clipStartUs(p, itemId)?.let { it to item.durationUs }
+        is OverlayItem -> item.startUs to item.durationUs
+        is TextItem -> item.startUs to item.durationUs
+        else -> null
+    }
+
+    /** The item-local times that hold a keyframe of any property, each once, in order: the diamonds. */
+    fun keyframeTimes(keyframes: List<KeyframeTrack>): List<Long> {
+        val all = keyframes.flatMap { t -> t.keyframes.map { it.atUs } }.sorted()
+        // Keys of different properties set by one tap land on the same time; close ones read as one diamond.
+        return all.fold(mutableListOf()) { out, at -> if (out.isEmpty() || at - out.last() >= KEYFRAME_SNAP_US) out += at; out }
+    }
+
+    /** The diamond within [KEYFRAME_SNAP_US] of item-local [atUs], if any. */
+    fun keyframeNear(keyframes: List<KeyframeTrack>, atUs: Long): Long? =
+        keyframeTimes(keyframes).filter { abs(it - atUs) < KEYFRAME_SNAP_US }.minByOrNull { abs(it - atUs) }
+
+    /** The next diamond after item-local [atUs] (or the one before, when not [forward]); a diamond at [atUs] is skipped. */
+    fun neighbourKeyframe(keyframes: List<KeyframeTrack>, atUs: Long, forward: Boolean): Long? {
+        val times = keyframeTimes(keyframes)
+        return if (forward) times.firstOrNull { it - atUs >= KEYFRAME_SNAP_US } else times.lastOrNull { atUs - it >= KEYFRAME_SNAP_US }
+    }
+
+    /** The easing of the diamond at [atUs]: the curve that leaves it towards the next one. */
+    fun easingAt(keyframes: List<KeyframeTrack>, atUs: Long): Easing? =
+        keyframes.flatMap { it.keyframes }.firstOrNull { abs(it.atUs - atUs) < KEYFRAME_SNAP_US }?.easing
+
+    /**
+     * The diamond button: with a diamond at item-local [localUs] it removes it; anywhere else it keys the whole
+     * look the item has there (position, zoom, rotation, opacity), leaving towards the next one with [easing].
+     */
+    fun toggleKeyframe(p: Project, itemId: String, localUs: Long, easing: Easing = Easing.EaseInOut): Project {
+        val (base, keys) = look(item(p, itemId)) ?: return p
+        if (keyframeNear(keys, localUs) != null) return removeKeyframesAt(p, itemId, localUs)
+        return pasteKeyframe(p, itemId, localUs, valuesAt(base, keys, localUs), easing)
+    }
+
+    /** The look at item-local [atUs] as one value per keyed property, e.g. to copy a diamond. */
+    fun valuesAt(base: Transform, keyframes: List<KeyframeTrack>, atUs: Long): Map<AnimatedProperty, Double> {
+        val t = transformAt(base, keyframes, atUs)
+        return mapOf(AnimatedProperty.X to t.x, AnimatedProperty.Y to t.y, AnimatedProperty.Scale to t.scale,
+            AnimatedProperty.Rotation to t.rotation, AnimatedProperty.Opacity to t.opacity)
+    }
+
+    /** Keys [values] at item-local [atUs], replacing a diamond already there. */
+    fun pasteKeyframe(p: Project, itemId: String, atUs: Long, values: Map<AnimatedProperty, Double>, easing: Easing = Easing.EaseInOut): Project {
+        var out = p
+        val at = keyframeNear(look(item(p, itemId))?.second.orEmpty(), atUs) ?: atUs
+        values.forEach { (prop, v) -> out = setKeyframe(out, itemId, prop, at, clampValue(prop, v), easing) }
+        return out
+    }
+
+    /** Sets the curve that leaves the diamond at item-local [atUs], on every property it keys. */
+    fun setEasingAt(p: Project, itemId: String, atUs: Long, easing: Easing): Project = mapKeyframes(p, itemId) { tracks, _ ->
+        tracks.map { t -> t.copy(keyframes = t.keyframes.map { if (abs(it.atUs - atUs) < KEYFRAME_SNAP_US) it.copy(easing = easing) else it }) }
+    }
+
+    /**
+     * A slow zoom over the whole item (the "Ken Burns" look of a photo): its current look at the start, the same
+     * framing zoomed in by [zoom] at the end, at a steady pace. Other diamonds of position and zoom give way to it.
+     */
+    fun slowZoom(p: Project, itemId: String, zoom: Double = SLOW_ZOOM): Project {
+        val (base, keys) = look(item(p, itemId)) ?: return p
+        val length = span(p, itemId)?.second ?: return p
+        val start = valuesAt(base, keys, 0)
+        val end = start + (AnimatedProperty.Scale to start.getValue(AnimatedProperty.Scale) * zoom)
+        var out = mapKeyframes(p, itemId) { _, _ -> emptyList() }
+        out = pasteKeyframe(out, itemId, 0, start, Easing.Linear)
+        return pasteKeyframe(out, itemId, length, end, Easing.Linear)
+    }
+
+    const val SLOW_ZOOM = 1.25
+
+    private fun clampValue(prop: AnimatedProperty, v: Double) = when (prop) {
+        AnimatedProperty.X, AnimatedProperty.Y -> v.coerceIn(-2.0, 3.0)
+        AnimatedProperty.Scale -> v.coerceIn(0.05, 16.0)
+        AnimatedProperty.Opacity -> v.coerceIn(0.0, 1.0)
+        AnimatedProperty.Volume -> v.coerceIn(0.0, Limits.MAX_VOLUME)
+        AnimatedProperty.Rotation -> v
+    }
 
     // --- overlays (picture in picture) -------------------------------------------------------
 

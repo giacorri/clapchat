@@ -83,7 +83,7 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion }
+enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion, Keyframe }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -226,8 +226,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             override fun move(from: Int, to: Int) = model.edit { TimelineOps.moveClip(it, from, to) }
             override fun transitionTap(clipId: String) { transitionClip = clipId; open(Sheet.Transition) }
             override fun addMusic() = pickMusic(app, model)
+            override fun keyframeTap(us: Long) { player.pause(); playhead = us; player.seekTo(us) }
+            override fun keyframeHold(us: Long) { keyframeTap(us); open(Sheet.Keyframe) }
         }
     }
+    val keyframes = keyframeTarget(p, state.selectedId, playhead)
+    val seek: (Long) -> Unit = { us -> actions.keyframeTap(us) }
 
     val previewArea: @Composable (Modifier) -> Unit = { modifier ->
         // Cropping works on the whole source picture, with handles, in the preview's own space.
@@ -245,7 +249,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                         shown, playhead, state.selectedId, player, images, transitionEffect(p, playhead),
                         onTransform = { id, localUs, change -> model.editTransform(id, localUs, change) },
                         onGestureEnd = { model.endGesture() },
-                        onTextTransform = { id, localUs, change -> model.edit("xf:$id") { pr -> TimelineOps.transformAt(pr, id, localUs, change) } },
+                        onTextTransform = { id, localUs, change -> model.editTransform(id, localUs, change) },
                         onSelectText = { id -> model.select(id) },
                         onEditText = { id -> model.select(id); open(Sheet.Text) },
                     )
@@ -284,6 +288,8 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             ReplayTimecode(replay, playhead, if (replay.running) shownTotal else total, Modifier.align(Alignment.CenterStart))
+            // The diamond stays within reach while a picture or a text is selected on the timeline (its panel has its own).
+            if (keyframes != null && !sheet.isPanel() && !replay.running) KeyframeControls(keyframes, model, seek, Modifier.align(Alignment.CenterEnd))
             PressScale({ if (playing) player.pause() else { if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->
                 Box(m.size(48.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
                     AnimatedContent(playing, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "play") { pl ->
@@ -307,6 +313,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     app = app, model = model, project = p, clip = selectedClip, overlay = selectedOverlay,
                     text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
                     transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } },
+                    keyframes = keyframes, onSeek = seek,
                     modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
                 )
             } else Column {
@@ -406,9 +413,7 @@ private fun ToolRow(
                         enabled = TimelineOps.clips(p).lastOrNull()?.id != c.id)
                     ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })
                     ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { open(Sheet.Crop) })
-                    val local = (TimelineOps.clipAt(p, playhead)?.takeIf { it.first.id == c.id }?.second) ?: 0L
-                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(c.id, local) },
-                        active = c.keyframes.any { k -> k.keyframes.any { kotlin.math.abs(it.atUs - local) < TimelineOps.KEYFRAME_SNAP_US } })
+                    KeyframeTool(p, c.id, playhead) { open(Sheet.Keyframe) }
                     val video = model.mediaKind(c.assetId) == MediaKind.Video
                     if (ToolKind.Reverse in tools && video) ToolButton(Icons.Reverse, stringResource(Res.string.tool_reverse), { model.runTool(ToolRequest(ToolKind.Reverse, clipId = c.id)) })
                     if (ToolKind.Freeze in tools && video) ToolButton(Icons.Freeze, stringResource(Res.string.tool_freeze), { model.runTool(ToolRequest(ToolKind.Freeze, clipId = c.id, atUs = playhead)) })
@@ -421,14 +426,14 @@ private fun ToolRow(
                 4 -> selectedOverlay?.let { o ->
                     ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })
                     ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { open(Sheet.Crop) })
-                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(o.id, playhead - o.startUs) })
+                    KeyframeTool(p, o.id, playhead) { open(Sheet.Keyframe) }
                     if (model.mediaKind(o.assetId) == MediaKind.Video) ToolButton(if (o.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, o.id) } })
                 }
                 2 -> (selectedText ?: selectedCaption)?.let { t ->
                     ToolButton(Icons.Text, stringResource(Res.string.tool_edit), { open(Sheet.Text) })
                     if (selectedCaption != null) ToolButton(Icons.Captions, stringResource(Res.string.tool_captions), { open(Sheet.Captions) })
-                    ToolButton(Icons.Keyframe, stringResource(Res.string.tool_keyframe), { model.toggleKeyframe(t.id, playhead - t.startUs) })
+                    KeyframeTool(p, t.id, playhead) { open(Sheet.Keyframe) }
                     ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { pr -> TimelineOps.addText(pr, t.text, t.startUs + t.durationUs) } })
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, t.id) } })
                 }
@@ -455,6 +460,13 @@ private fun ToolRow(
             }
         }
     }
+}
+
+/** Opens the keyframe panel; lit while the playhead is on one of the item's diamonds. */
+@Composable
+private fun KeyframeTool(p: Project, itemId: String, playhead: Long, onClick: () -> Unit) {
+    val on = keyframeTarget(p, itemId, playhead)?.current != null
+    ToolButton(if (on) Icons.KeyframeOn else Icons.Keyframe, stringResource(Res.string.tool_keyframe), onClick, active = on)
 }
 
 /** The way out of the selection's tools: a round chevron, 48 dp to touch. */
