@@ -105,8 +105,8 @@ fun ChatPanel(app: AppModel, projectId: String, onReplay: (turnId: String) -> Un
 
     Column(modifier.fillMaxWidth().imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(Palette.accent.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Chat, null, tint = Palette.accent, modifier = Modifier.size(20.dp))
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Palette.surface), contentAlignment = Alignment.Center) {
+                AgentAvatar(size = 28.dp, working = ui.live != null, asleep = ui.status?.ready == false)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -119,6 +119,7 @@ fun ChatPanel(app: AppModel, projectId: String, onReplay: (turnId: String) -> Un
         val status = ui.status
         when {
             status == null && !ui.offline -> Text(stringResource(Res.string.chat_connecting), style = Type.caption, modifier = Modifier.padding(vertical = 12.dp))
+            status == null && ui.lines.isEmpty() -> EmptyArt(Art.Offline, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), width = 150.dp)
             status != null && !status.ready && ui.lines.isEmpty() -> NotSetUp(status.detail, "${settings.url}/mcp")
             ui.lines.isEmpty() && ui.live == null -> Suggestions(enabled = !ui.busy) { chat.send(it) }
             else -> Messages(ui, onReplay)
@@ -137,11 +138,9 @@ fun ChatPanel(app: AppModel, projectId: String, onReplay: (turnId: String) -> Un
 @Composable
 private fun NotSetUp(detail: String, mcpUrl: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.surface).padding(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Server, null, tint = Palette.warning, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(Res.string.chat_not_set_up), style = Type.label)
-        }
+        EmptyArt(Art.NotSetUp, Modifier.align(Alignment.CenterHorizontally), width = 140.dp)
+        Spacer(Modifier.height(8.dp))
+        Text(stringResource(Res.string.chat_not_set_up), style = Type.label)
         Spacer(Modifier.height(6.dp))
         Text(detail, style = Type.caption.copy(color = Palette.text))
         Spacer(Modifier.height(10.dp))
@@ -155,16 +154,27 @@ private fun NotSetUp(detail: String, mcpUrl: String) {
 @Composable
 private fun Suggestions(enabled: Boolean, onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
+        EmptyArt(Art.ChatEmpty, Modifier.align(Alignment.CenterHorizontally), width = 132.dp)
+        Spacer(Modifier.height(8.dp))
         Text(stringResource(Res.string.chat_hint), style = Type.caption)
         Spacer(Modifier.height(12.dp))
         Text(stringResource(Res.string.chat_try), style = Type.label.copy(color = Palette.textSecondary))
         Spacer(Modifier.height(6.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Res.string.chat_suggest_speed, Res.string.chat_suggest_crossfade, Res.string.chat_suggest_title).forEach { res ->
+            // Each request shows the tool it would use, so the chips read at a glance.
+            listOf(
+                Res.string.chat_suggest_speed to Icons.Speed,
+                Res.string.chat_suggest_crossfade to Icons.Transition,
+                Res.string.chat_suggest_title to Icons.Text,
+            ).forEach { (res, icon) ->
                 val text = stringResource(res)
                 PressScale({ onPick(text) }, enabled = enabled) { m ->
-                    Text(text, style = Type.caption.copy(color = Palette.text),
-                        modifier = m.clip(RoundedCornerShape(12.dp)).background(Palette.control).padding(horizontal = 12.dp, vertical = 9.dp))
+                    Row(m.clip(RoundedCornerShape(12.dp)).background(Palette.control).padding(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icon, null, tint = Palette.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(text, style = Type.caption.copy(color = Palette.text))
+                    }
                 }
             }
         }
@@ -179,9 +189,19 @@ private fun Messages(ui: ChatUi, onReplay: (String) -> Unit) {
     LaunchedEffect(count, ui.live?.text?.length) { if (count > 0) list.animateScrollToItem(count - 1) }
     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp).testTag(ChatTags.LIST), state = list, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(ui.lines, key = { it.id }) { line ->
-            Box(Modifier.animateItem()) { if (line.role == ChatRole.User) UserLine(line) else AgentLine(line, onReplay) }
+            Box(Modifier.animateItem()) { if (line.role == ChatRole.User) UserLine(line) else WithAvatar { AgentLine(line, onReplay) } }
         }
-        ui.live?.let { live -> item(key = "live") { Box(Modifier.animateItem()) { LiveLine(live, ui.doing) } } }
+        ui.live?.let { live -> item(key = "live") { Box(Modifier.animateItem()) { WithAvatar(working = true) { LiveLine(live, ui.doing) } } } }
+    }
+}
+
+/** The agent's face at the foot of its bubble, like a sender in a chat; it bobs while the answer is written. */
+@Composable
+private fun WithAvatar(working: Boolean = false, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+        AgentAvatar(Modifier.padding(bottom = 2.dp), size = 24.dp, working = working)
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) { content() }
     }
 }
 

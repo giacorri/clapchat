@@ -273,8 +273,8 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             AgentReplayChip(replay, { agentPrefix.replace("%s", it) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         } else state.agent?.let { a ->
             val text = stringResource(Res.string.agent_summary, a.label) + if (a.keptYours) " · " + stringResource(Res.string.agent_kept_yours) else ""
-            Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag(TestTags.AGENT_CHIP), color = Palette.accent, icon = Icons.Chat,
-                action = stringResource(Res.string.undo), onAction = { model.undoAgentTurn() })
+            Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag(TestTags.AGENT_CHIP), color = Palette.accent, icon = Art.AgentFace,
+                iconTint = Color.Unspecified, action = stringResource(Res.string.undo), onAction = { model.undoAgentTurn() })
             // The summary stays for its 4 s after the replay, with the timeline live underneath (§2.1).
             LaunchedEffect(a) { kotlinx.coroutines.delay(AGENT_CHIP_MS); model.clearAgent(a) }
         }
@@ -438,7 +438,7 @@ private fun ToolRow(
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, m.id) } })
                 }
                 else -> {
-                    ToolButton(Icons.Chat, stringResource(Res.string.tool_chat), { open(Sheet.Chat) })
+                    ToolButton(Icons.Agent, stringResource(Res.string.tool_chat), { open(Sheet.Chat) })
                     ToolButton(Icons.Plus, stringResource(Res.string.add_media), {
                         app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, TimelineOps.clipAt(p, playhead)?.first?.id) }
                     })

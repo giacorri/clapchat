@@ -36,7 +36,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -184,7 +186,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onUnpaired: () -> Unit) 
             Text(stringResource(Res.string.settings_title), style = Type.title)
         }
         Spacer(Modifier.height(16.dp))
-        Section(stringResource(Res.string.settings_server)) {
+        Section(stringResource(Res.string.settings_server), Icons.Server) {
             val reach by model.reach.collectAsState()
             ConnectionDot(reach)
             Spacer(Modifier.height(8.dp))
@@ -196,7 +198,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onUnpaired: () -> Unit) 
             Spacer(Modifier.height(8.dp))
             SecondaryButton(stringResource(Res.string.settings_check), icon = Icons.Server, modifier = Modifier.fillMaxWidth(), onClick = { model.reconnect() })
         }
-        Section(stringResource(Res.string.settings_backend)) {
+        Section(stringResource(Res.string.settings_backend), Icons.Reel) {
             val b = info?.backend
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(if (b?.ready == true) Palette.success else Palette.warning))
@@ -204,10 +206,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onUnpaired: () -> Unit) 
                 Text(b?.detail ?: "…", style = Type.body)
             }
         }
-        Section(stringResource(Res.string.settings_mcp)) {
+        Section(stringResource(Res.string.settings_mcp), Icons.Plug) {
             Text(settings.url + (info?.mcpPath ?: "/mcp"), style = Type.timecode)
         }
-        Section(stringResource(Res.string.settings_agent)) {
+        Section(stringResource(Res.string.settings_agent), Icons.Agent) {
             val show by model.showAgentActions.collectAsState()
             ToggleRow(stringResource(Res.string.settings_show_agent), show, { model.setShowAgentActions(it) }, Modifier.fillMaxWidth())
             Text(stringResource(Res.string.settings_show_agent_hint), style = Type.caption)
@@ -222,13 +224,19 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onUnpaired: () -> Unit) 
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+private fun Section(title: String, icon: ImageVector, content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(16.dp)).background(Palette.surface)
             .border(1.dp, Palette.border, RoundedCornerShape(16.dp)).padding(16.dp),
     ) {
-        Text(title, style = Type.caption)
-        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(Palette.accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = Palette.accent, modifier = Modifier.size(18.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(title, style = Type.caption)
+        }
+        Spacer(Modifier.height(10.dp))
         content()
     }
 }

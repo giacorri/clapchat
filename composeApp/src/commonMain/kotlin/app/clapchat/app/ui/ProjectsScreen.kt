@@ -2,7 +2,6 @@ package app.clapchat.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -48,10 +47,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.clapchat.app.AppModel
@@ -100,9 +99,12 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
                     IconButton(Icons.Settings, stringResource(Res.string.settings_title), onSettings)
                 }
             }
-            error?.let { e -> item(span = { GridItemSpan(2) }) { Banner(e, action = stringResource(Res.string.retry), onAction = { model.refreshProjects() }) } }
             val list = projects
+            // With nothing to show, the problem is the whole screen: a picture and Retry instead of a banner on emptiness.
+            val unreachable = error != null && list != null && list.isEmpty() && undoable == null
+            if (!unreachable) error?.let { e -> item(span = { GridItemSpan(2) }) { Banner(e, action = stringResource(Res.string.retry), onAction = { model.refreshProjects() }) } }
             when {
+                unreachable -> item(span = { GridItemSpan(2) }) { Unreachable(error.orEmpty()) { model.refreshProjects() } }
                 list == null -> items(4) { Column { Skeleton(Modifier.fillMaxWidth().aspectRatio(0.8f)); Spacer(Modifier.height(8.dp)); Skeleton(Modifier.width(90.dp).height(14.dp)) } }
                 list.isEmpty() && undoable == null -> item(span = { GridItemSpan(2) }) { EmptyState() }
                 else -> itemsIndexed(list.filterNot { it.id == undoable?.first?.id }, key = { _, it -> it.id }) { i, p ->
@@ -158,14 +160,22 @@ private fun placeholder(s: ProjectSummary) = Project(id = s.id, name = s.name, c
 @Composable
 private fun EmptyState() {
     Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        val scale by animateFloatAsState(1f, Motion.bouncy(), label = "empty")
-        Box(Modifier.size(84.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(26.dp)).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
-            Icon(Icons.Film, null, tint = Palette.accent, modifier = Modifier.size(40.dp))
-        }
-        Spacer(Modifier.height(16.dp))
+        EmptyArt(Art.NoProjects, width = 200.dp)
+        Spacer(Modifier.height(12.dp))
         Text(stringResource(Res.string.projects_empty_title), style = Type.heading)
         Spacer(Modifier.height(4.dp))
         Text(stringResource(Res.string.projects_empty_body), style = Type.caption)
+    }
+}
+
+@Composable
+private fun Unreachable(message: String, onRetry: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 64.dp, start = 16.dp, end = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        EmptyArt(Art.Offline, width = 200.dp)
+        Spacer(Modifier.height(12.dp))
+        Text(message, style = Type.body.copy(color = Palette.textSecondary), textAlign = TextAlign.Center)
+        Spacer(Modifier.height(16.dp))
+        SecondaryButton(stringResource(Res.string.retry), onRetry, icon = Icons.Replay)
     }
 }
 

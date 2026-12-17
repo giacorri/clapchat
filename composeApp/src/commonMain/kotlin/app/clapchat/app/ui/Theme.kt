@@ -32,6 +32,10 @@ object Palette {
     val success = Color(0xFF4CAF50)
     val warning = Color(0xFFFFB300)
     val danger = Color(0xFFFF4D4D)
+    /** The app icon's orange: only on the agent's clapper and small touches in pictures, never on controls. */
+    val brand = Color(0xFFDC7036)
+    /** The agent's slate: the warm white of the app icon. */
+    val agentSlate = Color(0xFFF3EEE7)
     /** Tints that tell the timeline lanes apart. */
     val textLane = Color(0xFFB388FF)
     val musicLane = Color(0xFF69F0AE)

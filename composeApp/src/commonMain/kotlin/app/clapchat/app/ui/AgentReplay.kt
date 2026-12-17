@@ -247,7 +247,7 @@ fun AgentReplayChip(state: AgentReplayState, prefix: (String) -> String, modifie
             .clickable { state.skip() }.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Chat, null, tint = Palette.accent, modifier = Modifier.size(18.dp))
+        AgentAvatar(size = 18.dp, working = true)
         Spacer(Modifier.width(10.dp))
         // Each beat's label rolls up over the last in 150 ms, drawn in the layer so no frame recomposes.
         Box(Modifier.weight(1f).clipToBounds()) {

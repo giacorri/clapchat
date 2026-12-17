@@ -1,82 +1,184 @@
 package app.clapchat.app.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * The app's own icon set: 24 px grid, one 2 px stroke, rounded caps and joins (docs/STYLE.md).
- * Each icon is one or more SVG paths; filled shapes are marked with a leading "F".
+ * The app's own icon set (docs/STYLE.md): 24 px grid, one 1.8 px stroke with round caps and joins, corners
+ * rounded at 2–2.5 px, and one soft second tone on the part that carries the meaning (the body of a speaker,
+ * the clip that stays, the bubble of a chat). Everything is drawn in white and takes the tint of the
+ * [androidx.compose.material3.Icon] that shows it; the soft tone keeps its alpha under the tint.
+ *
+ * A path is stroked unless it starts with "F" (solid fill) or "S" (soft fill, even-odd so holes stay open).
  */
 object Icons {
-    private fun icon(name: String, vararg paths: String): ImageVector {
+    private const val STROKE = 1.8f
+    private const val SOFT = 0.24f
+
+    internal fun icon(name: String, vararg paths: String): ImageVector {
         val b = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
-        for (p in paths) {
-            if (p.startsWith("F")) b.addPath(addPathNodes(p.drop(1)), fill = SolidColor(Color.White))
-            else b.addPath(
-                addPathNodes(p), stroke = SolidColor(Color.White), strokeLineWidth = 2f,
+        for (p in paths) when {
+            p.startsWith("F") -> b.addPath(addPathNodes(p.drop(1)), fill = SolidColor(Color.White))
+            p.startsWith("S") -> b.addPath(
+                addPathNodes(p.drop(1)), pathFillType = PathFillType.EvenOdd, fill = SolidColor(Color.White), fillAlpha = SOFT,
+            )
+            else -> b.addPath(
+                addPathNodes(p), stroke = SolidColor(Color.White), strokeLineWidth = STROKE,
                 strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
             )
         }
         return b.build()
     }
 
+    /** A rounded rectangle as path data. */
+    internal fun rr(x: Float, y: Float, w: Float, h: Float, r: Float): String =
+        "M${x + r} ${y}h${w - 2 * r}a$r $r 0 0 1 $r ${r}v${h - 2 * r}a$r $r 0 0 1 -$r ${r}h-${w - 2 * r}a$r $r 0 0 1 -$r -${r}v-${h - 2 * r}a$r $r 0 0 1 $r -${r}z"
+
+    /** A circle as path data. */
+    internal fun circle(cx: Float, cy: Float, r: Float): String =
+        "M${cx - r} ${cy}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 -${2 * r} 0z"
+
+    /** A gear of [teeth] flat-topped teeth: our own outline, not a copy of a stock cog. */
+    private fun gear(cx: Float, cy: Float, outer: Float, inner: Float, teeth: Int): String {
+        val sb = StringBuilder()
+        val period = 2 * PI / teeth
+        fun pt(r: Float, a: Double) = "${(cx + r * cos(a)).r2()} ${(cy + r * sin(a)).r2()}"
+        for (i in 0 until teeth) {
+            val a = i * period - PI / 2
+            val baseHalf = period * 0.25
+            val topHalf = period * 0.16
+            sb.append(if (i == 0) "M" else "L").append(pt(inner, a - baseHalf))
+            sb.append("L").append(pt(outer, a - topHalf))
+            sb.append("A$outer $outer 0 0 1 ").append(pt(outer, a + topHalf))
+            sb.append("L").append(pt(inner, a + baseHalf))
+            sb.append("A$inner $inner 0 0 1 ").append(pt(inner, a + period - baseHalf))
+        }
+        return sb.append("z").toString()
+    }
+
+    private fun Double.r2() = kotlin.math.round(this * 100) / 100
+
     val Play = icon("play", "FM8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z")
-    val Pause = icon("pause", "FM7 5h3v14H7zM14 5h3v14h-3z")
+    val Pause = icon("pause", "F" + rr(6.5f, 5f, 4f, 14f, 1.6f), "F" + rr(13.5f, 5f, 4f, 14f, 1.6f))
     val Back = icon("back", "M15 5l-7 7 7 7")
-    val Close = icon("close", "M6 6l12 12M18 6L6 18")
+    val Close = icon("close", "M6.5 6.5l11 11M17.5 6.5l-11 11")
     val Plus = icon("plus", "M12 5v14M5 12h14")
     val Check = icon("check", "M5 12.5l4.5 4.5L19 7.5")
-    val Undo = icon("undo", "M9 7L5 11l4 4", "M5 11h9a5 5 0 0 1 0 10h-2")
-    val Redo = icon("redo", "M15 7l4 4-4 4", "M19 11h-9a5 5 0 0 0 0 10h2")
-    val Split = icon("split", "M12 3v18", "M8 7H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h3M16 7h3a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-3")
-    val Delete = icon("delete", "M4 7h16M10 11v6M14 11v6", "M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3")
-    val Duplicate = icon("duplicate", "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1")
-    val Speed = icon("speed", "M4.5 17a8.5 8.5 0 1 1 15 0", "M12 13l4-5")
-    val Volume = icon("volume", "M4 9h4l5-4v14l-5-4H4z", "M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12")
-    val Mute = icon("mute", "M4 9h4l5-4v14l-5-4H4z", "M17 9l5 6M22 9l-5 6")
-    val Text = icon("text", "M5 6V4h14v2M12 4v16M9 20h6")
-    val Music = icon("music", "M9 18V5l11-2v13", "M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z")
-    /** Two frames meeting at a cut: never a diamond, which is [Keyframe]. */
-    val Transition = icon("transition", "M3 6l9 6-9 6z", "M21 6l-9 6 9 6z")
-    val Format = icon("format", "M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z")
-    val Export = icon("export", "M12 15V3M7 8l5-5 5 5", "M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5")
-    val Settings = icon("settings", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
-        "M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z")
-    val Scan = icon("scan", "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3", "M4 12h16")
-    val Server = icon("server", "M4 4h16v6H4zM4 14h16v6H4z", "M8 7h.01M8 17h.01")
-    val Chat = icon("chat", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z", "M8.5 12h.01M12 12h.01M15.5 12h.01")
-    val Film = icon("film", "M4 4h16v16H4z", "M8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4")
-    val Warning = icon("warning", "M12 4l9 16H3z", "M12 10v4M12 17h.01")
-    val Adjust = icon("adjust", "M4 7h9M17 7h3M4 17h3M11 17h9", "M15 5v4M9 15v4")
-    val Crop = icon("crop", "M6 2v14a2 2 0 0 0 2 2h14", "M2 6h14a2 2 0 0 1 2 2v14")
+    val Undo = icon("undo", "M8.5 5.5l-4 4 4 4", "M4.5 9.5h10a4.75 4.75 0 0 1 0 9.5H11")
+    val Redo = icon("redo", "M15.5 5.5l4 4-4 4", "M19.5 9.5h-10a4.75 4.75 0 0 0 0 9.5H13")
+    /** A clip cut in two by the blade, which stands a little taller than the clip. */
+    val Split = icon("split", "S" + rr(3f, 7f, 6.5f, 10f, 2f), rr(3f, 7f, 6.5f, 10f, 2f), rr(14.5f, 7f, 6.5f, 10f, 2f), "M12 3.5v17")
+    val Delete = icon("delete",
+        "SM6 6.5l.9 12.2a2 2 0 0 0 2 1.8h6.2a2 2 0 0 0 2-1.8L18 6.5z",
+        "M6 6.5l.9 12.2a2 2 0 0 0 2 1.8h6.2a2 2 0 0 0 2-1.8L18 6.5", "M4 6.5h16",
+        "M9.5 6.5V5A1.5 1.5 0 0 1 11 3.5h2A1.5 1.5 0 0 1 14.5 5v1.5", "M10 10.5v6M14 10.5v6")
+    val Duplicate = icon("duplicate",
+        "S" + rr(8.5f, 8.5f, 12f, 12f, 2.5f), rr(8.5f, 8.5f, 12f, 12f, 2.5f),
+        "M5.5 15.5H5A1.5 1.5 0 0 1 3.5 14V5A1.5 1.5 0 0 1 5 3.5h9A1.5 1.5 0 0 1 15.5 5v.5", "M14.5 12v5M12 14.5h5")
+    val Speed = icon("speed", "SM4.2 17.5a8.5 8.5 0 1 1 15.6 0z", "M4.2 17.5a8.5 8.5 0 1 1 15.6 0", "M12 14.5l4-4.5", "F" + circle(12f, 14.5f, 1.7f))
+    private const val SPEAKER = "M4 9.5A1.5 1.5 0 0 1 5.5 8H8l4.2-3.4a.8.8 0 0 1 1.3.6v13.6a.8.8 0 0 1-1.3.6L8 16H5.5A1.5 1.5 0 0 1 4 14.5z"
+    val Volume = icon("volume", "S$SPEAKER", SPEAKER, "M16.5 9a4.5 4.5 0 0 1 0 6M19 6.5a8 8 0 0 1 0 11")
+    val Mute = icon("mute", "S$SPEAKER", SPEAKER, "M17 9.5l4.5 5M21.5 9.5l-4.5 5")
+    val Text = icon("text", "M5 7.5V5h14v2.5M12 5v14M9 19h6")
+    val Music = icon("music", "M9 17.5V5.5l11-2v12",
+        "S" + circle(6.5f, 17.5f, 2.5f), circle(6.5f, 17.5f, 2.5f), "S" + circle(17.5f, 15.5f, 2.5f), circle(17.5f, 15.5f, 2.5f))
+    /** Two frames meeting at a cut, the bow tie of the app's own mark; never a diamond, which is [Keyframe]. */
+    val Transition = icon("transition", "SM4 6.5v11l7-5.5z", "M4 6.5v11l7-5.5z", "M20 6.5v11L13 12z")
+    val Format = icon("format", "S" + rr(6.5f, 3f, 11f, 18f, 2.5f), rr(6.5f, 3f, 11f, 18f, 2.5f), "M10.5 17.5h3")
+    val Export = icon("export", "M12 14.5v-11M7.5 8L12 3.5 16.5 8", "M4 13.5V18a2.5 2.5 0 0 0 2.5 2.5h11A2.5 2.5 0 0 0 20 18v-4.5")
+    private val GEAR = gear(12f, 12f, 9f, 6.6f, 8)
+    val Settings = icon("settings", "S$GEAR" + circle(12f, 12f, 2.8f), GEAR, circle(12f, 12f, 2.8f))
+    val Scan = icon("scan",
+        "M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5",
+        "M7.5 12h9")
+    val Server = icon("server", "S" + rr(4f, 4f, 16f, 7f, 2f), rr(4f, 4f, 16f, 7f, 2f), rr(4f, 13f, 16f, 7f, 2f),
+        "F" + circle(7.75f, 7.5f, 1.15f), "F" + circle(7.75f, 16.5f, 1.15f), "M11.5 7.5h5M11.5 16.5h5")
+    private const val BUBBLE = "M6 4.5h12A2.5 2.5 0 0 1 20.5 7v8a2.5 2.5 0 0 1-2.5 2.5h-6.5L7 21v-3.5H6A2.5 2.5 0 0 1 3.5 15V7A2.5 2.5 0 0 1 6 4.5z"
+    val Chat = icon("chat", "S$BUBBLE", BUBBLE,
+        "F" + circle(8.5f, 11f, 1.15f), "F" + circle(12f, 11f, 1.15f), "F" + circle(15.5f, 11f, 1.15f))
+    val Film = icon("film", "SM8 4h8v16H8z", rr(3.5f, 4f, 17f, 16f, 2.5f), "M8 4v16M16 4v16M3.5 9H8M3.5 15H8M16 9h4.5M16 15h4.5")
+    private const val TRIANGLE = "M10.27 4.6a2 2 0 0 1 3.46 0l7 12.2A2 2 0 0 1 19 19.8H5a2 2 0 0 1-1.73-3z"
+    val Warning = icon("warning", "S$TRIANGLE", TRIANGLE, "M12 9.5v4", "F" + circle(12f, 16.6f, 1.15f))
+    val Adjust = icon("adjust", "M4 7.5h8M18 7.5h2M4 16.5h2M12 16.5h8",
+        "S" + circle(15f, 7.5f, 2.5f), circle(15f, 7.5f, 2.5f), "S" + circle(9f, 16.5f, 2.5f), circle(9f, 16.5f, 2.5f))
+    val Crop = icon("crop", "SM6.5 6.5h11v11h-11z", "M6.5 2.5v13a2 2 0 0 0 2 2h13", "M2.5 6.5h13a2 2 0 0 1 2 2v13")
     val Rotate = icon("rotate", "M20 11a8 8 0 1 0-2.3 5.7", "M20 4v7h-7")
-    val Flip = icon("flip", "M12 3v18", "M9 7L4 17h5zM15 7l5 10h-5z")
-    val FlipV = icon("flipv", "M3 12h18", "M7 9L17 4v5zM7 15l10 5v-5z")
-    val Keyframe = icon("keyframe", "M12 4l6 8-6 8-6-8z")
+    /** The picture (soft) and its mirror image (outline) either side of the axis. */
+    val Flip = icon("flip", "M12 3.5v17", "SM9 7.5L4 16.5h5z", "M9 7.5L4 16.5h5z", "M15 7.5l5 9h-5z")
+    val FlipV = icon("flipv", "M3.5 12h17", "SM7.5 9l9-5v5z", "M7.5 9l9-5v5z", "M7.5 15l9 5v-5z")
+    val Keyframe = icon("keyframe", "SM12 3.5l7 8.5-7 8.5-7-8.5z", "M12 3.5l7 8.5-7 8.5-7-8.5z")
     /** Rewind: two triangles pointing back, unlike the curved arrow of [Undo]. */
-    val Reverse = icon("reverse", "M11 6v12l-8-6z", "M21 6v12l-8-6z")
-    val Freeze = icon("freeze", "M12 2v20M4.5 6.5l15 11M19.5 6.5l-15 11")
-    val Denoise = icon("denoise", "M3 12h2l2-5 3 10 3-12 3 9 2-2h3")
-    val SlowMo = icon("slowmo", "M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z", "M12 7v5l3 2")
-    val Reframe = icon("reframe", "M8 3h8v18H8z", "M3 8v8M21 8v8")
-    val Captions = icon("captions", "M3 5h18v14H3z", "M7 12h4M13 12h4M7 15h10")
-    val Silence = icon("silence", "M3 12h3M18 12h3", "M8 8v8M16 8v8M11 12h2")
-    val Overlay = icon("overlay", "M3 4h18v16H3z", "M12 12h7v6h-7z")
-    val Cloud = icon("cloud", "M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 18z")
+    val Reverse = icon("reverse", "SM11 6.5v11L4 12z", "M11 6.5v11L4 12z", "M20 6.5v11L13 12z")
+    val Freeze = icon("freeze", "M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9",
+        "M9.5 4.5L12 6l2.5-1.5M9.5 19.5L12 18l2.5 1.5", "M4 10.4l2.6-1.4L6.5 6M17.5 18l-.1-3 2.6-1.4M20 10.4L17.4 9l.1-3M6.5 18l.1-3L4 13.6")
+    /** Noise on the left settling into a calm line. */
+    val Denoise = icon("denoise", "M3 12h1.5l1.5-4.5 2.5 9 2.5-7 1.5 2.5h8.5")
+    /** A snail: slow, and a little cute. */
+    val SlowMo = icon("slowmo",
+        "S" + circle(10f, 12f, 5.5f), circle(10f, 12f, 5.5f), "M12.4 12a2.4 2.4 0 1 1-2.4-2.4",
+        "M3 17.5h14a3 3 0 0 0 3-3V10", "M20 10l-1.2-3M20 10l1.6-2.6")
+    val Reframe = icon("reframe", "S" + rr(8f, 3.5f, 8f, 17f, 2f), rr(8f, 3.5f, 8f, 17f, 2f), "M4 9.5L2.5 12 4 14.5M20 9.5l1.5 2.5-1.5 2.5")
+    val Captions = icon("captions", "S" + rr(3f, 5f, 18f, 14f, 2.5f), rr(3f, 5f, 18f, 14f, 2.5f), "M7 12h3.5M13 12h4M7 15h10")
+    /** A waveform with its quiet middle dropped. */
+    val Silence = icon("silence", "M4 10v4M7.5 7v10M16.5 7v10M20 10v4", "M10.5 12h.01M12 12h.01M13.5 12h.01")
+    val Overlay = icon("overlay", rr(3f, 4f, 18f, 16f, 2.5f), "S" + rr(11.5f, 11f, 6.5f, 5.5f, 1.5f), rr(11.5f, 11f, 6.5f, 5.5f, 1.5f))
+    private const val CLOUD = "M7.5 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18.3 10.6 4 4 0 0 1 17.5 18.5z"
+    val Cloud = icon("cloud", "S$CLOUD", CLOUD)
 
     // Save state by shape, not words: a cloud with a check, an arrow while saving, struck through when offline.
-    private const val SAVE_CLOUD = "M7 19a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.4 1.5A4 4 0 0 1 17.5 19z"
-    val Saved = icon("saved", SAVE_CLOUD, "M9.5 14.5l2 2 3.5-3.5")
-    val Saving = icon("saving", SAVE_CLOUD, "M12 17v-5M9.8 14.2l2.2-2.2 2.2 2.2")
-    val Offline = icon("offline", SAVE_CLOUD, "M3 3l18 18")
-    val Mic = icon("mic", "M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z", "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21")
+    val Saved = icon("saved", CLOUD, "M9.5 14l2 2 3.5-3.5")
+    val Saving = icon("saving", CLOUD, "M12 16.5v-5M9.8 13.7l2.2-2.2 2.2 2.2")
+    val Offline = icon("offline", CLOUD, "M3.5 3.5l17 17")
+    val Mic = icon("mic", "S" + rr(9f, 3f, 6f, 11f, 3f), rr(9f, 3f, 6f, 11f, 3f), "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6")
     val Send = icon("send", "M12 19V5M6 11l6-6 6 6")
-    val Stop = icon("stop", "FM7 6h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z")
+    val Stop = icon("stop", "F" + rr(6.5f, 6.5f, 11f, 11f, 2.5f))
     /** Play it again: a circular arrow around a small play mark. */
     val Replay = icon("replay", "M4 12a8 8 0 1 0 2.4-5.7", "M4 4v4.5h4.5", "FM10.5 9.2v5.6l4.5-2.8z")
+
+    /** Where agents plug in (the MCP endpoint). */
+    val Plug = icon("plug", "M9 3.5v4M15 3.5v4", "SM6.5 7.5h11v3a5.5 5.5 0 0 1-11 0z", "M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0z", "M12 16v4.5")
+    /** The editing backend that renders the video: a film reel. */
+    val Reel = icon("reel", "S" + circle(12f, 12f, 8.5f) + circle(12f, 7.6f, 1.9f) + circle(16.2f, 10.6f, 1.9f) +
+        circle(14.6f, 15.6f, 1.9f) + circle(9.4f, 15.6f, 1.9f) + circle(7.8f, 10.6f, 1.9f),
+        circle(12f, 12f, 8.5f), "F" + circle(12f, 12f, 1.1f))
+
+    /**
+     * The agent, as one colour: the app's clapperboard with a face. Its clapper is the bar of the app icon;
+     * its slate is the icon's chat bubble. [Art.AgentFace] is the same character in the brand colours.
+     */
+    val Agent = icon("agent",
+        "S" + AgentShape.SLATE, AgentShape.SLATE, "F" + AgentShape.CLAPPER, AgentShape.CLAPPER,
+        "F" + circle(9.6f, 14.4f, 1.25f), "F" + circle(14.4f, 14.4f, 1.25f))
+
+    /** Every icon with its name, for the icon sheet golden that keeps the set coherent. */
+    val all: List<Pair<String, ImageVector>> by lazy {
+        listOf(
+            "Play" to Play, "Pause" to Pause, "Back" to Back, "Close" to Close, "Plus" to Plus, "Check" to Check,
+            "Undo" to Undo, "Redo" to Redo, "Split" to Split, "Delete" to Delete, "Duplicate" to Duplicate, "Speed" to Speed,
+            "Volume" to Volume, "Mute" to Mute, "Text" to Text, "Music" to Music, "Transition" to Transition, "Format" to Format,
+            "Export" to Export, "Settings" to Settings, "Scan" to Scan, "Server" to Server, "Chat" to Chat, "Film" to Film,
+            "Warning" to Warning, "Adjust" to Adjust, "Crop" to Crop, "Rotate" to Rotate, "Flip" to Flip, "FlipV" to FlipV,
+            "Keyframe" to Keyframe, "Reverse" to Reverse, "Freeze" to Freeze, "Denoise" to Denoise, "SlowMo" to SlowMo,
+            "Reframe" to Reframe, "Captions" to Captions, "Silence" to Silence, "Overlay" to Overlay, "Cloud" to Cloud,
+            "Saved" to Saved, "Saving" to Saving, "Offline" to Offline, "Mic" to Mic, "Send" to Send, "Stop" to Stop,
+            "Replay" to Replay, "Plug" to Plug, "Reel" to Reel, "Agent" to Agent,
+        )
+    }
+}
+
+/** The agent's outline on the 24 grid, shared by the one-colour [Icons.Agent] and the coloured [Art.AgentFace]. */
+internal object AgentShape {
+    /** The slate: a rounded bubble with the app icon's tail at the bottom left. */
+    const val SLATE = "M6 10.5h12a2 2 0 0 1 2 2v3.5a3.5 3.5 0 0 1-3.5 3.5H9.8L6.4 21.6a.5.5 0 0 1-.8-.5l.5-1.9A3.5 3.5 0 0 1 4 16v-3.5a2 2 0 0 1 2-2z"
+    /** The clapper, tilted open like the bar of the app icon. */
+    const val CLAPPER = "M4.6 8.4l13.6-3.1 1.3-2.4L5.9 6z"
 }

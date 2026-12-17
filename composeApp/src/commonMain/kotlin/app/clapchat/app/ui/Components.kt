@@ -218,12 +218,15 @@ fun DrawnCheck(modifier: Modifier = Modifier, color: Color = Palette.success) {
 
 /** A plain-words banner for errors and notices. */
 @Composable
-fun Banner(text: String, modifier: Modifier = Modifier, color: Color = Palette.warning, icon: ImageVector = Icons.Warning, action: String? = null, onAction: () -> Unit = {}) {
+fun Banner(
+    text: String, modifier: Modifier = Modifier, color: Color = Palette.warning, icon: ImageVector = Icons.Warning,
+    action: String? = null, iconTint: Color = color, onAction: () -> Unit = {},
+) {
     Row(
         modifier.clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+        Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
         Text(text, style = Type.caption.copy(color = Palette.text), modifier = Modifier.weight(1f))
         if (action != null) {
