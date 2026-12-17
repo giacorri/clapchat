@@ -175,4 +175,6 @@
     <string name="crop_area">Crop area: drag a corner or a side to cut, drag inside to move</string>
     <string name="slowmo_run">Make it slow</string>
     <string name="text_caps">Capitals</string>
+    <string name="preview_reconnecting">Lost the server, reconnecting…</string>
+    <string name="preview_stopped">Preview stopped. Tap play to try again.</string>
 </resources>

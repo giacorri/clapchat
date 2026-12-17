@@ -1,24 +1,55 @@
 package app.clapchat.app
 
 import android.content.Context
+import android.os.Bundle
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.media3.ui.PlayerView
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryOwner
+import app.clapchat.app.generated.Res
+import app.clapchat.app.generated.preview_reconnecting
+import app.clapchat.app.generated.preview_stopped
+import app.clapchat.app.ui.Motion
+import app.clapchat.app.ui.Palette
+import app.clapchat.app.ui.Type
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.stringResource
 import kotlin.math.min
 
 /**
@@ -37,52 +69,154 @@ import kotlin.math.min
  * kept in step with the timeline.
  */
 @OptIn(UnstableApi::class)
-class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+class ExoPreviewPlayer internal constructor(
+    private val context: Context,
+    private val video: ExoPlayer,
+    private val music: ExoPlayer,
+    dispatcher: CoroutineDispatcher,
+) : PreviewPlayer {
+    constructor(context: Context) : this(
+        context,
+        ExoPlayer.Builder(context).build(),
+        ExoPlayer.Builder(context).build(),
+        Dispatchers.Main,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val headers = HashMap<String, String>()
 
     private fun sourceFactory() = DefaultMediaSourceFactory(
         DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(HashMap(headers))),
     )
 
-    private val video: ExoPlayer = ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_OFF }
-    private val music: ExoPlayer = ExoPlayer.Builder(context).build()
-
     private val _position = MutableStateFlow(0L)
     override val positionUs: StateFlow<Long> = _position
     private val _playing = MutableStateFlow(false)
     override val isPlaying: StateFlow<Boolean> = _playing
+    private val _reconnecting = MutableStateFlow(false)
+    internal val isReconnecting: StateFlow<Boolean> = _reconnecting
+    private val _stopped = MutableStateFlow(false)
+    /** Playback stopped on an error that retrying cannot fix; play prepares again. */
+    internal val isStopped: StateFlow<Boolean> = _stopped
 
     private var project: Project? = null
     /** Clips that made it into the playlist, in playlist order, with their timeline start. */
     private var entries: List<Pair<Clip, Long>> = emptyList()
+    private var timelineClips: List<Pair<Clip, Long>> = emptyList()
     private var signature: List<Any?> = emptyList()
     private var musicSignature: Any? = null
     private var ticker: Job? = null
+    private var pendingSeekUs: Long? = null
+    private var retry: Job? = null
+    private var retryDelayMs = FIRST_RETRY_MS
+    private var playbackRegistry: SavedStateRegistry? = null
+    private var playbackStateKey: String? = null
 
     init {
+        video.repeatMode = Player.REPEAT_MODE_OFF
         video.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = applyClipParams()
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _playing.value = isPlaying || (video.playWhenReady && video.playbackState == Player.STATE_BUFFERING)
-                if (!video.playWhenReady) music.pause()
+
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                applyClipParams(newPosition.mediaItemIndex)
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    updatePosition()
+                    syncMusic(true)
+                    startTicker()
+                } else {
+                    stopTicker()
+                    music.pause()
+                }
+                updatePlaying()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = updatePlaying()
+
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_ENDED) { video.playWhenReady = false; music.pause(); _playing.value = false }
+                when (state) {
+                    Player.STATE_READY -> {
+                        resetRetry()
+                        _stopped.value = false
+                    }
+                    Player.STATE_ENDED -> {
+                        stopTicker()
+                        updatePosition()
+                        video.playWhenReady = false
+                        music.pause()
+                    }
+                }
+                updatePlaying()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                stopTicker()
+                updatePosition()
+                music.pause()
+                if (entries.isNotEmpty() && error.isRetryable()) {
+                    scheduleRetry()
+                } else {
+                    resetRetry()
+                    _stopped.value = true
+                    video.playWhenReady = false
+                }
+                updatePlaying()
             }
         })
     }
 
+    private fun PlaybackException.isRetryable(): Boolean = when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> true
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> (cause as? InvalidResponseCodeException)?.responseCode in 500..599
+        else -> false
+    }
+
+    private fun scheduleRetry() {
+        _reconnecting.value = true
+        retry?.cancel()
+        val waitMs = retryDelayMs
+        retryDelayMs = (retryDelayMs * 2).coerceAtMost(MAX_RETRY_MS)
+        retry = scope.launch {
+            delay(waitMs)
+            // Media3 retains the current media item and position in IDLE, including seeks made while offline.
+            video.prepare()
+            prepareMusicIfIdle()
+        }
+    }
+
+    /** The music player fails with the video on a network drop and, unlike it, has no listener to recover. */
+    private fun prepareMusicIfIdle() {
+        if (music.mediaItemCount > 0 && music.playbackState == Player.STATE_IDLE) music.prepare()
+    }
+
+    private fun resetRetry() {
+        retry?.cancel()
+        retry = null
+        retryDelayMs = FIRST_RETRY_MS
+        _reconnecting.value = false
+    }
+
+    private fun updatePlaying() {
+        _playing.value = video.playWhenReady &&
+            (video.isPlaying || video.playbackState == Player.STATE_BUFFERING || _reconnecting.value)
+    }
+
     override fun setTimeline(project: Project, sources: (String) -> MediaSource?) {
         this.project = project
+        bindPlaybackState()
         val clips = TimelineOps.clips(project)
         var t = 0L
-        val withStarts = clips.map { c -> (c to t).also { t += c.durationUs } }
-        val resolved = withStarts.map { (c, start) -> Triple(c, start, sources(c.assetId)) }.filter { it.third != null }
+        timelineClips = clips.map { c -> (c to t).also { t += c.durationUs } }
+        val resolved = timelineClips.map { (c, start) -> Triple(c, start, sources(c.assetId)) }.filter { it.third != null }
         resolved.firstOrNull { it.third!!.headers.isNotEmpty() }?.third?.headers?.let { headers.putAll(it) }
         val sig = resolved.map { (c, _, s) -> listOf(c.id, c.sourceInUs, c.sourceOutUs, s!!.uri, if (s.isImage) c.durationUs else 0) }
         if (sig != signature) {
-            val keep = _position.value
+            val keep = pendingSeekUs ?: _position.value
+            retry?.cancel()
+            retry = null
             signature = sig
             entries = resolved.map { it.first to it.second }
             val factory = sourceFactory()
@@ -94,12 +228,14 @@ class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
                 )
                 factory.createMediaSource(item.build())
             })
-            video.prepare()
+            if (entries.isEmpty()) resetRetry()
             seekTo(keep)
+            video.prepare()
         } else {
             // Same clips: refresh starts (speed changes them) and the per-clip parameters.
             entries = resolved.map { it.first to it.second }
             applyClipParams()
+            if (entries.isNotEmpty()) pendingSeekUs?.let(::seekTo)
         }
 
         val m = TimelineOps.music(project)
@@ -111,14 +247,14 @@ class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
                 music.setMediaSource(sourceFactory().createMediaSource(MediaItem.Builder().setUri(mSource.uri)
                     .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(m.sourceInUs / 1000).setEndPositionMs(m.sourceOutUs / 1000).build()).build()))
                 music.prepare()
+                syncMusic(video.isPlaying)
             } else music.clearMediaItems()
         }
         music.volume = if (m == null || m.muted) 0f else min(1.0, m.volume).toFloat()
     }
 
-    private fun applyClipParams() {
-        val i = video.currentMediaItemIndex
-        val (c, _) = entries.getOrNull(i) ?: return
+    private fun applyClipParams(index: Int = video.currentMediaItemIndex) {
+        val (c, _) = entries.getOrNull(index) ?: return
         video.playbackParameters = PlaybackParameters(c.speed.toFloat())
         video.volume = if (c.muted) 0f else min(1.0, c.volume).toFloat()
     }
@@ -128,37 +264,83 @@ class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
         return start + (video.currentPosition * 1000 / c.speed).toLong()
     }
 
+    private fun updatePosition() {
+        if (pendingSeekUs == null) _position.value = timelinePosition()
+    }
+
+    internal fun usePlaybackStateRegistry(registry: SavedStateRegistry) {
+        if (playbackRegistry === registry) return
+        playbackStateKey?.let { playbackRegistry?.unregisterSavedStateProvider(it) }
+        playbackStateKey = null
+        playbackRegistry = registry
+        bindPlaybackState()
+    }
+
+    private fun bindPlaybackState() {
+        val registry = playbackRegistry ?: return
+        val projectId = project?.id ?: return
+        val key = "app.clapchat.preview.$projectId"
+        if (playbackStateKey == key) return
+        playbackStateKey?.let(registry::unregisterSavedStateProvider)
+        playbackStateKey = key
+        registry.consumeRestoredStateForKey(key)?.let { saved ->
+            seekTo(saved.getLong("positionUs"))
+            video.playWhenReady = saved.getBoolean("playWhenReady")
+        }
+        registry.registerSavedStateProvider(key) {
+            Bundle().apply {
+                putLong("positionUs", pendingSeekUs ?: timelinePosition())
+                putBoolean("playWhenReady", video.playWhenReady)
+            }
+        }
+    }
+
     override fun play() {
         if (entries.isEmpty()) return
         video.playWhenReady = true
-        syncMusic(true)
-        ticker?.cancel()
+        _stopped.value = false
+        if (video.playbackState == Player.STATE_IDLE && !_reconnecting.value) video.prepare()
+        prepareMusicIfIdle()
+    }
+
+    private fun startTicker() {
+        stopTicker()
         ticker = scope.launch {
             while (isActive) {
-                _position.value = timelinePosition()
+                updatePosition()
                 delay(16)
             }
         }
     }
 
+    private fun stopTicker() {
+        ticker?.cancel()
+        ticker = null
+    }
+
     override fun pause() {
         video.playWhenReady = false
         music.pause()
-        ticker?.cancel()
-        _position.value = timelinePosition()
+        stopTicker()
+        updatePosition()
         _playing.value = false
     }
 
     override fun seekTo(timelineUs: Long) {
         _position.value = timelineUs
-        // The clip under the playhead, or the next one that can play.
-        val idx = entries.indexOfFirst { (c, s) -> timelineUs < s + c.durationUs }.let { if (it < 0) entries.lastIndex else it }
-        if (idx < 0) return
+        val target = timelineClips.firstOrNull { (clip, start) -> timelineUs < start + clip.durationUs }
+            ?: timelineClips.lastOrNull()
+        val idx = entries.indexOfFirst { it.first.id == target?.first?.id }
+        if (idx < 0) {
+            pendingSeekUs = timelineUs
+            return
+        }
+        pendingSeekUs = null
         val (c, start) = entries[idx]
         val offsetMs = ((timelineUs - start).coerceAtLeast(0) * c.speed / 1000).toLong()
         video.seekTo(idx, offsetMs.coerceAtMost(c.sourceDurationUs / 1000))
         applyClipParams()
-        syncMusic(video.playWhenReady)
+        syncMusic(video.isPlaying)
     }
 
     private fun syncMusic(play: Boolean) {
@@ -171,6 +353,7 @@ class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
     }
 
     override fun release() {
+        playbackStateKey?.let { playbackRegistry?.unregisterSavedStateProvider(it) }
         scope.cancel()
         video.release()
         music.release()
@@ -182,11 +365,42 @@ class ExoPreviewPlayer(private val context: Context) : PreviewPlayer {
         val effect = if (colorMatrix != null && android.os.Build.VERSION.SDK_INT >= 31) {
             android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(colorMatrix)).asComposeRenderEffect()
         } else null
-        AndroidView(
-            factory = { ctx ->
-                (android.view.LayoutInflater.from(ctx).inflate(app.clapchat.R.layout.preview_player, null) as PlayerView).apply { player = video }
-            },
-            modifier = modifier.graphicsLayer { renderEffect = effect },
-        )
+        val registry = (LocalActivity.current as? SavedStateRegistryOwner)?.savedStateRegistry
+        if (registry != null) SideEffect { usePlaybackStateRegistry(registry) }
+        val reconnecting by isReconnecting.collectAsState()
+        val stopped by isStopped.collectAsState()
+        Box(modifier) {
+            AndroidView(
+                factory = { ctx ->
+                    (android.view.LayoutInflater.from(ctx).inflate(app.clapchat.R.layout.preview_player, null) as PlayerView).apply { player = video }
+                },
+                modifier = Modifier.matchParentSize().graphicsLayer { renderEffect = effect },
+                onRelease = { it.player = null },
+            )
+            val notice = when {
+                reconnecting -> Res.string.preview_reconnecting
+                stopped -> Res.string.preview_stopped
+                else -> null
+            }
+            AnimatedContent(
+                notice,
+                modifier = Modifier.align(Alignment.TopCenter).padding(8.dp),
+                transitionSpec = { fadeIn(tween(Motion.MEDIUM)) togetherWith fadeOut(tween(Motion.SHORT)) },
+                label = "previewNotice",
+            ) { res ->
+                if (res != null) Text(
+                    stringResource(res),
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                        .background(Palette.surface, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = Palette.text,
+                    style = Type.label,
+                )
+            }
+        }
+    }
+
+    private companion object {
+        const val FIRST_RETRY_MS = 500L
+        const val MAX_RETRY_MS = 8_000L
     }
 }

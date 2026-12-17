@@ -14,6 +14,10 @@ import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
+import ch.qos.logback.classic.Level
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -22,14 +26,21 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.routing.get
+import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
 import java.io.ByteArrayOutputStream
+import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -104,6 +115,43 @@ class ServerTest {
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/projects").status)
         assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/projects") { bearerAuth("wrong") }.status)
         assertEquals(HttpStatusCode.OK, client.get("/health").status)
+    }
+
+    /** Media3 opens a proxy stream per playlist item and drops it on every seek; that is not a server error. */
+    @Test fun clientClosingAProxyStreamMidwayIsNotAServerError() {
+        val dir = Files.createTempDirectory("clapchat-abort")
+        val services = Services(Config(dataDir = dir, backend = "none"), token, FakeBackend(ByteArray(1)))
+        services.store.assetCache("a1").resolve("proxy.mp4").writeBytes(ByteArray(64 shl 20))
+        val events = ListAppender<ILoggingEvent>().also { it.start() }
+        val root = LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME) as Logger
+        root.addAppender(events)
+        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { clapchat(services) }.start(wait = false)
+        try {
+            val port = runBlocking { server.engine.resolvedConnectors().first().port }
+            repeat(3) {
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.getOutputStream().write(
+                        "GET /api/v1/assets/a1/proxy HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray(),
+                    )
+                    val head = String(socket.getInputStream().readNBytes(64 shl 10), Charsets.ISO_8859_1)
+                    assertTrue(head.startsWith("HTTP/1.1 200"), head.take(80))
+                    socket.setSoLinger(true, 0)
+                }
+            }
+            Thread.sleep(1_500)
+            val errors = events.list.filter { it.level.isGreaterOrEqual(Level.WARN) }
+            assertTrue(errors.isEmpty(), errors.joinToString("\n") { "${it.level} ${it.loggerName}: ${it.formattedMessage} ${it.throwableProxy?.className}" })
+            assertTrue(events.list.none { it.formattedMessage.contains("500") }, events.list.joinToString("\n") { it.formattedMessage })
+        } finally {
+            server.stop(0, 1_000)
+            root.detachAppender(events)
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun realFailuresStillAnswer500() = withServer { _, _ ->
+        application { routing { get("/test/server-error") { error("Proxy logic failed") } } }
+        assertEquals(HttpStatusCode.InternalServerError, client.get("/test/server-error").status)
     }
 
     @Test fun savesProjectsAndDetectsConflicts() = withServer { api, _ ->

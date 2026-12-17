@@ -52,6 +52,8 @@ import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.routing
+import io.ktor.util.cio.ChannelWriteException
+import io.ktor.utils.io.ClosedByteChannelException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -105,8 +107,12 @@ fun Application.clapchat(s: Services) {
         exception<SerializationException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, "Invalid JSON: ${e.message}")) }
         exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, e.message ?: "Bad request")) }
         exception<Throwable> { call, e ->
-            call.application.environment.log.error("Unhandled", e)
-            call.respond(HttpStatusCode.InternalServerError, ApiError(ErrorCodes.INTERNAL, "Server error: ${e.message}"))
+            if (e is ClosedByteChannelException || e is ChannelWriteException && e.cause is ClosedByteChannelException) {
+                call.application.environment.log.debug("Client closed the connection for {}", call.request.path())
+            } else {
+                call.application.environment.log.error("Unhandled", e)
+                call.respond(HttpStatusCode.InternalServerError, ApiError(ErrorCodes.INTERNAL, "Server error: ${e.message}"))
+            }
         }
         status(HttpStatusCode.Unauthorized) { call, _ ->
             call.respond(HttpStatusCode.Unauthorized, ApiError(ErrorCodes.UNAUTHORIZED, "Wrong or missing token. Pair the app again."))

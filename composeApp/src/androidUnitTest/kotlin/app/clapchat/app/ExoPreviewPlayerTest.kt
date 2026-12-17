@@ -1,0 +1,296 @@
+package app.clapchat.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
+import app.clapchat.shared.model.AudioItem
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.Track
+import app.clapchat.shared.model.TrackKind
+import java.io.IOException
+import java.lang.reflect.Proxy
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class ExoPreviewPlayerTest {
+    private val video = FakeExoPlayer()
+    private val project = Project(
+        id = "preview",
+        name = "Preview",
+        createdAt = 0,
+        updatedAt = 0,
+        tracks = listOf(Track("main", TrackKind.Video, listOf(
+            Clip("a", "first", 0, 2_000_000, volume = 0.5),
+            Clip("b", "second", 0, 4_000_000, speed = 2.0, muted = true),
+        ))),
+    )
+
+    private fun source(id: String) = MediaSource("https://example.test/$id.mp4")
+
+    private val music = FakeExoPlayer()
+
+    private inline fun TestScope.withPlayer(video: FakeExoPlayer = this@ExoPreviewPlayerTest.video, test: (ExoPreviewPlayer) -> Unit) {
+        val player = ExoPreviewPlayer(ApplicationProvider.getApplicationContext(), video.player, music.player,
+            StandardTestDispatcher(testScheduler))
+        try {
+            test(player)
+        } finally {
+            player.release()
+        }
+    }
+
+    @Test fun networkDropRetriesWithBackoffAndPreservesPlaybackIntentAndPosition() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            video.positionMs = 800
+            video.failNetwork()
+            assertTrue(player.isReconnecting.value)
+            assertTrue(player.isPlaying.value)
+            assertEquals(800_000L, player.positionUs.value)
+            advanceTimeBy(499)
+            assertEquals(1, video.prepares.size)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(Prepare(0, 800, true), video.prepares.last())
+
+            video.failNetwork()
+            player.pause()
+            player.seekTo(2_500_000)
+            advanceTimeBy(999)
+            assertEquals(2, video.prepares.size)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(Prepare(1, 1000, false), video.prepares.last())
+            video.changeState(Player.STATE_READY)
+            assertFalse(player.isReconnecting.value)
+            assertFalse(player.isPlaying.value)
+            assertEquals(2_500_000L, player.positionUs.value)
+
+            video.failNetwork()
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals(4, video.prepares.size)
+        }
+    }
+
+    @Test fun musicComesBackWithTheVideoAfterANetworkDrop() = runTest {
+        val withMusic = project.copy(tracks = project.tracks + Track(TimelineOps.MUSIC_TRACK_ID, TrackKind.Audio,
+            listOf(AudioItem("m", "song", 0, 0, 6_000_000))))
+        withPlayer { player ->
+            player.setTimeline(withMusic, ::source)
+            assertEquals(1, music.prepares.size)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            music.failNetwork()
+            video.failNetwork()
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals(2, video.prepares.size)
+            assertEquals(2, music.prepares.size)
+        }
+    }
+
+    @Test fun anErrorRetryingCannotFixStopsCalmlyAndPlayPreparesAgain() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            video.fail(PlaybackException.ERROR_CODE_DECODING_FAILED)
+            assertTrue(player.isStopped.value)
+            assertFalse(player.isReconnecting.value)
+            assertFalse(player.isPlaying.value)
+            advanceTimeBy(10_000)
+            assertEquals(1, video.prepares.size)
+            player.play()
+            assertFalse(player.isStopped.value)
+            assertEquals(2, video.prepares.size)
+        }
+    }
+
+    @Test fun positionDiscontinuityAppliesIncomingClipSpeedAndVolumeInBothDirections() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            assertEquals(PlaybackParameters(1f), video.parameters)
+            assertEquals(0.5f, video.volume)
+            video.discontinuityTo(1, Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
+            assertEquals(PlaybackParameters(2f), video.parameters)
+            assertEquals(0f, video.volume)
+            video.discontinuityTo(0, Player.DISCONTINUITY_REASON_SEEK)
+            assertEquals(PlaybackParameters(1f), video.parameters)
+            assertEquals(0.5f, video.volume)
+        }
+    }
+
+    @Test fun seekBeforeTimelineSurvivesUntilTheRequestedClipHasLoaded() = runTest {
+        withPlayer { player ->
+            player.seekTo(500_000)
+            player.seekTo(2_750_000)
+            player.setTimeline(project) { null }
+            player.setTimeline(project) { if (it == "first") source(it) else null }
+            player.pause()
+            assertEquals(2_750_000L, player.positionUs.value)
+            assertTrue(video.seeks.isEmpty())
+            player.setTimeline(project, ::source)
+            assertEquals(listOf(1 to 1500L), video.seeks)
+            assertEquals(Prepare(1, 1500, false), video.prepares.last())
+        }
+    }
+
+    @Test fun endOfPlaylistStopsSamplingAndClearsPlayingState() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            video.positionMs = 1500
+            advanceTimeBy(32)
+            assertEquals(1_500_000L, player.positionUs.value)
+            video.discontinuityTo(1, Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
+            video.positionMs = 4000
+            video.changeState(Player.STATE_ENDED, notifyIsPlaying = false)
+            assertEquals(4_000_000L, player.positionUs.value)
+            assertFalse(player.isPlaying.value)
+            val samplesAtEnd = video.positionReads
+            advanceTimeBy(100)
+            assertEquals(samplesAtEnd, video.positionReads)
+        }
+    }
+
+    @Test fun activityRecreationResumesTheSameClipAndPosition() = runTest {
+        val before = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val saved = Bundle()
+        withPlayer { player ->
+            player.usePlaybackStateRegistry(before.get().savedStateRegistry)
+            player.setTimeline(project, ::source)
+            player.seekTo(2_750_000)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            before.pause().saveInstanceState(saved)
+        }
+        before.stop().destroy()
+
+        val after = Robolectric.buildActivity(ComponentActivity::class.java).create(saved)
+        val recreatedVideo = FakeExoPlayer()
+        withPlayer(recreatedVideo) { player ->
+            player.usePlaybackStateRegistry(after.get().savedStateRegistry)
+            player.setTimeline(project, ::source)
+            assertEquals(Prepare(1, 1500, true), recreatedVideo.prepares.single())
+            assertEquals(2_750_000L, player.positionUs.value)
+            assertTrue(player.isPlaying.value)
+        }
+        after.destroy()
+    }
+
+    private data class Prepare(val index: Int, val positionMs: Long, val playWhenReady: Boolean)
+
+    private class FakeExoPlayer {
+        private var listener: Player.Listener? = null
+        private var state = Player.STATE_IDLE
+        private var index = 0
+        private var playWhenReady = false
+        private val playing get() = playWhenReady && state == Player.STATE_READY
+        var positionMs = 0L
+        var positionReads = 0
+        var parameters = PlaybackParameters.DEFAULT
+        var volume = 1f
+        val prepares = mutableListOf<Prepare>()
+        private var items = 0
+        val seeks = mutableListOf<Pair<Int, Long>>()
+
+        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
+            when (method.name) {
+                "addListener" -> listener = args[0] as Player.Listener
+                "setRepeatMode", "release" -> Unit
+                "setMediaSources" -> {
+                    items = (args[0] as List<*>).size
+                    index = 0
+                    positionMs = 0
+                }
+                "setMediaSource" -> items = 1
+                "clearMediaItems" -> items = 0
+                "setPlayWhenReady" -> Unit.also { setPlayWhenReady(args[0] as Boolean) }
+                "seekTo" -> {
+                    if (args.size == 1) positionMs = args[0] as Long
+                    else {
+                        index = args[0] as Int
+                        positionMs = args[1] as Long
+                        seeks += index to positionMs
+                    }
+                }
+                "prepare" -> {
+                    prepares += Prepare(index, positionMs, playWhenReady)
+                    changeState(Player.STATE_BUFFERING)
+                }
+                "getPlayWhenReady" -> playWhenReady
+                "getPlaybackState" -> state
+                "isPlaying" -> playing
+                "getCurrentMediaItemIndex" -> index
+                "getCurrentPosition" -> {
+                    positionReads++
+                    positionMs
+                }
+                "getMediaItemCount" -> items
+                "setPlaybackParameters" -> parameters = args[0] as PlaybackParameters
+                "setVolume" -> volume = args[0] as Float
+                "pause" -> setPlayWhenReady(false)
+                else -> error("Unexpected player method: ${method.name}")
+            }
+        } as ExoPlayer
+
+        private fun setPlayWhenReady(next: Boolean) {
+            val wasPlaying = playing
+            if (next != playWhenReady) {
+                playWhenReady = next
+                listener?.onPlayWhenReadyChanged(next, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                if (wasPlaying != playing && state != Player.STATE_ENDED) listener?.onIsPlayingChanged(playing)
+            }
+        }
+
+        fun changeState(next: Int, notifyIsPlaying: Boolean = true) {
+            val wasPlaying = playing
+            state = next
+            listener?.onPlaybackStateChanged(next)
+            if (notifyIsPlaying && wasPlaying != playing) listener?.onIsPlayingChanged(playing)
+        }
+
+        fun failNetwork() = fail(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+
+        fun fail(code: Int) {
+            listener?.onPlayerError(PlaybackException("Failed", IOException(), code))
+            changeState(Player.STATE_IDLE)
+        }
+
+        fun discontinuityTo(next: Int, reason: Int) {
+            val old = positionInfo()
+            index = next
+            positionMs = 0
+            listener!!.onPositionDiscontinuity(old, positionInfo(), reason)
+        }
+
+        private fun positionInfo() = Player.PositionInfo(null, index, null, null, index, positionMs, positionMs, C.INDEX_UNSET, C.INDEX_UNSET)
+    }
+}
