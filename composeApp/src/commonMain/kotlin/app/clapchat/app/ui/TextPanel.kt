@@ -32,6 +32,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -71,7 +72,9 @@ private object TextPanelMemory {
     var part by mutableStateOf(TextColors.Part.Fill)
 }
 
-private enum class TextTab(val label: StringResource) { Styles(Res.string.text_tab_styles), Font(Res.string.text_tab_font), Colour(Res.string.text_tab_colour) }
+private enum class TextTab(val label: StringResource, val icon: ImageVector) {
+    Styles(Res.string.text_tab_styles, Icons.Styles), Font(Res.string.text_tab_font, Icons.Font), Colour(Res.string.text_tab_colour, Icons.Colour)
+}
 
 /**
  * The text panel: the words, then ready-made styles, fonts shown in their own face, and colours for
@@ -86,7 +89,7 @@ fun TextPanel(model: EditorModel, project: Project, t: TextItem) {
         stringResource(Res.string.text_hint), "", KeyboardType.Text)
     Spacer(Modifier.height(10.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextTab.entries.forEach { tab -> Chip(stringResource(tab.label), TextPanelMemory.tab == tab, { TextPanelMemory.tab = tab }) }
+        TextTab.entries.forEach { tab -> Chip(stringResource(tab.label), TextPanelMemory.tab == tab, { TextPanelMemory.tab = tab }, icon = tab.icon) }
     }
     Spacer(Modifier.height(12.dp))
     when (TextPanelMemory.tab) {
@@ -95,8 +98,8 @@ fun TextPanel(model: EditorModel, project: Project, t: TextItem) {
             FontGrid(t.style.fontFamily) { family -> set(null) { it.copy(fontFamily = family) } }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Chip(stringResource(Res.string.text_bold), t.style.bold, { set(null) { it.copy(bold = !it.bold) } })
-                Chip(stringResource(Res.string.text_caps), t.style.uppercase, { set(null) { it.copy(uppercase = !it.uppercase) } })
+                Chip(stringResource(Res.string.text_bold), t.style.bold, { set(null) { it.copy(bold = !it.bold) } }, icon = Icons.Bold)
+                Chip(stringResource(Res.string.text_caps), t.style.uppercase, { set(null) { it.copy(uppercase = !it.uppercase) } }, icon = Icons.Caps)
             }
             Spacer(Modifier.height(6.dp))
             Text(stringResource(Res.string.text_size), style = Type.caption)
@@ -207,8 +210,10 @@ private fun ColourControls(model: EditorModel, project: Project, t: TextItem, se
     fun pick(hex: String, key: String? = null) = set(key) { TextColors.pick(it, part, hex) }
 
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(TextColors.Part.Fill to Res.string.text_part_fill, TextColors.Part.Outline to Res.string.text_outline, TextColors.Part.Box to Res.string.text_box)
-            .forEach { (p, label) -> Chip(stringResource(label), part == p, { TextPanelMemory.part = p }) }
+        listOf(
+            Triple(TextColors.Part.Fill, Res.string.text_part_fill, Icons.TextFill), Triple(TextColors.Part.Outline, Res.string.text_outline, Icons.TextOutline),
+            Triple(TextColors.Part.Box, Res.string.text_box, Icons.TextBox),
+        ).forEach { (p, label, icon) -> Chip(stringResource(label), part == p, { TextPanelMemory.part = p }, icon = icon) }
     }
     Spacer(Modifier.height(12.dp))
     val recent = TextColors.recent(project)

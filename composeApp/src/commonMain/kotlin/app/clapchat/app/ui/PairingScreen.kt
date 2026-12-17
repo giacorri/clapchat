@@ -131,7 +131,7 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
         AnimatedVisibility(error != null) {
             Banner(
                 error.orEmpty(), Modifier.padding(top = 16.dp).fillMaxWidth().bringIntoViewRequester(errorInView), color = Palette.danger,
-                action = errorAction?.let { stringResource(Res.string.pair_open_settings) }, onAction = { errorAction?.invoke() },
+                action = errorAction?.let { stringResource(Res.string.pair_open_settings) }, actionIcon = Icons.Settings, onAction = { errorAction?.invoke() },
             )
         }
         AnimatedVisibility(manual, enter = expandVertically(Motion.snappy()) + fadeIn(), exit = shrinkVertically(Motion.snappy()) + fadeOut()) {
@@ -142,7 +142,7 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
                 Spacer(Modifier.height(14.dp))
                 PrimaryButton(
                     stringResource(if (busy) Res.string.pair_connecting else Res.string.pair_connect),
-                    enabled = !busy && url.isNotBlank() && token.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy && url.isNotBlank() && token.isNotBlank(), modifier = Modifier.fillMaxWidth(), icon = Icons.Plug,
                     onClick = { connect(url, token) },
                 )
             }
@@ -150,7 +150,7 @@ fun PairingScreen(model: AppModel, initialError: String?, onBack: (() -> Unit)? 
         AnimatedVisibility(forgotten != null && !settings.paired) {
             Banner(
                 stringResource(Res.string.settings_forgotten), Modifier.padding(top = 16.dp).fillMaxWidth(), color = Palette.accent,
-                icon = Icons.Delete, action = stringResource(Res.string.undo), onAction = { model.undoUnpair(); onPaired() },
+                icon = Icons.Delete, action = stringResource(Res.string.undo), actionIcon = Icons.Undo, onAction = { model.undoUnpair(); onPaired() },
             )
         }
     }

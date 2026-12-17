@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -203,7 +204,7 @@ private fun VolumeSheet(volume: Double, muted: Boolean, onVolume: (Double) -> Un
     val haptics = LocalHapticFeedback.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("${(volume * 100).roundToInt()}%", style = Type.title.copy(fontFeatureSettings = "tnum"), modifier = Modifier.weight(1f))
-        Chip(stringResource(if (muted) Res.string.unmute else Res.string.mute), muted, { onMute(!muted) }, icon = if (muted) Icons.Mute else Icons.Volume)
+        Chip(stringResource(if (muted) Res.string.unmute else Res.string.mute), muted, { onMute(!muted) }, icon = if (muted) Icons.Mute else Icons.Volume, keepIcon = true)
     }
     var snappedAt100 by remember { mutableStateOf(false) }
     Slider(
@@ -221,12 +222,12 @@ private fun VolumeSheet(volume: Double, muted: Boolean, onVolume: (Double) -> Un
 @Composable
 private fun TransitionSheet(model: EditorModel, c: Clip) {
     val current = c.transitionOut?.kind ?: TransitionKind.Cut
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
-            TransitionKind.Cut to Res.string.transition_cut, TransitionKind.Crossfade to Res.string.transition_crossfade,
-            TransitionKind.Slide to Res.string.transition_slide, TransitionKind.Zoom to Res.string.transition_zoom,
-        ).forEach { (k, label) ->
-            Chip(stringResource(label), current == k, {
+            Triple(TransitionKind.Cut, Res.string.transition_cut, Icons.Cut), Triple(TransitionKind.Crossfade, Res.string.transition_crossfade, Icons.Crossfade),
+            Triple(TransitionKind.Slide, Res.string.transition_slide, Icons.Slide), Triple(TransitionKind.Zoom, Res.string.transition_zoom, Icons.Zoom),
+        ).forEach { (k, label, icon) ->
+            Chip(stringResource(label), current == k, icon = icon, onClick = {
                 model.edit { TimelineOps.setTransition(it, c.id, k, c.transitionOut?.durationUs ?: Transition.DEFAULT_DURATION_US) }
             })
         }
@@ -315,7 +316,7 @@ private fun ExportSheet(app: AppModel, model: EditorModel, export: ExportUi) {
                 is ExportUi.Failed -> {
                     Banner(e.message, Modifier.fillMaxWidth(), color = Palette.danger)
                     Spacer(Modifier.height(16.dp))
-                    PrimaryButton(stringResource(Res.string.retry), { model.dismissExport(); model.startExport() }, Modifier.fillMaxWidth())
+                    PrimaryButton(stringResource(Res.string.retry), { model.dismissExport(); model.startExport() }, Modifier.fillMaxWidth(), icon = Icons.Replay)
                 }
             }
         }

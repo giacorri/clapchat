@@ -127,7 +127,7 @@ fun ChatPanel(app: AppModel, projectId: String, onReplay: (turnId: String) -> Un
 
         AnimatedVisibility(ui.offline || ui.problem != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
             if (ui.offline) Banner(stringResource(Res.string.chat_offline), Modifier.fillMaxWidth().padding(top = 8.dp), color = Palette.danger, icon = Icons.Offline,
-                action = stringResource(Res.string.chat_retry), onAction = { chat.refresh() })
+                action = stringResource(Res.string.chat_retry), actionIcon = Icons.Replay, onAction = { chat.refresh() })
             else Banner(ui.problem ?: "", Modifier.fillMaxWidth().padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
@@ -316,7 +316,7 @@ private fun Input(app: AppModel, chat: ChatModel, ui: ChatUi, enabled: Boolean) 
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (mic == Mic.Recording) { RecordingDot(); Spacer(Modifier.width(8.dp)) }
             Text(note?.let { stringResource(it) } ?: "", style = Type.caption.copy(color = Palette.text), modifier = Modifier.weight(1f))
-            if (mic == Mic.Denied) Text(stringResource(Res.string.chat_open_settings), style = Type.label, color = Palette.accent,
+            if (mic == Mic.Denied) IconLabel(Icons.Settings, stringResource(Res.string.chat_open_settings), Palette.accent,
                 modifier = Modifier.padding(4.dp).pointerInput(Unit) { detectTapGestures { app.platform.openAppSettings(); mic = Mic.Idle } })
         }
     }

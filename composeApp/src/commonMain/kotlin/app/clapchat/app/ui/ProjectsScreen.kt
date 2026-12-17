@@ -102,7 +102,7 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
             val list = projects
             // With nothing to show, the problem is the whole screen: a picture and Retry instead of a banner on emptiness.
             val unreachable = error != null && list != null && list.isEmpty() && undoable == null
-            if (!unreachable) error?.let { e -> item(span = { GridItemSpan(2) }) { Banner(e, action = stringResource(Res.string.retry), onAction = { model.refreshProjects() }) } }
+            if (!unreachable) error?.let { e -> item(span = { GridItemSpan(2) }) { Banner(e, action = stringResource(Res.string.retry), actionIcon = Icons.Replay, onAction = { model.refreshProjects() }) } }
             when {
                 unreachable -> item(span = { GridItemSpan(2) }) { Unreachable(error.orEmpty()) { model.refreshProjects() } }
                 list == null -> items(4) { Column { Skeleton(Modifier.fillMaxWidth().aspectRatio(0.8f)); Spacer(Modifier.height(8.dp)); Skeleton(Modifier.width(90.dp).height(14.dp)) } }
@@ -131,7 +131,7 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
             undoable != null, Modifier.align(Alignment.BottomCenter).padding(16.dp, 0.dp, 16.dp, 96.dp),
             enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
         ) {
-            Banner(stringResource(Res.string.projects_deleted), color = Palette.accent, icon = Icons.Delete, action = stringResource(Res.string.undo), onAction = {
+            Banner(stringResource(Res.string.projects_deleted), color = Palette.accent, icon = Icons.Delete, action = stringResource(Res.string.undo), actionIcon = Icons.Undo, onAction = {
                 undoable = null
                 model.refreshProjects()
             })
@@ -145,9 +145,9 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
             title = { Text(stringResource(Res.string.delete_project_title), style = Type.heading) },
             text = { Text(stringResource(Res.string.delete_project_body), style = Type.body) },
             confirmButton = {
-                TextButton({ undoable = p to 0; confirmDelete = null }) { Text(stringResource(Res.string.delete), color = Palette.danger) }
+                TextButton({ undoable = p to 0; confirmDelete = null }) { IconLabel(Icons.Delete, stringResource(Res.string.delete), Palette.danger) }
             },
-            dismissButton = { TextButton({ confirmDelete = null }) { Text(stringResource(Res.string.cancel), color = Palette.text) } },
+            dismissButton = { TextButton({ confirmDelete = null }) { IconLabel(Icons.Close, stringResource(Res.string.cancel), Palette.text) } },
         )
     }
 }

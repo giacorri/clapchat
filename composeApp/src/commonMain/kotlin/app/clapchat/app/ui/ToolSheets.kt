@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import app.clapchat.app.EditorModel
 import app.clapchat.app.generated.Res
@@ -87,14 +88,14 @@ private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPoin
 }
 
 /** One adjustable value: what the chip says, the slider range, and how the value reads. */
-private class Param(val label: String, val value: Float, val range: ClosedFloatingPointRange<Float>, val shown: String, val onChange: (Float) -> Unit)
+private class Param(val label: String, val icon: ImageVector, val value: Float, val range: ClosedFloatingPointRange<Float>, val shown: String, val onChange: (Float) -> Unit)
 
 /** A row of parameters and one slider for the picked one: short enough to keep the preview in view. */
 @Composable
 private fun ParamPicker(model: EditorModel, params: List<Param>) {
     var picked by remember { mutableStateOf(0) }
     val p = params[picked.coerceIn(0, params.lastIndex)]
-    ChipRow { params.forEachIndexed { i, q -> Chip(q.label, i == picked, { picked = i }) } }
+    ChipRow { params.forEachIndexed { i, q -> Chip(q.label, i == picked, { picked = i }, icon = q.icon) } }
     Spacer(Modifier.height(4.dp))
     LabeledSlider(p.label, p.value, p.range, p.shown, model, p.onChange)
 }
@@ -121,15 +122,15 @@ fun AdjustSheet(model: EditorModel, item: Item) {
     }
     Spacer(Modifier.height(12.dp))
     ParamPicker(model, listOfNotNull(
-        filter?.let { f -> Param(stringResource(Res.string.adjust_intensity), f.intensity.toFloat(), 0f..1f, "${(f.intensity * 100).roundToInt()}%") { set("filter", f.copy(intensity = it.toDouble())) } },
-        Param(stringResource(Res.string.adjust_brightness), color.brightness.toFloat(), 0.5f..1.5f, pct(color.brightness - 1)) { set("color", color.copy(brightness = snap1(it))) },
-        Param(stringResource(Res.string.adjust_contrast), color.contrast.toFloat(), 0.5f..1.5f, pct(color.contrast - 1)) { set("color", color.copy(contrast = snap1(it))) },
-        Param(stringResource(Res.string.adjust_saturation), color.saturation.toFloat(), 0f..2f, pct(color.saturation - 1)) { set("color", color.copy(saturation = snap1(it))) },
-        Param(stringResource(Res.string.adjust_temperature), color.temperature.toFloat(), -1f..1f, pct(color.temperature)) { v ->
+        filter?.let { f -> Param(stringResource(Res.string.adjust_intensity), Icons.Intensity, f.intensity.toFloat(), 0f..1f, "${(f.intensity * 100).roundToInt()}%") { set("filter", f.copy(intensity = it.toDouble())) } },
+        Param(stringResource(Res.string.adjust_brightness), Icons.Brightness, color.brightness.toFloat(), 0.5f..1.5f, pct(color.brightness - 1)) { set("color", color.copy(brightness = snap1(it))) },
+        Param(stringResource(Res.string.adjust_contrast), Icons.Contrast, color.contrast.toFloat(), 0.5f..1.5f, pct(color.contrast - 1)) { set("color", color.copy(contrast = snap1(it))) },
+        Param(stringResource(Res.string.adjust_saturation), Icons.Saturation, color.saturation.toFloat(), 0f..2f, pct(color.saturation - 1)) { set("color", color.copy(saturation = snap1(it))) },
+        Param(stringResource(Res.string.adjust_temperature), Icons.Temperature, color.temperature.toFloat(), -1f..1f, pct(color.temperature)) { v ->
             set("color", color.copy(temperature = if (kotlin.math.abs(v) < 0.04f) 0.0 else (v * 100).roundToInt() / 100.0))
         },
-        Param(stringResource(Res.string.adjust_fade_in), fade.inUs / 1e6f, 0f..3f, formatTime(fade.inUs)) { set("fade", fade.copy(inUs = (it * 10).roundToInt() * 100_000L)) },
-        Param(stringResource(Res.string.adjust_fade_out), fade.outUs / 1e6f, 0f..3f, formatTime(fade.outUs)) { set("fade", fade.copy(outUs = (it * 10).roundToInt() * 100_000L)) },
+        Param(stringResource(Res.string.adjust_fade_in), Icons.FadeIn, fade.inUs / 1e6f, 0f..3f, formatTime(fade.inUs)) { set("fade", fade.copy(inUs = (it * 10).roundToInt() * 100_000L)) },
+        Param(stringResource(Res.string.adjust_fade_out), Icons.FadeOut, fade.outUs / 1e6f, 0f..3f, formatTime(fade.outUs)) { set("fade", fade.copy(outUs = (it * 10).roundToInt() * 100_000L)) },
     ))
 }
 
@@ -272,7 +273,8 @@ fun CaptionsSheet(model: EditorModel, project: Project, onDone: () -> Unit) {
     Spacer(Modifier.height(6.dp))
     ChipRow {
         CaptionPreset.entries.forEach { p ->
-            Chip(p.name, preset == p, {
+            val icon = when (p) { CaptionPreset.Classic -> Icons.TextOutline; CaptionPreset.Bold -> Icons.Bold; CaptionPreset.Box -> Icons.TextBox; CaptionPreset.Minimal -> Icons.Text }
+            Chip(p.name, preset == p, icon = icon, onClick = {
                 preset = p
                 if (existing.isNotEmpty()) model.edit { TimelineOps.styleCaptions(it, p.style) }
             })
@@ -283,7 +285,7 @@ fun CaptionsSheet(model: EditorModel, project: Project, onDone: () -> Unit) {
     Spacer(Modifier.height(6.dp))
     ChipRow {
         listOf(null to stringResource(Res.string.captions_auto), "it" to "Italiano", "en" to "English", "es" to "Español", "fr" to "Français", "de" to "Deutsch").forEach { (code, label) ->
-            Chip(label, language == code, { language = code })
+            Chip(label, language == code, { language = code }, icon = if (code == null) Icons.Globe else null)
         }
     }
     Spacer(Modifier.height(16.dp))
@@ -304,7 +306,7 @@ fun SilencesSheet(model: EditorModel, onDone: () -> Unit) {
         Text("${threshold.roundToInt()} dB", style = Type.caption.copy(fontFeatureSettings = "tnum"))
     }
     Slider(threshold, { threshold = it }, valueRange = -50f..-20f, colors = sliderColors)
-    ToggleRow(stringResource(Res.string.silences_fillers), fillers, { fillers = it })
+    ToggleRow(stringResource(Res.string.silences_fillers), fillers, { fillers = it }, icon = Icons.Filler)
     Spacer(Modifier.height(16.dp))
     PrimaryButton(stringResource(Res.string.silences_run), {
         model.runTool(ToolRequest(ToolKind.CutSilences, factor = threshold.roundToInt().toDouble(), fillers = fillers)); onDone()
@@ -329,7 +331,11 @@ fun ExportPresets(model: EditorModel) {
     var picked by remember { mutableStateOf(ExportPreset.entries.firstOrNull { it.request == model.exportRequest } ?: ExportPreset.Social) }
     ChipRow {
         ExportPreset.entries.forEach { p ->
-            Chip(p.label, picked == p, { picked = p; model.exportRequest = p.request })
+            val icon = when (p) {
+                ExportPreset.Social -> Icons.Vertical; ExportPreset.Smooth -> Icons.Smooth; ExportPreset.YouTube -> Icons.Widescreen
+                ExportPreset.Small -> Icons.Smaller; ExportPreset.Messaging -> Icons.PaperPlane
+            }
+            Chip(p.label, picked == p, { picked = p; model.exportRequest = p.request }, icon = icon)
         }
     }
     Spacer(Modifier.height(12.dp))

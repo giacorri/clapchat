@@ -159,6 +159,70 @@ object Icons {
         "S" + AgentShape.SLATE, AgentShape.SLATE, "F" + AgentShape.CLAPPER, AgentShape.CLAPPER,
         "F" + circle(9.6f, 14.4f, 1.25f), "F" + circle(14.4f, 14.4f, 1.25f))
 
+    /** A four-pointed twinkle as path data, for icons that need a touch of "styled" or "automatic". */
+    private fun twinkle(cx: Float, cy: Float, r: Float): String {
+        val k = r * 0.2f
+        return "M$cx ${cy - r}C${cx + k} ${cy - k} ${cx + k} ${cy - k} ${cx + r} ${cy}C${cx + k} ${cy + k} ${cx + k} ${cy + k} $cx ${cy + r}" +
+            "C${cx - k} ${cy + k} ${cx - k} ${cy + k} ${cx - r} ${cy}C${cx - k} ${cy - k} ${cx - k} ${cy - k} $cx ${cy - r}z"
+    }
+
+    // Text: styles, fonts and colours.
+    /** A letter with a twinkle: a ready-made look. */
+    val Styles = icon("styles", "M4 19.5L9.5 6l5.5 13.5M6.1 14.5h6.8", "F" + twinkle(18.5f, 6f, 3.5f))
+    /** "Aa": the typeface. */
+    val Font = icon("font", "M3 18.5L8 6l5 12.5M4.9 14h6.2", "S" + circle(17.5f, 15.5f, 3f), circle(17.5f, 15.5f, 3f), "M20.5 12.5v6")
+    private const val PALETTE = "M12 3.5a8.5 8.5 0 0 0 0 17c1.3 0 2-.9 2-1.9 0-.6-.3-1-.6-1.4-.3-.4-.5-.8-.5-1.3 0-1 .8-1.8 1.8-1.8h2.1a3.7 3.7 0 0 0 3.7-3.7C20.5 6.6 16.7 3.5 12 3.5z"
+    val Colour = icon("colour", "S$PALETTE", PALETTE,
+        "F" + circle(7.6f, 11.6f, 1.3f), "F" + circle(9.6f, 7.6f, 1.3f), "F" + circle(14.2f, 7.3f, 1.3f), "F" + circle(17f, 10.4f, 1.3f))
+    val Bold = icon("bold", "SM7 4.5h5.5a3.75 3.75 0 0 1 0 7.5H7zM7 12h6.5a3.75 3.75 0 0 1 0 7.5H7z",
+        "M7 4.5h5.5a3.75 3.75 0 0 1 0 7.5H7zM7 12h6.5a3.75 3.75 0 0 1 0 7.5H7z")
+    /** "TT": every letter a capital. */
+    val Caps = icon("caps", "M3 6h8M7 6v12.5M13 6h8M17 6v12.5")
+    /** The letters' own colour: a letter over a colour bar. */
+    val TextFill = icon("textfill", "M6.5 15L12 3.5 17.5 15M8.4 11h7.2", "F" + rr(4f, 17.5f, 16f, 3.5f, 1.5f))
+    /** A hollow letter: its outline. */
+    val TextOutline = icon("textoutline", "M3.8 19.5L10.2 4.5h3.6l6.4 15h-4l-1.3-3.3H9.1l-1.3 3.3zM10.4 13h3.2L12 8.7z")
+    /** A letter on its box. */
+    val TextBox = icon("textbox", "S" + rr(3f, 4f, 18f, 16f, 3f), rr(3f, 4f, 18f, 16f, 3f), "M8 16.5L12 7.5l4 9M9.4 13.5h5.2")
+
+    // Picture adjustments.
+    val Intensity = icon("intensity", circle(12f, 12f, 8.5f), "S" + circle(12f, 12f, 4.5f), circle(12f, 12f, 4.5f), "F" + circle(12f, 12f, 1.5f))
+    val Brightness = icon("brightness", "S" + circle(12f, 12f, 4f), circle(12f, 12f, 4f),
+        "M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4")
+    val Contrast = icon("contrast", circle(12f, 12f, 8.5f), "FM12 3.5a8.5 8.5 0 0 1 0 17z")
+    private const val DROP = "M12 3.5c3 3.6 6 7 6 10.5a6 6 0 0 1-12 0c0-3.5 3-6.9 6-10.5z"
+    val Saturation = icon("saturation", "S$DROP", DROP, "M9.3 14.3a2.7 2.7 0 0 0 2.2 2.4")
+    val Temperature = icon("temperature", "M10 13.5V5a2 2 0 0 1 4 0v8.5a4 4 0 1 1-4 0z", "M12 16.5V9", "F" + circle(12f, 17f, 1.9f), "M17 6h2.5M17 9.5h2.5")
+    /** A ramp up from nothing: fades in. [FadeOut] is the same ramp going down. */
+    val FadeIn = icon("fadein", "SM3.5 19L20.5 5v14z", "M3.5 19L20.5 5v14z")
+    val FadeOut = icon("fadeout", "SM3.5 5l17 14H3.5z", "M3.5 5l17 14H3.5z")
+
+    // Transitions: each drawn as what it does.
+    val Cut = icon("cut", circle(6.5f, 6.5f, 2.5f), circle(6.5f, 17.5f, 2.5f), "M8.6 8L20 18M8.6 16L20 6")
+    val Crossfade = icon("crossfade", "S" + circle(9f, 12f, 5.5f), circle(9f, 12f, 5.5f), circle(15f, 12f, 5.5f))
+    val Slide = icon("slide", "S" + rr(8.5f, 5.5f, 12.5f, 13f, 2.5f), rr(8.5f, 5.5f, 12.5f, 13f, 2.5f), "M3 9h2.5M2 12h3.5M3 15h2.5")
+    val Zoom = icon("zoom", "S" + rr(8f, 8f, 8f, 8f, 1.5f), rr(8f, 8f, 8f, 8f, 1.5f), "M3.5 8V3.5H8M16 3.5h4.5V8M20.5 16v4.5H16M8 20.5H3.5V16")
+
+    // Captions and audio.
+    /** Find the language on its own. */
+    val Globe = icon("globe", circle(12f, 12f, 8.5f), "M3.5 12h17",
+        "M12 3.5c-2.4 2.4-3.5 5.3-3.5 8.5s1.1 6.1 3.5 8.5M12 3.5c2.4 2.4 3.5 5.3 3.5 8.5s-1.1 6.1-3.5 8.5")
+    /** A hesitation ("ehm") taken out: the speech bubble with its dots struck. */
+    val Filler = icon("filler", BUBBLE, "F" + circle(8.5f, 11f, 1.15f), "F" + circle(12f, 11f, 1.15f), "F" + circle(15.5f, 11f, 1.15f), "M2.5 2.5l19 19")
+
+    // Export presets: where the video goes.
+    /** Vertical video for the phone. */
+    val Vertical = icon("vertical", "S" + rr(7f, 2.5f, 10f, 19f, 2.5f), rr(7f, 2.5f, 10f, 19f, 2.5f), "FM10.8 9.3v5.4l4.2-2.7z")
+    /** A wide screen, for a video site. */
+    val Widescreen = icon("widescreen", "S" + rr(2.5f, 5.5f, 19f, 13f, 3f), rr(2.5f, 5.5f, 19f, 13f, 3f), "FM10 9.3v5.4l4.5-2.7z")
+    /** Smooth: a stopwatch, many frames a second. */
+    val Smooth = icon("smooth", "S" + circle(12f, 13.5f, 7.5f), circle(12f, 13.5f, 7.5f), "M12 13.5l3-3", "M10 3h4M12 3v3", "M19 5.5l1.5 1.5")
+    /** Smaller file: the frame squeezed in from its corners. */
+    val Smaller = icon("smaller", "S" + rr(8.5f, 8.5f, 7f, 7f, 1.5f), rr(8.5f, 8.5f, 7f, 7f, 1.5f),
+        "M3.5 3.5L6.5 6.5M6.5 3.8v2.7H3.8M20.5 3.5l-3 3M17.5 3.8v2.7h2.7M3.5 20.5l3-3M3.8 17.5h2.7v2.7M20.5 20.5l-3-3M20.2 17.5h-2.7v2.7")
+    /** Small enough to send in a message. */
+    val PaperPlane = icon("paperplane", "SM21 3L3 10.5l7 2.5 2.5 7z", "M21 3L3 10.5l7 2.5 2.5 7z", "M21 3L10 13")
+
     /** Every icon with its name, for the icon sheet golden that keeps the set coherent. */
     val all: List<Pair<String, ImageVector>> by lazy {
         listOf(
@@ -171,6 +235,11 @@ object Icons {
             "Reframe" to Reframe, "Captions" to Captions, "Silence" to Silence, "Overlay" to Overlay, "Cloud" to Cloud,
             "Saved" to Saved, "Saving" to Saving, "Offline" to Offline, "Mic" to Mic, "Send" to Send, "Stop" to Stop,
             "Replay" to Replay, "Plug" to Plug, "Reel" to Reel, "Agent" to Agent,
+            "Styles" to Styles, "Font" to Font, "Colour" to Colour, "Bold" to Bold, "Caps" to Caps, "TextFill" to TextFill,
+            "TextOutline" to TextOutline, "TextBox" to TextBox, "Intensity" to Intensity, "Brightness" to Brightness, "Contrast" to Contrast,
+            "Saturation" to Saturation, "Temperature" to Temperature, "FadeIn" to FadeIn, "FadeOut" to FadeOut, "Cut" to Cut,
+            "Crossfade" to Crossfade, "Slide" to Slide, "Zoom" to Zoom, "Globe" to Globe, "Filler" to Filler, "Vertical" to Vertical,
+            "Widescreen" to Widescreen, "Smooth" to Smooth, "Smaller" to Smaller, "PaperPlane" to PaperPlane,
         )
     }
 }

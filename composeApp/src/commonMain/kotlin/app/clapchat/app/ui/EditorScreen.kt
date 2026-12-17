@@ -274,12 +274,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
         } else state.agent?.let { a ->
             val text = stringResource(Res.string.agent_summary, a.label) + if (a.keptYours) " · " + stringResource(Res.string.agent_kept_yours) else ""
             Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag(TestTags.AGENT_CHIP), color = Palette.accent, icon = Art.AgentFace,
-                iconTint = Color.Unspecified, action = stringResource(Res.string.undo), onAction = { model.undoAgentTurn() })
+                iconTint = Color.Unspecified, action = stringResource(Res.string.undo), actionIcon = Icons.Undo, onAction = { model.undoAgentTurn() })
             // The summary stays for its 4 s after the replay, with the timeline live underneath (§2.1).
             LaunchedEffect(a) { kotlinx.coroutines.delay(AGENT_CHIP_MS); model.clearAgent(a) }
         }
         state.notice?.let { n ->
-            Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = if (state.canUndo) stringResource(Res.string.undo) else null, onAction = { model.undo(); model.clearNotice() })
+            Banner(n, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Check, action = if (state.canUndo) stringResource(Res.string.undo) else null, actionIcon = Icons.Undo, onAction = { model.undo(); model.clearNotice() })
             LaunchedEffect(n) { kotlinx.coroutines.delay(5000); model.clearNotice() }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -364,7 +364,7 @@ private fun TopBar(app: AppModel, model: EditorModel, p: Project, state: app.cla
         IconButton(Icons.Undo, stringResource(Res.string.undo), model::undo, enabled = state.canUndo)
         IconButton(Icons.Redo, stringResource(Res.string.redo), model::redo, enabled = state.canRedo)
         Spacer(Modifier.width(4.dp))
-        PrimaryButton(stringResource(Res.string.export), onExport, enabled = TimelineOps.clips(p).isNotEmpty())
+        PrimaryButton(stringResource(Res.string.export), onExport, enabled = TimelineOps.clips(p).isNotEmpty(), icon = Icons.Export)
         Spacer(Modifier.width(8.dp))
     }
 }

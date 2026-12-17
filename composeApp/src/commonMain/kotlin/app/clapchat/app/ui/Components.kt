@@ -3,6 +3,7 @@ package app.clapchat.app.ui
 import org.jetbrains.compose.resources.stringResource
 import app.clapchat.app.generated.*
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -129,10 +130,11 @@ fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: 
 
 /**
  * A choice. Unpicked it is a visible button ([Palette.control]); picked it fills with the accent and
- * shows a check, so the state never rests on colour alone.
+ * shows a check, so the state never rests on colour alone. Its [icon] gives way to the check while picked,
+ * unless [keepIcon] (an icon that itself tells the state, like a struck speaker).
  */
 @Composable
-fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
+fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, keepIcon: Boolean = false) {
     val bg by androidx.compose.animation.animateColorAsState(if (selected) Palette.accent else Palette.control, label = "chip")
     val fg by androidx.compose.animation.animateColorAsState(if (selected) Palette.onAccent else Palette.text, label = "chipText")
     PressScale(onClick, modifier.semantics { this.selected = selected }) { m ->
@@ -140,10 +142,12 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifie
             m.heightIn(min = 40.dp).clip(RoundedCornerShape(12.dp)).background(bg).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val shown = icon ?: if (selected) Icons.Check else null
+            val shown = if (selected && !keepIcon) Icons.Check else icon
             AnimatedVisibility(shown != null, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
                 Row {
-                    Icon(shown ?: Icons.Check, null, tint = fg, modifier = Modifier.size(16.dp))
+                    Crossfade(shown ?: Icons.Check, animationSpec = tween(Motion.SHORT), label = "chipIcon") { i ->
+                        Icon(i, null, tint = fg, modifier = Modifier.size(16.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
                 }
             }
@@ -154,12 +158,13 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifie
 
 /** An on/off option: a real switch with a check in its thumb, the whole row is the target. */
 @Composable
-fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) {
     Row(
         modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
             .toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        icon?.let { Icon(it, null, tint = Palette.textSecondary, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(12.dp)) }
         Text(text, style = Type.body, modifier = Modifier.weight(1f).padding(end = 12.dp))
         Switch(
             checked, onCheckedChange = null,
@@ -216,11 +221,21 @@ fun DrawnCheck(modifier: Modifier = Modifier, color: Color = Palette.success) {
     }
 }
 
+/** An icon before a short label, for text buttons and links. */
+@Composable
+fun IconLabel(icon: ImageVector, text: String, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = Type.label, color = color)
+    }
+}
+
 /** A plain-words banner for errors and notices. */
 @Composable
 fun Banner(
     text: String, modifier: Modifier = Modifier, color: Color = Palette.warning, icon: ImageVector = Icons.Warning,
-    action: String? = null, iconTint: Color = color, onAction: () -> Unit = {},
+    action: String? = null, iconTint: Color = color, actionIcon: ImageVector? = null, onAction: () -> Unit = {},
 ) {
     Row(
         modifier.clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 12.dp, vertical = 10.dp),
@@ -231,7 +246,10 @@ fun Banner(
         Text(text, style = Type.caption.copy(color = Palette.text), modifier = Modifier.weight(1f))
         if (action != null) {
             Spacer(Modifier.width(8.dp))
-            Text(action, style = Type.label, color = Palette.accent, modifier = Modifier.clickable(onClick = onAction).padding(4.dp))
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                actionIcon?.let { Icon(it, null, tint = Palette.accent, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
+                Text(action, style = Type.label, color = Palette.accent)
+            }
         }
     }
 }
