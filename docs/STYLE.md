@@ -13,6 +13,7 @@ look at, honest about what it shows, light on the device.
 - **Show, don't name.** Filters are the clip's own frame with the look applied; crop ratios are drawn shapes;
   crop is handles on the picture, not sliders.
 - **Our own icons**: vector, one stroke weight, rounded caps. Never emoji, never a third-party icon set mixed in.
+  Every control has icon **and** label; on a picked chip the check takes the icon's place.
 - **One typeface** for the app itself, two weights; numbers tabular in timecodes. Texts in the video have
   their own fonts (below).
 - **"Half cute"**: simple shapes, full colours, soft rounded corners, small touches of life (a clip that
@@ -39,6 +40,8 @@ look at, honest about what it shows, light on the device.
   transitions between screens; durations short (150–300 ms) and consistent.
 - Motion explains: it shows where a thing came from and where it went. No motion that delays the user.
 - Haptics on snaps (playhead, clip edges, split), never on plain taps.
+- **Measured, not assumed**: every new screen or gesture is checked on the real test phone (frame stats from
+  `dumpsys gfxinfo`), with no more slow frames than the editor shows without it.
 
 ## Interaction
 - **As simple as a good mobile editor**: the editor is one screen — preview on top, timeline below, a tool bar for the selected
