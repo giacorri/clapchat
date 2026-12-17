@@ -84,6 +84,12 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
     var libraryDown = false
     val libraryUses = mutableListOf<String>()
 
+    /** The real built-in stickers, read from the server's own resources so tests and screenshots show the drawings. */
+    var stickers: List<app.clapchat.shared.api.StickerInfo> = ProjectJson.json.decodeFromString<app.clapchat.shared.api.StickerList>(
+        java.io.File(STICKER_DIR, "stickers.json").readText()).items
+    var stickersDown = false
+    val stickerUses = mutableListOf<String>()
+
     private val exports = mutableMapOf<String, ExportJob>()
     private val toolJobs = mutableMapOf<String, ToolJob>()
     private var polls = mutableMapOf<String, Int>()
@@ -132,6 +138,26 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
                 val a = Asset("lib-$id", "${item.title}.m4a", app.clapchat.shared.model.MediaKind.Audio, 1000, AssetState.Ready, item.durationUs, hasAudio = true)
                 assets[a.id] = a
                 json(a)
+            }
+            path == ApiPaths.STICKERS -> if (stickersDown) respondError(HttpStatusCode.ServiceUnavailable) else json(app.clapchat.shared.api.StickerList(stickers))
+            path.startsWith(ApiPaths.STICKERS + "/") && path.endsWith("/image") -> {
+                val id = path.removePrefix(ApiPaths.STICKERS + "/").removeSuffix("/image")
+                val small = req.url.parameters["size"] == "small"
+                val f = java.io.File(STICKER_DIR, if (small) "thumb/$id.png" else "$id.png")
+                if (!f.exists()) respondError(HttpStatusCode.NotFound) else respond(f.readBytes(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
+            }
+            path.startsWith(ApiPaths.STICKERS + "/") && path.endsWith("/asset") && m == HttpMethod.Post -> {
+                val id = path.removePrefix(ApiPaths.STICKERS + "/").removeSuffix("/asset")
+                val item = stickers.firstOrNull { it.id == id } ?: return@run respondError(HttpStatusCode.NotFound)
+                stickerUses += id
+                val a = Asset("stk-$id", "${item.title}.png", app.clapchat.shared.model.MediaKind.Image, 1000, AssetState.Ready, 0, item.width, item.height)
+                assets[a.id] = a
+                json(a)
+            }
+            path.startsWith(ApiPaths.ASSETS + "/stk-") && path.endsWith("/thumbnail") -> {
+                val id = path.removePrefix(ApiPaths.ASSETS + "/stk-").removeSuffix("/thumbnail")
+                val f = java.io.File(STICKER_DIR, "$id.png")
+                if (!f.exists()) respondError(HttpStatusCode.NotFound) else respond(f.readBytes(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
             }
             path == ApiPaths.INFO -> json(ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720, tools = tools))
             path == ApiPaths.PROJECTS -> json(projects.values.map { p ->
@@ -231,3 +257,6 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
     private inline fun <reified T> MockRequestHandleScope.json(value: T, s: KSerializer<T> = serializer(), status: HttpStatusCode = HttpStatusCode.OK) =
         respond(ProjectJson.json.encodeToString(s, value), status, headersOf(HttpHeaders.ContentType, "application/json"))
 }
+
+/** The server module's sticker resources, seen from the app module where its tests run. */
+private val STICKER_DIR = java.io.File("../server/src/main/resources/stickers")

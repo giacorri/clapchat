@@ -10,6 +10,13 @@ object TestTags {
     const val VOICE_OVER = "voice-over"
     const val RECORD = "record"
     const val FROM_PHONE = "from-phone"
+    const val STICKER_SEARCH = "sticker-search"
+    const val FX_INTENSITY = "fx-intensity"
+    const val STICKER_OPACITY = "sticker-opacity"
+    fun sticker(id: String) = "sticker-$id"
+    fun stickerFamily(id: String) = "sticker-family-$id"
+    fun effect(kind: String) = "effect-$kind"
+    fun motion(direction: String, kind: String) = "motion-$direction-$kind"
     fun libraryRow(id: String) = "library-row-$id"
     fun libraryAdd(id: String) = "library-add-$id"
 }

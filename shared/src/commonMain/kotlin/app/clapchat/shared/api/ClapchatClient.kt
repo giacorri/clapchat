@@ -110,6 +110,15 @@ class ClapchatClient(
     /** Makes library piece [id] an asset (the server reuses it on later calls). */
     suspend fun libraryAsset(id: String): Asset = http.post(ApiPaths.libraryAsset(id).drop(1)) { bearerAuth(token) }.ok()
 
+    /** The built-in stickers; empty on a server from before them. */
+    suspend fun stickers(): List<StickerInfo> {
+        val resp = http.get(ApiPaths.STICKERS.drop(1)) { bearerAuth(token) }
+        return if (resp.status == HttpStatusCode.NotFound) emptyList() else resp.ok<StickerList>().items
+    }
+
+    /** Makes built-in sticker [id] an asset (the server reuses it on later calls). */
+    suspend fun stickerAsset(id: String): Asset = http.post(ApiPaths.stickerAsset(id).drop(1)) { bearerAuth(token) }.ok()
+
     /** Raw bytes of a server path (thumbnails, filmstrips), or null when it is not there yet. */
     suspend fun bytes(path: String): ByteArray? {
         val resp = http.get(path.removePrefix("/")) { bearerAuth(token) }

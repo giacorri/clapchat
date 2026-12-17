@@ -436,6 +436,59 @@ class ServerTest {
         assertEquals("true", call("extract_audio", ""","clipId":"$clipId"""")["isError"]!!.jsonPrimitive.content)
     }
 
+    @Test fun CC_OVER_02_theStickersListShowAndBecomeTransparentAssetsOnce() = withServer { api, _ ->
+        val items = api.stickers()
+        assertTrue(items.size >= 40, "${items.size}")
+        assertEquals(setOf("faces", "reactions", "arrows", "shapes", "frames", "labels"), items.map { it.category }.toSet())
+        assertTrue(items.all { it.tags.isNotEmpty() && it.width > 0 && it.height > 0 })
+        val licences = javaClass.classLoader.getResource("stickers/LICENSES.md")!!.readText()
+        assertContains(licences, "CC0 1.0")
+        items.forEach { assertContains(licences, "${it.id}.png") }
+
+        val face = items.first { it.category == "faces" }
+        val small = client.get("/api/v1/stickers/${face.id}/image?size=small") { bearerAuth(token) }
+        assertEquals(ContentType.Image.PNG, small.contentType()?.withoutParameters())
+        val big = client.get("/api/v1/stickers/${face.id}/image") { bearerAuth(token) }.readRawBytes()
+        assertTrue(small.readRawBytes().size < big.size)
+        assertEquals(HttpStatusCode.NotFound, client.get("/api/v1/stickers/nope/image") { bearerAuth(token) }.status)
+
+        val asset = api.stickerAsset(face.id)
+        assertEquals("stk-${face.id}", asset.id)
+        assertEquals(AssetState.Ready, asset.state, asset.error)
+        assertEquals(app.clapchat.shared.model.MediaKind.Image, asset.kind)
+        assertEquals(face.width to face.height, asset.width to asset.height)
+        // The preview draws a sticker from its thumbnail: it keeps the transparency.
+        val thumb = client.get("/api/v1/assets/${asset.id}/thumbnail") { bearerAuth(token) }
+        assertEquals(ContentType.Image.PNG, thumb.contentType()?.withoutParameters())
+        val img = javax.imageio.ImageIO.read(java.io.ByteArrayInputStream(thumb.readRawBytes()))
+        assertTrue(img.colorModel.hasAlpha() && (img.getRGB(0, 0) ushr 24) == 0, "a transparent corner")
+        assertEquals(asset, api.stickerAsset(face.id), "the second use finds the same asset")
+    }
+
+    @Test fun CC_OVER_02_CC_OVER_06_theAgentAddsStickersAndEffects() = withServer { api, _ ->
+        api.save(TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000))))
+        suspend fun rpc(body: String) = Json.parseToJsonElement(client.post("/mcp") {
+            bearerAuth(token); contentType(ContentType.Application.Json); setBody(body)
+        }.bodyAsText()).jsonObject["result"]!!.jsonObject
+        val call = { name: String, args: String -> runBlocking { rpc("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"$name","arguments":{"projectId":"p1"$args}}}""") } }
+        val list = runBlocking { rpc("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_stickers","arguments":{}}}""") }
+        assertContains(list["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content, "label-wow")
+
+        assertEquals("false", call("add_sticker", ""","stickerId":"label-wow","startSeconds":1,"x":0.3,"scale":0.5,"motionIn":"pop"""")["isError"]!!.jsonPrimitive.content)
+        assertEquals("false", call("add_effect", ""","kind":"vhs","startSeconds":0.5,"durationSeconds":1.5,"intensity":0.9""")["isError"]!!.jsonPrimitive.content)
+        assertEquals("true", call("add_effect", ""","kind":"sparkle-rain"""")["isError"]!!.jsonPrimitive.content)
+        val p = api.project("p1")
+        val st = TimelineOps.stickers(p).single()
+        assertEquals(listOf(1_000_000L, 0.3, 0.5, app.clapchat.shared.model.StickerMotion.Pop), listOf(st.startUs, st.transform.x, st.transform.scale, st.motionIn))
+        assertTrue(p.assets.any { it.id == "stk-label-wow" })
+        val fx = TimelineOps.fxItems(p).single()
+        assertEquals(listOf(app.clapchat.shared.model.VideoFx.Vhs, 500_000L, 1_500_000L, 0.9), listOf(fx.kind, fx.startUs, fx.durationUs, fx.intensity))
+        val read = call("read_timeline", "")["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertContains(read, "\"kind\":\"vhs\""); assertContains(read, "\"motionIn\":\"pop\"")
+        call("update_effect", ""","itemId":"${fx.id}","kind":"glitch"""")
+        assertEquals(app.clapchat.shared.model.VideoFx.Glitch, TimelineOps.fxItems(api.project("p1")).single().kind)
+    }
+
     @Test fun pairingQrEncodes() {
         val text = qr("clapchat://pair?url=http%3A%2F%2Fx&token=abc")
         assertTrue(text.lines().size > 10)

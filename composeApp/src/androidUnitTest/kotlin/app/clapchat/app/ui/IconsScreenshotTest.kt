@@ -36,7 +36,7 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = "w360dp-h760dp-xhdpi")
+@Config(qualifiers = "w360dp-h1000dp-xhdpi")
 class IconsScreenshotTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 

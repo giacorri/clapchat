@@ -47,6 +47,10 @@ object Palette {
     val soundLane = Color(0xFF82B1FF)
     /** A sound effect: a short bright spark. */
     val effectLane = Color(0xFFFFE57F)
+    /** A sticker: playful pink, apart from texts and overlays. */
+    val stickerLane = Color(0xFFFF80AB)
+    /** A video effect over a stretch of the picture. */
+    val videoFxLane = Color(0xFF8C9EFF)
 }
 
 /** Motion tokens: short, consistent durations and one spring for everything that is dragged. */

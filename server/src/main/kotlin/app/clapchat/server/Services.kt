@@ -322,7 +322,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         /** Every asset the render reads: clips, overlays, music and sounds. */
         fun neededAssets(p: Project): Set<String> =
             (TimelineOps.clips(p).map { it.assetId } + TimelineOps.overlays(p).map { it.assetId } + listOfNotNull(TimelineOps.music(p)?.assetId) +
-                TimelineOps.sounds(p).map { it.assetId }).toSet()
+                TimelineOps.sounds(p).map { it.assetId } + TimelineOps.stickers(p).map { it.assetId }).toSet()
 
         /** Video bitrate that lands a file near [bytes], leaving room for audio and the container. */
         fun bitrateFor(bytes: Long, durationUs: Long): Long {

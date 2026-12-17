@@ -10,6 +10,8 @@ import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.VideoFx
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.http.ContentType
@@ -119,6 +121,41 @@ class OpenChatCutBackendTest {
         assertEquals(listOf("Anton", "Caveat", "Montserrat"), texts.map { it["fontFamily"]!!.jsonPrimitive.content })
         assertEquals(listOf(false, true, false), texts.map { it["bgEnabled"]!!.jsonPrimitive.content.toBoolean() })
         assertTrue(fake.adds.none { it["type"]?.jsonPrimitive?.contentOrNull == "solid" }, "no separate box layers")
+    }
+
+    @Test fun CC_OVER_02_CC_OVER_06_stickersFlashesAndEffectShadersReachOpenChatCut() = runBlocking {
+        val a = phoneClip("s1")
+        val png = dir.resolve("stk-star.png")
+        ffmpeg("-f", "lavfi", "-i", "color=c=red@0.5:size=64x48,format=rgba", "-frames:v", "1", png.toString())
+        val star = RenderAsset(Asset("stk-star", "Star.png", MediaKind.Image, png.fileSize(), AssetState.Ready, 0, 64, 48, false), png, "png")
+        var p = project(a)
+        p = TimelineOps.addSticker(p, AssetRef("stk-star", "Star.png", MediaKind.Image, 0, 64, 48), 200_000, "star", "Star") { "st" }
+        p = TimelineOps.updateSticker(p, "st") { it.copy(motionIn = StickerMotion.Pop) }
+        p = TimelineOps.addFx(p, VideoFx.Glitch, 500_000, 1_000_000) { "g" }
+        p = TimelineOps.addFx(p, VideoFx.LightLeak, 500_000, 1_000_000) { "l" }
+        p = TimelineOps.addFx(p, VideoFx.Flash, 0) { "f" }
+        backend.render(request(p, a, star)) { }
+
+        val videos = fake.adds.filter { it["type"]?.jsonPrimitive?.contentOrNull == "video" }
+        assertEquals(listOf(0.0 to 0.5, 0.5 to 1.5, 1.5 to 2.0), videos.map { it["sourceStartSeconds"]!!.jsonPrimitive.double to it["sourceEndSeconds"]!!.jsonPrimitive.double },
+            "the clip is cut where the effects start and end")
+        val shaders = fake.adds.filter { it["type"]?.jsonPrimitive?.contentOrNull == "effect" && it["propertyOverrides"] != null }
+        assertEquals(listOf("builtin:fx-glitch", "builtin:fx-light-leak"), shaders.map { it["assetId"]!!.jsonPrimitive.content })
+        assertEquals(1, shaders.map { it["targetItemId"]!!.jsonPrimitive.content }.distinct().size, "both on the middle piece only")
+        assertEquals(0.25 + 1.25 * 0.6, shaders[0]["propertyOverrides"]!!.jsonObject["intensity"]!!.jsonPrimitive.double, 1e-9)
+        assertEquals(listOf(1.0, 0.45, 0.2), shaders[1]["propertyOverrides"]!!.jsonObject["tint"]!!.jsonArray.map { it.jsonPrimitive.double }, "a colour goes as one vector")
+
+        val solid = fake.adds.single { it["type"]?.jsonPrimitive?.contentOrNull == "solid" }
+        assertEquals("#FFFFFF", solid["color"]!!.jsonPrimitive.content)
+        val white = fake.updates.single { it["type"]?.jsonPrimitive?.contentOrNull == "solid" }["keyframes"]!!.jsonObject["opacity"]!!.jsonArray
+        assertEquals(listOf(0.0, 0.8, 0.0), white.map { it.jsonObject["value"]!!.jsonPrimitive.double }, "the flash rises and fades")
+
+        val image = fake.adds.single { it["type"]?.jsonPrimitive?.contentOrNull == "image" }
+        assertEquals(6, image["fromFrame"]!!.jsonPrimitive.int)
+        val sticker = fake.updates.single { it["type"]?.jsonPrimitive?.contentOrNull == "image" }
+        val scale = sticker["keyframes"]!!.jsonObject["scale"]!!.jsonArray.map { it.jsonObject["value"]!!.jsonPrimitive.double }
+        assertTrue(scale.first() < scale.last() && scale.max() > scale.last(), "the sticker pops in: $scale")
+        assertEquals(0.0, sticker["keyframes"]!!.jsonObject["opacity"]!!.jsonArray.first().jsonObject["value"]!!.jsonPrimitive.double)
     }
 
     @Test fun CC_EDIT_09_CC_AUDIO_03_soundsPlayFromAudioFilesOnTracksWhereNoneTouch() = runBlocking {
@@ -349,7 +386,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
         val results = list.mapIndexed { i, e ->
             val add = e.jsonObject
             val type = add["type"]!!.jsonPrimitive.content
-            add["assetId"]?.jsonPrimitive?.content?.let { assetId ->
+            add["assetId"]?.jsonPrimitive?.content?.takeUnless { it.startsWith("builtin:") }?.let { assetId ->
                 val asset = pool.firstOrNull { it.id == assetId } ?: return failed("adds[$i]: no pool asset matching \"$assetId\"")
                 add["sourceEndSeconds"]?.jsonPrimitive?.doubleOrNull?.let { end ->
                     if (Math.round(end * 30) > asset.frames) return failed("adds[$i]: source end ${end}s exceeds the asset length (${"%.2f".format(asset.frames / 30.0)}s)")
@@ -378,7 +415,8 @@ class FakeOpenChatCut(private val mediaDir: Path) {
         val stream = if (file.toString().endsWith(".m4a")) "a:0" else "v:0"
         val p = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "stream=duration", "-of", "csv=p=0", file.toString()).start()
         val out = p.inputStream.bufferedReader().readText().trim(); p.waitFor(30, TimeUnit.SECONDS)
-        return Math.round(out.toDouble() * 30).toInt()
+        // A still picture has no length.
+        return out.toDoubleOrNull()?.let { Math.round(it * 30).toInt() } ?: 0
     }
 
     companion object {

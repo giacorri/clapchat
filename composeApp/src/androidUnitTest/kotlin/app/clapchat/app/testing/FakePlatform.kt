@@ -1,5 +1,6 @@
 package app.clapchat.app.testing
 
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -77,7 +78,8 @@ class FakePlatform(private val server: FakeServer? = null) : Platform {
     override fun openVideo(uri: String) { opened += uri }
 
     override suspend fun localThumbnail(uri: String): ImageBitmap? = null
-    override suspend fun decodeImage(bytes: ByteArray): ImageBitmap? = null
+    override suspend fun decodeImage(bytes: ByteArray): ImageBitmap? =
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 
     val players = mutableListOf<FakePlayer>()
     override fun createPlayer(): PreviewPlayer = FakePlayer().also { players += it }

@@ -23,6 +23,8 @@ import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
+import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.VideoFx
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -324,5 +326,107 @@ class EndToEndTest {
         assertTrue(whitestInRow(out, 1.0, textAt(1.0)) > 200, "text at 1 s on y=${textAt(1.0)}")
         assertTrue(whitestInRow(out, 2.5, 0.75) > 200, "text at its end")
         assertTrue(whitestInRow(out, 2.5, 0.5) < 150, "text left its start")
+    }
+
+    /** Columns along a thin row at height [y] whose colour passes [pick], as the first and last; null when none. */
+    private fun run(f: Path, seconds: Double, y: Double, w: Int = 1080, pick: (Int, Int, Int) -> Boolean): Pair<Int, Int>? {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "format=rgb24,crop=iw:2:0:ih*$y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(30, TimeUnit.SECONDS)
+        check(b.size >= 3 * w) { "no frame at $seconds s" }
+        val hit = (0 until w).filter { x -> pick(b[3 * x].toInt() and 0xFF, b[3 * x + 1].toInt() and 0xFF, b[3 * x + 2].toInt() and 0xFF) }
+        return hit.takeIf { it.isNotEmpty() }?.let { it.first() to it.last() }
+    }
+
+    /** The export renderer's camera-shake noise (fbm of a hashed value grid), in 32-bit floats as a GPU runs it. */
+    private fun fbm(x: Float, y: Float): Float {
+        fun fract(v: Float) = v - kotlin.math.floor(v)
+        fun hash(px: Float, py: Float): Float {
+            var ax = fract(px * 123.34f); var ay = fract(py * 456.21f)
+            val d = ax * (ax + 45.32f) + ay * (ay + 45.32f)
+            ax += d; ay += d
+            return fract(ax * ay)
+        }
+        fun noise(px: Float, py: Float): Float {
+            val ix = kotlin.math.floor(px); val iy = kotlin.math.floor(py)
+            var fx = px - ix; var fy = py - iy
+            fx = fx * fx * (3f - 2f * fx); fy = fy * fy * (3f - 2f * fy)
+            val a = hash(ix, iy); val b = hash(ix + 1, iy); val c = hash(ix, iy + 1); val d = hash(ix + 1, iy + 1)
+            return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy
+        }
+        var v = 0f; var amp = 0.5f; var px = x; var py = y
+        repeat(4) { v += amp * noise(px, py); px *= 2f; py *= 2f; amp *= 0.5f }
+        return v
+    }
+
+    /**
+     * Stickers and video effects render as the preview draws them: a sticker where it is placed, popping in at its own
+     * size curve; a flash whitening the picture by its curve; a shake moving the picture by the export renderer's own
+     * noise, on a clock that starts with the effect. Other effects are rendered for a look by eye.
+     */
+    @Test fun CC_OVER_02_CC_OVER_06_stickersAndEffectsRenderWhereThePreviewShowsThem() = withBackend {
+        val clip = work.resolve("bar.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x808080:s=1080x1920:r=30:d=5,drawbox=x=530:y=0:w=20:h=1920:c=white:t=fill",
+            "-f", "lavfi", "-i", "sine=frequency=330:duration=5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip.toString())
+        val png = work.resolve("sticker.png")
+        ffmpeg("-f", "lavfi", "-i", "color=c=red:s=200x200,format=rgba,pad=300:300:50:50:color=black@0", "-frames:v", "1", png.toString())
+        var p = Project(id = "e2efx${System.currentTimeMillis()}", name = "End to end stickers and effects", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(upload(clip)))
+        val sticker = upload(png, "image/png")
+        p = TimelineOps.addSticker(p, sticker, 0, scale = 0.3) { "still" }
+        p = TimelineOps.updateSticker(p, "still") { it.copy(durationUs = 2_000_000, transform = it.transform.copy(x = 0.25, y = 0.25)) }
+        p = TimelineOps.addSticker(p, sticker, 2_500_000, scale = 0.3) { "pop" }
+        p = TimelineOps.updateSticker(p, "pop") { it.copy(motionIn = StickerMotion.Pop, transform = it.transform.copy(x = 0.75, y = 0.25)) }
+        p = TimelineOps.addFx(p, VideoFx.Flash, 0, 600_000) { "flash" }
+        p = TimelineOps.updateFx(p, "flash") { it.copy(intensity = 1.0) }
+        p = TimelineOps.addFx(p, VideoFx.Shake, 1_000_000, 1_000_000) { "shake" }
+        p = TimelineOps.addFx(p, VideoFx.Glitch, 3_000_000, 500_000) { "glitch" }
+        p = TimelineOps.addFx(p, VideoFx.Vhs, 3_500_000, 500_000) { "vhs" }
+        p = TimelineOps.addFx(p, VideoFx.LightLeak, 4_000_000, 500_000) { "leak" }
+        p = TimelineOps.addFx(p, VideoFx.Blur, 4_500_000, 500_000) { "blur" }
+        listOf("shake", "glitch", "vhs", "leak", "blur").forEach { id -> p = TimelineOps.updateFx(p, id) { it.copy(intensity = 0.6) } }
+        p = api.save(p)
+        val out = export(p, "stickers-effects")
+        System.getenv("CLAPCHAT_E2E_OUTPUT")?.let { dir -> listOf(0.1, 0.5, 1.2, 1.5, 2.55, 2.7, 3.2, 3.7, 4.2, 4.7).forEach { t ->
+            ffmpeg("-ss", "$t", "-i", out.toString(), "-frames:v", "1", Path(dir).resolve("fx-$t.png").toString()) } }
+        val red = { r: Int, g: Int, b: Int -> r > 200 && g < 60 && b < 60 }
+
+        // The still sticker: its red square (200 of its 300 px) at a quarter of the frame, 0.3 of its width wide.
+        val (l, r) = run(out, 1.0, 0.25, pick = red) ?: error("no sticker")
+        assertEquals(270.0, (l + r) / 2.0, 4.0, "sticker centre"); assertEquals(216.0, (r - l + 1).toDouble(), 6.0, "sticker size")
+        // The popping one is not there yet on its first frame, then grows past its size along the shared curve.
+        assertEquals(null, run(out, 2.505, 0.25, pick = red), "invisible as it starts")
+        val pop = TimelineOps.stickers(p).first { it.id == "pop" }
+        listOf(2.705, 2.805).forEach { t ->
+            val k = app.clapchat.shared.model.StickerMotions.at(pop, ((t - 2.5) * 30).toInt() * 1_000_000L / 30).scale / 0.3
+            val (pl, pr) = run(out, t, 0.25, pick = red) ?: error("no sticker at $t")
+            println("pop at $t s: ${pr - pl + 1} px, expected ${216 * k}")
+            assertEquals(216 * k, (pr - pl + 1).toDouble(), 6.0, "pop size at $t s")
+        }
+
+        // The flash: white over the grey by its curve.
+        val flash = TimelineOps.fxItems(p).first { it.id == "flash" }
+        listOf(0.105, 0.305, 0.705).forEach { t ->
+            val a = app.clapchat.shared.model.VideoFxLook.flash(flash, (t * 30).toInt() * 1_000_000L / 30)
+            val (g, _, _) = pixel(out, t, 0.25, 0.8)
+            println("flash at $t s: $g, expected ${128 + a * 127}")
+            assertEquals(128 + a * 127, g.toDouble(), 14.0, "flash at $t s")
+        }
+
+        // The shake moves the white bar by the renderer's own noise; its clock starts at 1 s.
+        val pass = app.clapchat.shared.model.VideoFxLook.passes(VideoFx.Shake, 0.6).single().params
+        listOf(1.205, 1.505, 1.805).forEach { t ->
+            val time = ((t * 30).toInt() - 30) / 30f * pass.getValue("speed").toFloat()
+            val shakeX = (fbm(time, 0f) - 0.5f) * pass.getValue("strength").toFloat() * 0.05f
+            val angle = (fbm(time * 0.5f, time * 0.5f) - 0.5f) * pass.getValue("rotation").toFloat() * 0.1f
+            val zoom = pass.getValue("zoom").toFloat() * (1f + kotlin.math.sin(time * 0.5f) * 0.02f * pass.getValue("breathe").toFloat())
+            // The bar is where the shader samples the source's middle: (cos a * px) / zoom + 0.5 + shakeX = 0.5.
+            val expected = (0.5 - shakeX * zoom / kotlin.math.cos(angle)) * 1080
+            val (bl, br) = whiteRun(out, t, 0.5) ?: error("no bar at $t s")
+            println("shake at $t s: bar at ${(bl + br) / 2.0}, expected $expected")
+            assertEquals(expected, (bl + br) / 2.0, 8.0, "bar at $t s")
+        }
+        val (bl, br) = whiteRun(out, 2.2, 0.5) ?: error("no bar")
+        assertEquals(540.0, (bl + br) / 2.0, 3.0, "still after the shake")
     }
 }

@@ -127,7 +127,7 @@ data class TrackSlot(val key: String, val clip: Clip, val role: SlotRole, val fr
     fun widthAt(t: Float): Long = if (fromUs == toUs) toUs else fromUs + ((toUs - fromUs) * ReplayEasing.geometry(progress(t))).roundToLong()
 }
 
-enum class ReplayLane { Overlay, Text, Caption, Music, Sound }
+enum class ReplayLane { Overlay, Text, Caption, Music, Sound, Sticker, Effect }
 
 /** An item of a secondary lane: start and end tween directly (§3.1); one that enters grows from its start. */
 data class LaneSlot(
@@ -494,6 +494,8 @@ object ReplayPlanner {
             TimelineOps.overlays(p).forEach { m[it.id] = Triple(ReplayLane.Overlay, it.startUs to it.startUs + it.durationUs, TimelineOps.asset(p, it.assetId)?.name ?: "Overlay") }
             TimelineOps.textItems(p).forEach { m[it.id] = Triple(ReplayLane.Text, it.startUs to it.startUs + it.durationUs, it.text) }
             TimelineOps.captions(p).forEach { m[it.id] = Triple(ReplayLane.Caption, it.startUs to it.startUs + it.durationUs, it.text) }
+            TimelineOps.stickers(p).forEach { m[it.id] = Triple(ReplayLane.Sticker, it.startUs to it.startUs + it.durationUs, it.name.ifBlank { "Sticker" }) }
+            TimelineOps.fxItems(p).forEach { m[it.id] = Triple(ReplayLane.Effect, it.startUs to it.startUs + it.durationUs, app.clapchat.shared.model.VideoFxLook.label(it.kind)) }
             TimelineOps.sounds(p).forEach { so ->
                 val name = TimelineOps.asset(p, so.assetId)?.name?.substringBeforeLast('.') ?: "Sound"
                 m[so.id] = Triple(ReplayLane.Sound, so.startUs to so.startUs + so.durationUs, if (so.muted) "$name · muted" else "$name · ${(so.volume * 100).roundToInt()}%")

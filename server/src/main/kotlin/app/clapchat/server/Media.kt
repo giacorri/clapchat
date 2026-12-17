@@ -17,7 +17,8 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
-data class Probe(val kind: MediaKind, val durationUs: Long, val width: Int, val height: Int, val hasAudio: Boolean)
+/** [alpha]: a still picture with transparency (a sticker), whose previews keep it. */
+data class Probe(val kind: MediaKind, val durationUs: Long, val width: Int, val height: Int, val hasAudio: Boolean, val alpha: Boolean = false)
 
 class MediaException(message: String) : Exception(message)
 
@@ -41,7 +42,7 @@ class Media(private val config: Config) {
         when {
             video == null && audio -> Probe(MediaKind.Audio, (duration * 1e6).toLong(), 0, 0, true)
             video == null -> throw MediaException("No video or audio found in the file")
-            isImage -> Probe(MediaKind.Image, 0, w, h, false)
+            isImage -> Probe(MediaKind.Image, 0, w, h, false, alpha = video.str("pix_fmt").orEmpty().let { "a" in it.removePrefix("pal") || it == "pal8" })
             // A video lasts as long as its picture: phones often record audio a few ms past the last
             // frame, and the container then reports the longer track, which no renderer can show.
             else -> {
@@ -58,6 +59,10 @@ class Media(private val config: Config) {
         val scale = "scale='if(gt(iw,ih),-2,min($s,iw))':'if(gt(iw,ih),min($s,ih),-2)'"
         when (probe.kind) {
             MediaKind.Image -> {
+                if (probe.alpha) {
+                    run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-vf", "$scale,format=rgba", "-frames:v", "1", target.resolveSibling(ALPHA_PROXY).toString()), 120)
+                    return@withContext
+                }
                 run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-vf", scale, "-frames:v", "1", "-q:v", "4", target.resolveSibling("proxy.jpg").toString()), 120)
                 return@withContext
             }
@@ -80,6 +85,12 @@ class Media(private val config: Config) {
 
     suspend fun makeThumbnail(source: Path, probe: Probe, target: Path) = withContext(Dispatchers.IO) {
         if (probe.kind == MediaKind.Audio) return@withContext
+        if (probe.alpha) {
+            // A sticker is drawn over the video from its thumbnail, big enough to fill a phone's preview.
+            run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-frames:v", "1",
+                "-vf", "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,format=rgba", target.resolveSibling(ALPHA_THUMBNAIL).toString()), 120)
+            return@withContext
+        }
         val at = if (probe.kind == MediaKind.Video) minOf(1.0, probe.durationUs / 2e6) else 0.0
         val seek = if (probe.kind == MediaKind.Video) listOf("-ss", "%.3f".format(at)) else emptyList()
         run(listOf(config.ffmpeg, "-y", "-v", "error") + seek + listOf("-i", source.toString(), "-frames:v", "1", "-vf", "scale=-2:320", "-q:v", "5", target.toString()), 120)
@@ -164,6 +175,9 @@ class Media(private val config: Config) {
 
     companion object {
         const val FILMSTRIP_FRAMES = 10
+        /** Previews of a picture with transparency are PNG, kept beside the JPEG names the others use. */
+        const val ALPHA_THUMBNAIL = "thumbnail.png"
+        const val ALPHA_PROXY = "proxy.png"
         private val IMAGE_CODECS = setOf("mjpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "hevc_image", "av1_image")
     }
 }

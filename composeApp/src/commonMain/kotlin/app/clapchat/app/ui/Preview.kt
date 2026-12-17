@@ -62,6 +62,9 @@ import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.Transform
+import app.clapchat.shared.model.StickerItem
+import app.clapchat.shared.model.StickerMotions
+import app.clapchat.shared.model.VideoFxLook
 import kotlin.math.roundToInt
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -140,7 +143,12 @@ fun PreviewStage(
         }
         val currentTarget by rememberUpdatedState(target)
         val texts = TimelineOps.allTexts(p).filter { playhead >= it.startUs && playhead < it.startUs + it.durationUs || it.id == selectedId }
-        val currentTexts by rememberUpdatedState(texts)
+        val stickers = TimelineOps.stickers(p).filter { playhead >= it.startUs && playhead < it.startUs + it.durationUs || it.id == selectedId }
+        // Texts and stickers take the same gestures; stickers are drawn over texts, so they come last.
+        val grips = texts.map { Grip(it.id, it.startUs, it.durationUs, it.transform, it.keyframes, null) } +
+            stickers.map { Grip(it.id, it.startUs, it.durationUs, it.transform, it.keyframes, it) }
+        val currentGrips by rememberUpdatedState(grips)
+        val currentProject by rememberUpdatedState(p)
         val currentPlayhead by rememberUpdatedState(playhead)
         val currentSelected by rememberUpdatedState(selectedId)
         val textSizes = remember { mutableStateMapOf<String, IntSize>() }
@@ -154,10 +162,18 @@ fun PreviewStage(
         val select by rememberUpdatedState(onSelectText)
         val editText by rememberUpdatedState(onEditText)
 
-        // The top-most text whose (rotated) box, with some slack for a finger, holds [at].
-        fun textAt(at: Offset): TextItem? = currentTexts.lastOrNull { t ->
-            val size = textSizes[t.id] ?: return@lastOrNull false
+        // A text's box as measured on screen; a sticker's as the export places its picture.
+        fun sizeOf(g: Grip, tr: Transform): IntSize? {
+            val st = g.sticker ?: return textSizes[g.id]
+            val (sw, sh) = stickerSource(currentProject, st, images)
+            val placed = Geometry.place(w, h, sw, sh, tr, null, true)
+            return IntSize(placed.width.roundToInt(), placed.height.roundToInt())
+        }
+
+        // The top-most text or sticker whose (rotated) box, with some slack for a finger, holds [at].
+        fun gripAt(at: Offset): Grip? = currentGrips.lastOrNull { t ->
             val tr = TimelineOps.transformAt(t.transform, t.keyframes, currentPlayhead - t.startUs)
+            val size = sizeOf(t, tr) ?: return@lastOrNull false
             val r = -tr.rotation * PI / 180
             val dx = at.x - tr.x * w; val dy = at.y - tr.y * h
             val lx = dx * cos(r) - dy * sin(r); val ly = dx * sin(r) + dy * cos(r)
@@ -167,9 +183,9 @@ fun PreviewStage(
         val gestures = Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
-                // The text under the finger, else the selected text: a small one can be pinched from around it.
-                val hit = textAt(down.position)
-                val text = hit ?: currentTexts.firstOrNull { it.id == currentSelected && currentPlayhead in it.startUs until it.startUs + it.durationUs }
+                // The text or sticker under the finger, else the selected one: a small one can be pinched from around it.
+                val hit = gripAt(down.position)
+                val text = hit ?: currentGrips.firstOrNull { it.id == currentSelected && currentPlayhead in it.startUs until it.startUs + it.durationUs }
                 if (hit != null) select(hit.id)
                 val clipTarget = if (text == null) currentTarget else null
                 if (text == null && clipTarget == null) return@awaitEachGesture
@@ -180,7 +196,7 @@ fun PreviewStage(
                 var turning = false
                 // What the text already sits on does not tick again when the drag starts.
                 var held = if (text != null && start != null) {
-                    val size = textSizes[text.id] ?: IntSize.Zero
+                    val size = sizeOf(text, start) ?: IntSize.Zero
                     snapText(start.x, start.y, size.width.toDouble(), size.height.toDouble(), start.rotation, w, h, snapReach)
                 } else Snap.NONE
                 do {
@@ -206,8 +222,8 @@ fun PreviewStage(
                         if (text == null) clipTarget?.let { (id, at) -> clipTransform(id, at) { t -> t.copy(x = t.x + dp.x / w, y = t.y + dp.y / h, scale = t.scale * dz, rotation = t.rotation + spin) } }
                     }
                     if (text != null && start != null) {
-                        val size = textSizes[text.id] ?: IntSize.Zero
-                        val scale = (start.scale * zoom).coerceIn(0.2, 5.0)
+                        val size = sizeOf(text, start) ?: IntSize.Zero
+                        val scale = (start.scale * zoom).coerceIn(if (text.sticker != null) 0.05 else 0.2, 5.0)
                         // The box grows with the pinch; its size on screen was measured at the start scale.
                         val k = scale / start.scale
                         val snap = snapText(start.x + pan.x / w, start.y + pan.y / h, size.width * k, size.height * k,
@@ -222,25 +238,33 @@ fun PreviewStage(
                 if (moving) gestureEnd()
             }
         }.pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = { at -> textAt(at)?.let { editText(it.id) } })
+            detectTapGestures(onDoubleTap = { at -> gripAt(at)?.takeIf { it.sticker == null }?.let { editText(it.id) } })
         }
 
         Box(Modifier.fillMaxSize().testTag(TestTags.PREVIEW).then(gestures)) {
             if (clip != null) {
                 val asset = TimelineOps.asset(p, clip.assetId)
-                val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local)
+                // A zoom pulse scales the picture as the export's sampled keyframes do.
+                val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local).let { it.copy(scale = it.scale * VideoFxLook.zoomAt(p, playhead)) }
                 if (clip.blurFill > 0) {
                     images.thumbnails[clip.assetId]?.let { img ->
                         Image(img, null, Modifier.fillMaxSize().blur((4 + clip.blurFill * 0.3f).dp).graphicsLayer { alpha = 0.85f }, contentScale = ContentScale.Crop)
                     }
                 }
                 val look = Looks.combined(clip.effects).color
+                val shaders = fxFrame(p, playhead, asset?.width ?: 0, asset?.height ?: 0, contain = clip.blurFill > 0)
                 Placed(asset?.width ?: 0, asset?.height ?: 0, w, h, t, clip.crop, contain = clip.blurFill > 0, fx = fx, selected = clip.id == selectedId) {
-                    player.Surface(Modifier.fillMaxSize(), if (look.isNeutral) null else Geometry.colorMatrix(look))
+                    Box(Modifier.fillMaxSize().videoFx(shaders)) {
+                        player.Surface(Modifier.fillMaxSize(), if (look.isNeutral) null else Geometry.colorMatrix(look))
+                    }
                 }
             }
             overlays.forEach { o -> OverlayView(p, o, playhead - o.startUs, images, w, h, o.id == selectedId) }
+            // A flash whitens the picture and its overlays, under texts and stickers, as in the export.
+            val flash = VideoFxLook.flashAt(p, playhead).toFloat()
+            if (flash > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = flash)))
             TextLayers(p, texts, playhead, selectedId, w, h) { id, size -> textSizes[id] = size }
+            stickers.forEach { st -> StickerView(p, st, playhead, images, w, h, st.id == selectedId) }
             SnapGuides(guides, w, h)
         }
     }
@@ -286,6 +310,49 @@ private fun Placed(
         }
     }
 }
+
+/** A text or a sticker as the preview's gestures see it; [sticker] is null for a text. */
+private class Grip(val id: String, val startUs: Long, val durationUs: Long, val transform: Transform, val keyframes: List<app.clapchat.shared.model.KeyframeTrack>, val sticker: StickerItem?) {
+    val endUs get() = startUs + durationUs
+}
+
+/** A sticker's picture size: the asset's, else the loaded image's. */
+private fun stickerSource(p: Project, st: StickerItem, images: ClipImages): Pair<Double, Double> {
+    val a = TimelineOps.asset(p, st.assetId)
+    val img = images.thumbnails[st.assetId]
+    val sw = a?.width?.takeIf { it > 0 } ?: img?.width ?: 1
+    val sh = a?.height?.takeIf { it > 0 } ?: img?.height ?: 1
+    return sw.toDouble() to sh.toDouble()
+}
+
+/** A sticker placed like the export's picture, with its in and out motion; seen faintly when selected outside its time. */
+@Composable
+private fun StickerView(p: Project, st: StickerItem, at: Long, images: ClipImages, w: Double, h: Double, selected: Boolean) {
+    val (sw, sh) = stickerSource(p, st, images)
+    val visible = at >= st.startUs && at < st.startUs + st.durationUs
+    val t = if (visible) StickerMotions.at(st, at - st.startUs) else TimelineOps.transformAt(st.transform, st.keyframes, (at - st.startUs).coerceIn(0, st.durationUs)).let { it.copy(opacity = it.opacity * 0.4) }
+    val img = images.thumbnails[st.assetId]
+    Placed(sw.roundToInt(), sh.roundToInt(), w, h, t, null, contain = true, selected = selected) {
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        else Box(Modifier.fillMaxSize().background(Palette.surfaceRaised.copy(alpha = 0.5f), RoundedCornerShape(8.dp)))
+    }
+}
+
+/**
+ * The shader effects at [at] over the main clip: where the export's staging canvas holds the picture (fitted to the
+ * canvas, before the clip's own transform) and the clock of the piece the export cuts there, on whole frames.
+ */
+private fun fxFrame(p: Project, at: Long, srcW: Int, srcH: Int, contain: Boolean): FxFrame? {
+    val passes = VideoFxLook.active(p, at).flatMap { VideoFxLook.passes(it.kind, it.intensity) }
+    if (passes.isEmpty() || srcW <= 0 || srcH <= 0) return null
+    val (cw, ch) = fxCanvas(p.format)
+    val k = if (contain) min(cw / srcW, ch / srcH) else kotlin.math.max(cw / srcW, ch / srcH)
+    val pw = srcW * k; val ph = srcH * k
+    val frames = VideoFxLook.timeUs(p, at) * FX_FPS / 1_000_000
+    return FxFrame(passes, frames.toFloat() / FX_FPS, cw, ch, (cw - pw) / 2, (ch - ph) / 2, pw, ph)
+}
+
+private const val FX_FPS = 30
 
 @Composable
 private fun OverlayView(p: Project, o: OverlayItem, localUs: Long, images: ClipImages, w: Double, h: Double, selected: Boolean) {

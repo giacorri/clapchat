@@ -126,6 +126,7 @@ class Store(private val config: Config) {
                 is Clip -> add(it.assetId)
                 is OverlayItem -> add(it.assetId)
                 is AudioItem -> add(it.assetId)
+                is app.clapchat.shared.model.StickerItem -> add(it.assetId)
                 else -> Unit
             }
         }

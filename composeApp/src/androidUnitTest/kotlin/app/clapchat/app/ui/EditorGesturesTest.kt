@@ -28,6 +28,7 @@ import app.clapchat.app.testing.FakePlatform
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.Fixtures.SECOND
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.MediaKind
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -219,6 +220,64 @@ class EditorGesturesTest {
         }
         assertTrue(text().transform.scale in pinched.scale * 1.3..pinched.scale * 1.6, "scale ${pinched.scale} -> ${text().transform.scale}")
         assertEquals(1, robot.project.tracks.flatMap { it.items }.count { it is app.clapchat.shared.model.TextItem })
+    }
+
+    /** Three clips with a face sticker over the first 3 s, in the middle of the picture, and a glitch from 0 to 2 s. */
+    private fun withStickerAndEffect() = Fixtures.threeClips().let { p ->
+        val withSticker = TimelineOps.addSticker(p, app.clapchat.shared.model.AssetRef("stk-face-laugh", "Laughing", MediaKind.Image, 0, 512, 486), 0, "face-laugh", "Laughing") { "st" }
+        TimelineOps.addFx(withSticker, app.clapchat.shared.model.VideoFx.Glitch, 0) { "fx" }
+    }
+
+    private fun sticker() = TimelineOps.stickers(robot.project).single()
+
+    @Test fun CC_GEST_06_aStickerIsDraggedTwistedAndPinchedOnThePreview() {
+        robot.open(withStickerAndEffect())
+        // A drag on the sticker picks it and moves it, though nothing was selected.
+        robot.preview().performTouchInput { down(center); repeat(6) { moveBy(Offset(-6f, 8f), delayMillis = 30) }; up() }
+        val moved = sticker().transform
+        assertTrue(moved.x < 0.47 && moved.y > 0.53, "moved to ${moved.x}, ${moved.y}")
+        rule.onNodeWithText("Animate").assertIsDisplayed()
+        fun centre(w: Float, h: Float) = sticker().transform.let { Offset((it.x * w).toFloat(), (it.y * h).toFloat()) }
+        // Two fingers on it turn it and size it.
+        robot.preview().performTouchInput {
+            val c = centre(width.toFloat(), height.toFloat())
+            fun pt(deg: Double, sign: Int) = c + Offset((sign * 40 * kotlin.math.cos(Math.toRadians(deg))).toFloat(), (sign * 40 * kotlin.math.sin(Math.toRadians(deg))).toFloat())
+            down(0, pt(0.0, -1)); down(1, pt(0.0, 1))
+            for (step in 1..10) { updatePointerTo(0, pt(step * 3.0, -1)); updatePointerTo(1, pt(step * 3.0, 1)); move(delayMillis = 30) }
+            up(0); up(1)
+        }
+        assertTrue(sticker().transform.rotation in 22.0..34.0, "rotation ${sticker().transform}")
+        robot.preview().performTouchInput {
+            val c = centre(width.toFloat(), height.toFloat())
+            pinch(c - Offset(10f, 0f), c - Offset(20f, 0f), c + Offset(10f, 0f), c + Offset(20f, 0f), durationMillis = 400)
+        }
+        val pinched = sticker().transform.scale
+        assertTrue(pinched in moved.scale * 1.6..moved.scale * 2.4, "scale ${moved.scale} -> $pinched")
+    }
+
+    @Test fun CC_GEST_03_stickersAndEffectsMoveAndStretchOnTheirRows() {
+        robot.open(withStickerAndEffect())
+        // The effect's row comes first under the clips, the sticker's after it.
+        robot.timeline().performTouchInput { click(Offset(with(robot) { xAt(SECOND) }, robot.laneY(0))) }
+        robot.timeline().performTouchInput {
+            down(Offset(with(robot) { xAt(SECOND) }, robot.laneY(0)))
+            repeat(6) { moveBy(Offset(robot.pxPerSecond / 6, 0f), delayMillis = 30) }
+            up()
+        }
+        val fx = TimelineOps.fxItems(robot.project).single()
+        near(SECOND, fx.startUs)
+        assertEquals(2 * SECOND, fx.durationUs)
+        // Its end brought on screen, the sticker is selected on its row and its end dragged a second on.
+        robot.scrubBy(-2 * robot.pxPerSecond, y = 5f)
+        val playhead = platform.players.single().seeks.last()
+        robot.timeline().performTouchInput { click(Offset(with(robot) { xAt(2 * SECOND, playhead) }, robot.laneY(1))) }
+        rule.onNodeWithText("Animate").assertIsDisplayed()
+        robot.timeline().performTouchInput {
+            down(Offset(with(robot) { xAt(3 * SECOND, playhead) } - 4f, robot.laneY(1)))
+            repeat(6) { moveBy(Offset(robot.pxPerSecond / 6, 0f), delayMillis = 30) }
+            up()
+        }
+        near(4 * SECOND, sticker().durationUs)
     }
 
     @Test fun CC_GEST_08_aDraggedTextSnapsToTheCentreWithATick() {

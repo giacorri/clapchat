@@ -19,6 +19,15 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
   A new sound takes the first row with room; a sound dragged to a full place opens a row there; an empty row goes
   (`TimelineOps.addAudio`, `moveSoundToRow`, `settleSound`). Schema 4 documents had one sound per track and are
   packed into rows on reading.
+- The `stickers` track holds **stickers**: a picture (a catalogue drawing or a phone PNG with transparency) placed
+  like an overlay, with its own in and out motion (pop, fade, slide) and opacity. `StickerMotions` is the one place
+  the motion is worked out: the preview samples `at`, the export bakes `keyframes`. The catalogue ships inside the
+  server (`server/src/main/resources/stickers`, own CC0 drawings, licences in its `LICENSES.md`, made by
+  `server/stickers/make_stickers.py`); `GET /stickers` lists it, `POST /stickers/{id}/asset` makes a drawing an
+  ordinary asset (`stk-<id>`) the first time a project uses it.
+- The `fx` track holds **video effects** over a stretch of time (`VideoFxItem`: kind and strength); a clip's effects
+  are effect items spanning it. `VideoFxLook` turns a kind and strength into the export renderer's shader passes
+  and numbers, and says where the export cuts the main track so each effect's clock starts where the effect does.
 - How loud a sound is at each moment (volume, fades, music stepping down under voice-overs) is one shared
   function, `SoundMix`: the preview samples `gainAt`, the export sends `duckCurve` as volume keyframes.
 - The built-in **library** of music and sound effects ships inside the server (`server/src/main/resources/library`,
@@ -71,6 +80,11 @@ How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixe
   an outline renders as its soft shadow);
 - colour: brightness/contrast/saturation become filters, warmth, sepia, vignette and grain become library
   looks; fades and audio fades map to fades and volume keyframes;
+- stickers become image items on tracks above the texts, their motion baked into keyframes; video effects cut the
+  main clips into pieces at their edges (`VideoFxLook.pieces`) and add OpenChatCut's built-in shader effects to the
+  pieces under them, a flash is a white solid with opacity keyframes and the pulse is sampled scale keyframes. The
+  app's preview runs the same shader formulas (AGSL, `VideoFxPreview.android.kt`), so it shows what the export
+  draws; an effect the export cannot reproduce exactly is not offered;
 - exports are 480p, 720p or 1080p (OpenChatCut's limit), with a bitrate from the preset or a size target.
 
 Tested against OpenChatCut v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`). A new backend implements the same
@@ -88,7 +102,8 @@ faster-whisper and OpenCV), `ToolMath` the pure parts (silence cuts, caption gro
 ## The timeline as MCP
 `POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects` and a few edits
 (`split_at`, `move_clip`, `trim_clip`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
-`update_text`, `delete_item`, `set_format`, `extract_audio`). Edits bump the revision exactly like the app's saves. This is the
+`update_text`, `list_stickers`, `add_sticker`, `update_sticker`, `add_effect`, `update_effect`, `delete_item`,
+`set_format`, `extract_audio`). Edits bump the revision exactly like the app's saves. This is the
 API the in-app agent chat (0.2) will use.
 
 ## API

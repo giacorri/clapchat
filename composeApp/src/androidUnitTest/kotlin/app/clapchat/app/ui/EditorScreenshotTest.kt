@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -171,6 +173,52 @@ class EditorScreenshotTest {
     @Test fun audioTools() { editor().tool("Audio"); shot("audio_tools") }
 
     /** The music library: moods drawn as icons, a piece being heard with its ring filling, Add on each. */
+    /** The Stickers panel on its first family, each drawing loaded from the server. */
+    @Test fun panelStickers() {
+        val robot = editor(paired = true)
+        robot.tool("Stickers")
+        robot.work.awaitUntil(what = "the sticker drawings") { rule.onAllNodesWithContentDescription("Laughing").fetchSemanticsNodes().isNotEmpty() }
+        robot.idle(); rule.mainClock.advanceTimeBy(1_000)
+        shot("panel_stickers")
+    }
+
+    /** Effects, each tile playing on the clip's frame (a plain colour here: the test player has no picture). */
+    @Test fun panelEffects() {
+        val robot = editor(paired = true)
+        robot.tool("Effects")
+        rule.mainClock.advanceTimeBy(1_000)
+        shot("panel_effects")
+    }
+
+    /** A face sticker over the picture, selected, and a glitch over the first two seconds on its own row. */
+    private fun stickerEditor(): EditorRobot {
+        val server = FakeServer(allTools)
+        var p = Fixtures.threeClips()
+        p = app.clapchat.shared.model.TimelineOps.addSticker(p, AssetRef("stk-face-laugh", "Laughing", MediaKind.Image, 0, 512, 486), 0, "face-laugh", "Laughing") { "st" }
+        p = app.clapchat.shared.model.TimelineOps.updateSticker(p, "st") { it.copy(transform = it.transform.copy(x = 0.62, y = 0.4, rotation = -12.0)) }
+        p = app.clapchat.shared.model.TimelineOps.addFx(p, app.clapchat.shared.model.VideoFx.Glitch, 0) { "fx" }
+        server.projects[p.id] = p
+        server.addAsset("stk-face-laugh", app.clapchat.app.LocalMedia("file:///stk.png", "Laughing.png", "image/png", 1000, MediaKind.Image, 0, 512, 486, false))
+        val robot = EditorRobot(rule, FakePlatform(server), p.id)
+        robot.connect()
+        robot.app.knowAsset(app.clapchat.shared.api.Asset("stk-face-laugh", "Laughing.png", MediaKind.Image, 1000, app.clapchat.shared.api.AssetState.Ready, 0, 512, 486))
+        robot.open(p)
+        robot.preview().performTouchInput { click(Offset(width * 0.62f, height * 0.4f)) }
+        robot.work.awaitUntil(what = "the sticker picture") { rule.onAllNodesWithText("Animate").fetchSemanticsNodes().isNotEmpty() }
+        robot.idle(); rule.mainClock.advanceTimeBy(1_000)
+        return robot
+    }
+
+    @Test fun editorStickerAndEffect() { stickerEditor(); shot("editor_sticker_effect") }
+
+    @Test fun panelStickerAnimate() {
+        val robot = stickerEditor()
+        robot.tool("Animate")
+        rule.onNodeWithTag(TestTags.motion("in", "Pop")).performClick()
+        rule.mainClock.advanceTimeBy(1_000)
+        shot("panel_sticker_animate")
+    }
+
     @Test fun panelMusicLibrary() {
         val robot = editor(paired = true)
         robot.tool("Audio"); robot.tool("Music")

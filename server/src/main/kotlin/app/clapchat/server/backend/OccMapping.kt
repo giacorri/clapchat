@@ -15,6 +15,7 @@ import app.clapchat.shared.model.TextMetrics
 import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.Transform
+import app.clapchat.shared.model.VideoFxLook
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -209,6 +210,13 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
         }
     }
 
+    /** Opacity keyframes as OpenChatCut's `keyframes` field, e.g. a flash's white. */
+    fun opacityKeys(out: JsonObjectBuilder, keys: List<app.clapchat.shared.model.Keyframe>) {
+        out.put("opacity", buildJsonArray {
+            keys.forEach { k -> add(buildJsonObject { put("frame", frames(k.atUs)); put("value", round(k.value.coerceIn(0.0, 1.0))); put("easing", easing(k.easing)) }) }
+        })
+    }
+
     /** A "#RRGGBB" or "#RRGGBBAA" colour as CSS rgba(). */
     fun css(hex: String): String {
         val (r, g, b) = TextColors.rgb(hex)
@@ -227,6 +235,23 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
     private fun round(v: Double) = (v * 1000).roundToInt() / 1000.0
 
     companion object {
+        /** OpenChatCut's library shader for each of [VideoFxLook]'s; their uniforms are the passes' parameters. */
+        fun shaderAsset(s: VideoFxLook.Shader): String = when (s) {
+            VideoFxLook.Shader.Shake -> "builtin:fx-shake"
+            VideoFxLook.Shader.Glitch -> "builtin:fx-glitch"
+            VideoFxLook.Shader.RgbSplit -> "builtin:fx-rgb-split"
+            VideoFxLook.Shader.SoftBlur -> "builtin:fx-soft-blur"
+            VideoFxLook.Shader.Crt -> "builtin:fx-crt"
+            VideoFxLook.Shader.LightLeak -> "builtin:fx-light-leak"
+        }
+
+        /** A pass's parameters as `propertyOverrides`; a colour split in `<name>R/G/B` goes as one `[r, g, b]`. */
+        fun shaderOverrides(out: JsonObjectBuilder, pass: VideoFxLook.Pass) {
+            val colours = pass.params.keys.filter { it.endsWith("R") && pass.params.containsKey(it.dropLast(1) + "G") }.map { it.dropLast(1) }
+            pass.params.forEach { (k, v) -> if (colours.none { k == it + "R" || k == it + "G" || k == it + "B" }) out.put(k, v) }
+            colours.forEach { c -> out.put(c, buildJsonArray { listOf("R", "G", "B").forEach { add(kotlinx.serialization.json.JsonPrimitive(pass.params.getValue(c + it))) } }) }
+        }
+
         const val LOOK_THRESHOLD = 0.2
         fun nearlyEqual(a: Double, b: Double) = abs(a - b) < 1e-6
     }

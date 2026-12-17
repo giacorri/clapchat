@@ -258,6 +258,21 @@ class AppModel(
     /** The mood or family last picked in the library, per kind, so the panel opens where it was left. */
     val libraryCategory = mutableMapOf<app.clapchat.shared.api.LibraryKind, String>()
 
+    /** The built-in stickers as last loaded, so the Stickers panel opens on them at once. */
+    var stickers: List<app.clapchat.shared.api.StickerInfo>? = null
+    /** The sticker family last picked; null is Recent (or all, when nothing was used yet). */
+    var stickerCategory: String? = null
+
+    /** Stickers used last, newest first, across projects and launches. */
+    val recentStickers: List<String> get() = recentStickersCache ?: (platform.readFile(RECENT_STICKERS)?.lines()?.filter { it.isNotBlank() } ?: emptyList()).also { recentStickersCache = it }
+    private var recentStickersCache: List<String>? = null
+
+    fun usedSticker(id: String) {
+        val next = (listOf(id) + recentStickers.filter { it != id }).take(RECENT_STICKER_COUNT)
+        recentStickersCache = next
+        platform.writeFile(RECENT_STICKERS, next.joinToString("\n"))
+    }
+
     /** An asset the server just made (a library sound), known at once without another round trip. */
     fun knowAsset(a: Asset) { _assets.value = _assets.value + (a.id to a) }
 
@@ -266,6 +281,9 @@ class AppModel(
 }
 
 /** A small in-memory cache of thumbnails and filmstrips fetched from the server. */
+private const val RECENT_STICKERS = "recent-stickers.txt"
+private const val RECENT_STICKER_COUNT = 16
+
 class ImageCache(private val app: AppModel) {
     private val cache = LinkedHashMap<String, ImageBitmap>()
     private val lock = Mutex()

@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
@@ -46,6 +48,11 @@ import app.clapchat.shared.model.TextFonts
 import app.clapchat.shared.model.TextPreset
 import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.StickerItem
+import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.StickerMotions
+import app.clapchat.shared.model.VideoFx
+import app.clapchat.shared.model.VideoFxLook
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.TransitionKind
 import org.junit.Rule
@@ -301,6 +308,114 @@ class EditorFeaturesTest {
         rule.onNodeWithContentDescription("Sign").assertIsSelected()
         keep()
         assertEquals(TextPreset.Sign.applyTo(TextStyle()), textStyle())
+    }
+
+    @Test fun CC_OVER_02_stickersComeInFamiliesWithSearchRecentsAndThePhone() {
+        val server = FakeServer()
+        with(editor(server)) {
+            tool("Stickers")
+            listOf("Faces", "Reactions", "Labels", "Arrows", "Shapes", "Frames").forEach { rule.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
+            // Nothing used yet: no Recent, the first family open.
+            assertTrue(rule.onAllNodes(hasText("Recent")).fetchSemanticsNodes().isEmpty())
+            rule.onNodeWithTag(TestTags.sticker("face-laugh")).assertIsDisplayed()
+            rule.onNodeWithText("Labels").performScrollTo().performClick()
+            rule.onNodeWithTag(TestTags.sticker("label-wow")).performClick()
+            awaitProject { TimelineOps.stickers(it).isNotEmpty() }
+            val st = TimelineOps.stickers(project).single()
+            assertEquals(listOf("stk-label-wow", "label-wow", "Wow"), listOf(st.assetId, st.stickerId, st.name))
+            assertEquals(0L, st.startUs)
+            assertEquals(StickerItem.SCALE, st.transform.scale)
+            assertEquals(listOf("label-wow"), server.stickerUses)
+            // A frame starts as wide as the picture.
+            rule.onNodeWithText("Frames").performScrollTo().performClick()
+            rule.onNodeWithTag(TestTags.sticker("frame-film")).performClick()
+            awaitProject { TimelineOps.stickers(it).size == 2 }
+            assertEquals(1.0, TimelineOps.stickers(project)[1].transform.scale)
+            // Search reads names and tags across families; nothing found says so.
+            rule.onNodeWithTag(TestTags.STICKER_SEARCH).performTextReplacement("heart")
+            rule.onNodeWithTag(TestTags.sticker("react-heart")).assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.sticker("face-love")).assertIsDisplayed()
+            assertTrue(rule.onAllNodes(hasTestTag(TestTags.sticker("label-wow"))).fetchSemanticsNodes().isEmpty())
+            // Picking a found sticker puts the keyboard away, so the sticker is seen on the picture.
+            rule.onNodeWithTag(TestTags.STICKER_SEARCH).performClick().assertIsFocused()
+            rule.onNodeWithTag(TestTags.sticker("react-heart")).performClick()
+            awaitProject { TimelineOps.stickers(it).size == 3 }
+            rule.onNodeWithTag(TestTags.STICKER_SEARCH).assertIsNotFocused()
+            rule.onNodeWithTag(TestTags.STICKER_SEARCH).performTextReplacement("zebra")
+            rule.onNodeWithText("No sticker for “zebra”. Try a feeling, a shape or a word like wow.").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Clear search").performClick()
+            // A picture from the phone becomes a sticker of its own.
+            platform.nextPick = listOf(Fixtures.media("cat.png", MediaKind.Image))
+            rule.onNodeWithTag(TestTags.FROM_PHONE).performClick()
+            assertEquals(setOf(MediaKind.Image), platform.pickRequests.last())
+            assertEquals("cat", TimelineOps.stickers(project).last().name)
+            keep()
+            // The next time the panel opens on the family left open; Recent holds what was used, newest first.
+            tool("Stickers")
+            rule.onNodeWithText("Frames").performScrollTo().assertIsSelected()
+            rule.onNodeWithText("Recent").performScrollTo().performClick()
+            rule.onNodeWithTag(TestTags.sticker("frame-film")).assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.sticker("label-wow")).assertIsDisplayed()
+            assertEquals(listOf("react-heart", "frame-film", "label-wow"), app.recentStickers)
+        }
+    }
+
+    @Test fun CC_OVER_02_aStickerAnimatesInAndOutAndFades() {
+        val server = FakeServer()
+        with(editor(server)) {
+            tool("Stickers")
+            rule.onNodeWithTag(TestTags.sticker("face-laugh")).performClick()
+            awaitProject { TimelineOps.stickers(it).isNotEmpty() }
+            keep()
+            // The new sticker is selected, its tools at hand.
+            tool("Animate")
+            rule.onNodeWithTag(TestTags.motion("in", "Pop")).performClick()
+            rule.onNodeWithTag(TestTags.motion("out", "Slide")).performClick()
+            rule.onNodeWithTag(TestTags.STICKER_OPACITY).performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+            val st = TimelineOps.stickers(project).single()
+            assertEquals(StickerMotion.Pop, st.motionIn)
+            assertEquals(StickerMotion.Slide, st.motionOut)
+            assertEquals(0.5, st.transform.opacity, 1e-6)
+            // Picking the way out shows it: the playhead goes to where it starts.
+            assertEquals(st.startUs + st.durationUs - StickerMotions.outLength(st), platform.players.single().seeks.last())
+            keep()
+            tool("Delete")
+            assertTrue(TimelineOps.stickers(project).isEmpty())
+        }
+    }
+
+    @Test fun CC_OVER_06_anEffectIsAddedSwappedTunedAndTakenAway() {
+        val server = FakeServer()
+        with(editor(server)) {
+            tool("Effects")
+            VideoFxLook.ALL.forEach { rule.onNodeWithTag(TestTags.effect(it.name)).performScrollTo().assertIsDisplayed() }
+            rule.onNodeWithText("Tap an effect to add it at the playhead, on its own row. Drag its ends on the timeline.").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.effect("Glitch")).performScrollTo().performClick()
+            val fx = TimelineOps.fxItems(project).single()
+            assertEquals(listOf(VideoFx.Glitch, 0L, VideoFxLook.DEFAULT_US), listOf(fx.kind, fx.startUs, fx.durationUs))
+            assertEquals(VideoFxLook.DEFAULT_INTENSITY, fx.intensity)
+            // With the effect selected another tile swaps it in place, and the slider sets its strength.
+            rule.onNodeWithTag(TestTags.effect("Vhs")).performScrollTo().performClick()
+            rule.onNodeWithTag(TestTags.FX_INTENSITY).performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(0.9f) }
+            val swapped = TimelineOps.fxItems(project).single()
+            assertEquals(listOf(fx.id, VideoFx.Vhs), listOf(swapped.id, swapped.kind))
+            assertEquals(0.9, swapped.intensity, 1e-6)
+            rule.onNodeWithTag(TestTags.effect("Vhs")).assertIsSelected()
+            keep()
+            // The next effect takes the strength used last; with a clip selected it covers that clip.
+            selectFirst()
+            scrubBy(-5 * pxPerSecond, y = 5f)
+            tapClipAt(5 * SECOND, platform.players.single().seeks.last())
+            tool("Effects")
+            rule.onNodeWithText("Tap an effect to put it over the selected clip.").performScrollTo().assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.effect("Shake")).performScrollTo().performClick()
+            val shake = TimelineOps.fxItems(project).last()
+            assertEquals(listOf(VideoFx.Shake, 4 * SECOND, 4 * SECOND), listOf(shake.kind, shake.startUs, shake.durationUs))
+            assertEquals(0.9, shake.intensity, 1e-6)
+            // None takes the selected effect away.
+            rule.onNodeWithTag(TestTags.effect("none")).performScrollTo().performClick()
+            assertEquals(listOf(VideoFx.Vhs), TimelineOps.fxItems(project).map { it.kind })
+        }
     }
 
     @Test fun CC_OVER_05_captionsPanelAsksTheServerAndAddsTimedCaptions() {

@@ -115,7 +115,15 @@ object TimelineOps {
 
     fun item(p: Project, id: String): Item? = p.tracks.firstNotNullOfOrNull { t -> t.items.firstOrNull { it.id == id } }
 
+    /** Stickers, in the order they were added (the last one is drawn on top). */
+    fun stickers(p: Project): List<StickerItem> = p.tracks.firstOrNull { it.id == STICKER_TRACK_ID }?.items?.filterIsInstance<StickerItem>() ?: emptyList()
+
+    /** Video effects over stretches of time, in the order they were added. */
+    fun fxItems(p: Project): List<VideoFxItem> = p.tracks.firstOrNull { it.id == FX_TRACK_ID }?.items?.filterIsInstance<VideoFxItem>() ?: emptyList()
+
     const val TEXT_TRACK_ID = "text"
+    const val STICKER_TRACK_ID = "stickers"
+    const val FX_TRACK_ID = "fx"
     const val MUSIC_TRACK_ID = "music"
     const val CAPTIONS_TRACK_ID = "captions"
     const val OVERLAY_TRACK_PREFIX = "overlay-"
@@ -168,6 +176,12 @@ object TimelineOps {
     ).let(::normalize)
 
     fun duplicate(p: Project, clipId: String, id: () -> String = ::newId): Project {
+        stickers(p).firstOrNull { it.id == clipId }?.let { s ->
+            return addLayerItem(p, STICKER_TRACK_ID, s.copy(id = id(), startUs = s.startUs + s.durationUs))
+        }
+        fxItems(p).firstOrNull { it.id == clipId }?.let { f ->
+            return addLayerItem(p, FX_TRACK_ID, f.copy(id = id(), startUs = f.startUs + f.durationUs))
+        }
         val overlay = overlays(p).firstOrNull { it.id == clipId }
         if (overlay != null) {
             val a = asset(p, overlay.assetId) ?: return p
@@ -413,6 +427,7 @@ object TimelineOps {
             item is Clip -> clampLook(item.copy(transform = change(item.transform)))
             item is OverlayItem -> clampOverlay(p, item.copy(transform = change(item.transform)))
             item is TextItem -> clampText(item.copy(transform = change(item.transform)))
+            item is StickerItem -> clampSticker(item.copy(transform = change(item.transform)))
             else -> item
         }
     }
@@ -504,6 +519,7 @@ object TimelineOps {
         is Clip -> item.transform to item.keyframes
         is OverlayItem -> item.transform to item.keyframes
         is TextItem -> item.transform to item.keyframes
+        is StickerItem -> item.transform to item.keyframes
         else -> null
     }
 
@@ -512,6 +528,7 @@ object TimelineOps {
         is Clip -> clipStartUs(p, itemId)?.let { it to item.durationUs }
         is OverlayItem -> item.startUs to item.durationUs
         is TextItem -> item.startUs to item.durationUs
+        is StickerItem -> item.startUs to item.durationUs
         else -> null
     }
 
@@ -589,6 +606,74 @@ object TimelineOps {
         AnimatedProperty.Volume -> v.coerceIn(0.0, Limits.MAX_VOLUME)
         AnimatedProperty.Rotation -> v
     }
+
+    // --- stickers and video effects ---------------------------------------------------------
+
+    /**
+     * A sticker showing [media] (a still picture) at [atUs], selected by the caller. It lasts [Limits.TEXT_DEFAULT_US]
+     * or what is left of the video, and is drawn above everything added before it.
+     */
+    fun addSticker(
+        p: Project, media: AssetRef, atUs: Long, stickerId: String? = null, name: String = "", scale: Double = StickerItem.SCALE,
+        id: () -> String = ::newId,
+    ): Project {
+        if (media.kind != MediaKind.Image) return p
+        val total = max(totalDurationUs(p), Limits.MIN_CLIP_US)
+        val start = atUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
+        val item = StickerItem(id = id(), assetId = media.id, startUs = start, durationUs = min(Limits.TEXT_DEFAULT_US, total - start),
+            transform = Transform(scale = scale), stickerId = stickerId, name = name)
+        return addLayerItem(p.copy(assets = (p.assets + media).distinctBy { it.id }), STICKER_TRACK_ID, item)
+    }
+
+    fun updateSticker(p: Project, itemId: String, change: (StickerItem) -> StickerItem): Project = mapItems(p) { item ->
+        if (item is StickerItem && item.id == itemId) clampSticker(change(item)) else item
+    }
+
+    /**
+     * A video effect of [kind] from [atUs] for [lengthUs] (its default length when null), cut to the video. A new effect
+     * takes the intensity of the last one added, so a series of them match.
+     */
+    fun addFx(p: Project, kind: VideoFx, atUs: Long, lengthUs: Long? = null, id: () -> String = ::newId): Project {
+        val total = max(totalDurationUs(p), Limits.MIN_CLIP_US)
+        val start = atUs.coerceIn(0, max(0, total - VideoFxLook.MIN_US))
+        val len = (lengthUs ?: VideoFxLook.defaultLength(kind)).coerceIn(VideoFxLook.MIN_US, max(VideoFxLook.MIN_US, total - start))
+        val intensity = fxItems(p).lastOrNull()?.intensity ?: VideoFxLook.DEFAULT_INTENSITY
+        return addLayerItem(p, FX_TRACK_ID, VideoFxItem(id = id(), kind = kind, startUs = start, durationUs = len, intensity = intensity))
+    }
+
+    fun updateFx(p: Project, itemId: String, change: (VideoFxItem) -> VideoFxItem): Project = mapItems(p) { item ->
+        if (item is VideoFxItem && item.id == itemId) change(item).let { it.copy(startUs = max(0, it.startUs), durationUs = max(VideoFxLook.MIN_US, it.durationUs), intensity = it.intensity.coerceIn(0.0, 1.0)) } else item
+    }
+
+    /** Moves a sticker or an effect in time and sets its length; the video's end still bounds it. */
+    fun placeLayer(p: Project, itemId: String, startUs: Long, durationUs: Long): Project = mapItems(p) { item ->
+        when {
+            item.id != itemId -> item
+            item is StickerItem -> clampSticker(item.copy(startUs = startUs, durationUs = durationUs))
+            item is VideoFxItem -> item.copy(startUs = max(0, startUs), durationUs = max(VideoFxLook.MIN_US, durationUs))
+            else -> item
+        }
+    }
+
+    /** Stickers and effects each live on one track that sits above everything else and goes when it is empty. */
+    private fun addLayerItem(p: Project, trackId: String, item: Item): Project {
+        val tracks = if (p.tracks.any { it.id == trackId }) p.tracks else when (trackId) {
+            // Effects change the video, so their row sits under the stickers, which are drawn last.
+            FX_TRACK_ID -> p.tracks.toMutableList().apply {
+                val at = indexOfFirst { it.id == STICKER_TRACK_ID }.let { if (it < 0) size else it }
+                add(at, Track(trackId, TrackKind.Video))
+            }
+            else -> p.tracks + Track(trackId, TrackKind.Video)
+        }
+        return normalize(p.copy(tracks = tracks.map { if (it.id == trackId) it.copy(items = it.items + item) else it }))
+    }
+
+    private fun clampSticker(s: StickerItem): StickerItem = s.copy(
+        startUs = max(0, s.startUs),
+        durationUs = max(Limits.MIN_CLIP_US, s.durationUs),
+        transform = s.transform.copy(x = s.transform.x.coerceIn(-0.5, 1.5), y = s.transform.y.coerceIn(-0.5, 1.5), scale = s.transform.scale.coerceIn(0.05, 5.0),
+            rotation = normalDegrees(s.transform.rotation), opacity = s.transform.opacity.coerceIn(0.0, 1.0)),
+    )
 
     // --- overlays (picture in picture) -------------------------------------------------------
 
@@ -736,6 +821,8 @@ object TimelineOps {
         is OverlayItem -> item.copy(effects = effects)
         is TextItem -> item.copy(effects = effects)
         is AudioItem -> item.copy(effects = effects)
+        is StickerItem -> item.copy(effects = effects)
+        is VideoFxItem -> item.copy(effects = effects)
     }
 
     private fun clampEffect(e: Effect): Effect = when (e) {
@@ -757,6 +844,7 @@ object TimelineOps {
             item is Clip -> item.copy(keyframes = f(item.keyframes, item.durationUs))
             item is OverlayItem -> item.copy(keyframes = f(item.keyframes, item.durationUs))
             item is TextItem -> item.copy(keyframes = f(item.keyframes, item.durationUs))
+            item is StickerItem -> item.copy(keyframes = f(item.keyframes, item.durationUs))
             else -> item
         }
     }
@@ -871,13 +959,17 @@ object TimelineOps {
                         is TextItem -> fitText(item, total)
                         is AudioItem -> if (track.id.startsWith(SOUND_TRACK_PREFIX)) fitSound(item, total) else fitMusic(p, item, total)
                         is OverlayItem -> fitOverlay(item, total)
+                        is StickerItem -> fitSpan(item.startUs, item.durationUs, total) { st, d -> item.copy(startUs = st, durationUs = d) }
+                        is VideoFxItem -> fitSpan(item.startUs, item.durationUs, total) { st, d -> item.copy(startUs = st, durationUs = d) }
                         else -> item
                     }
                 })
             }
         }
-        // An overlay layer or a sound track left empty by a delete goes away with it.
-        return p.copy(tracks = tracks.filterNot { (it.id.startsWith(OVERLAY_TRACK_PREFIX) || it.id.startsWith(SOUND_TRACK_PREFIX)) && it.items.isEmpty() })
+        // An overlay layer, a sound track, the stickers or the effects left empty by a delete go away with it.
+        return p.copy(tracks = tracks.filterNot {
+            (it.id.startsWith(OVERLAY_TRACK_PREFIX) || it.id.startsWith(SOUND_TRACK_PREFIX) || it.id == STICKER_TRACK_ID || it.id == FX_TRACK_ID) && it.items.isEmpty()
+        })
     }
 
     /**
@@ -908,6 +1000,12 @@ object TimelineOps {
         val minLen = (Limits.MIN_CLIP_US * c.speed).toLong()
         val inUs = c.sourceInUs.coerceIn(0, max(0, maxOut - minLen))
         return c.copy(sourceInUs = inUs, sourceOutUs = max(maxOut, inUs + minLen))
+    }
+
+    private fun <T> fitSpan(start: Long, length: Long, total: Long, make: (Long, Long) -> T): T {
+        if (total <= 0) return make(start, length)
+        val s = start.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
+        return make(s, length.coerceIn(Limits.MIN_CLIP_US, max(Limits.MIN_CLIP_US, total - s)))
     }
 
     private fun fitText(t: TextItem, total: Long): TextItem? {

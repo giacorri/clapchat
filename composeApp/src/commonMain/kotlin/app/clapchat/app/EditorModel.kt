@@ -1,5 +1,6 @@
 package app.clapchat.app
 
+import app.clapchat.shared.model.StickerItem
 import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.ErrorCodes
@@ -409,6 +410,50 @@ class EditorModel(
                 onAdded()
             }.onFailure { onFail(it.plain()) }
         }
+    }
+
+    /** A built-in sticker at [atUs], selected so it can be placed at once; a frame covers the whole picture. */
+    fun addSticker(item: app.clapchat.shared.api.StickerInfo, atUs: Long, onAdded: () -> Unit = {}, onFail: (String) -> Unit = {}) {
+        scope.launch {
+            val c = app.client() ?: return@launch onFail("Not connected to the server.")
+            runCatching { c.stickerAsset(item.id) }.onSuccess { a ->
+                app.knowAsset(a)
+                app.usedSticker(item.id)
+                val ref = AssetRef(a.id, item.title, MediaKind.Image, 0, a.width.takeIf { it > 0 } ?: item.width, a.height.takeIf { it > 0 } ?: item.height)
+                val id = newId()
+                history.seal()
+                edit { TimelineOps.addSticker(it, ref, atUs, item.id, item.title, scale = StickerItem.startScale(item.category)) { id } }
+                history.seal()
+                select(id)
+                onAdded()
+            }.onFailure { onFail(it.plain()) }
+        }
+    }
+
+    /** A picture from the phone (a PNG keeps its transparency) as a sticker at [atUs]; it uploads like any picked file. */
+    fun addStickerFromPhone(m: LocalMedia, atUs: Long) {
+        val asset = newId()
+        scope.launch { app.rememberLocal(asset, m.uri) }
+        app.platform.upload(app.settings.value, asset, m)
+        val id = newId()
+        history.seal()
+        edit { TimelineOps.addSticker(it, AssetRef(asset, m.name, MediaKind.Image, 0, m.width, m.height), atUs, name = m.name.substringBeforeLast('.')) { id } }
+        history.seal()
+        select(id)
+    }
+
+    /**
+     * A video effect: over the selected clip when there is one, else from [atUs] for its usual length. It takes the
+     * intensity used last and is selected, so its row shows where it went.
+     */
+    fun addFx(kind: app.clapchat.shared.model.VideoFx, atUs: Long, clipId: String? = null) {
+        val clip = clipId?.let { id -> TimelineOps.clips(project).firstOrNull { it.id == id } }
+        val start = clip?.let { TimelineOps.clipStartUs(project, it.id) }
+        val id = newId()
+        history.seal()
+        edit { TimelineOps.addFx(it, kind, start ?: atUs, clip?.durationUs) { id } }
+        history.seal()
+        select(id)
     }
 
     private fun addSoundAndSelect(change: (Project) -> Project) {

@@ -16,6 +16,7 @@ import app.clapchat.server.backend.OpenChatCutBackend
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.LibraryList
+import app.clapchat.shared.api.StickerList
 import app.clapchat.shared.api.CreateUpload
 import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportRequest
@@ -88,6 +89,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     val media = Media(config)
     val assets = AssetService(config, store, media)
     val library = Library(store, assets)
+    val stickers = Stickers(store, assets)
     val http = HttpClient(CIO) {
         install(HttpTimeout) { requestTimeoutMillis = 120_000; connectTimeoutMillis = 10_000 }
         expectSuccess = false
@@ -99,7 +101,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     val exports = ExportService(store, this.backend, media)
     val tools = ToolService(config, store, assets)
     val changes = ChangeLog(store, config.dataDir)
-    val mcp = TimelineMcp(store, changes)
+    val mcp = TimelineMcp(store, changes, stickers)
     val agent = AgentService(store, changes, config.agent, config.dataDir, brains ?: defaultBrains(), voice ?: Voice(config, tools))
 
     private fun defaultBrains(): List<Brain> {
@@ -189,11 +191,13 @@ fun Application.clapchat(s: Services) {
             get("${ApiPaths.ASSETS}/{id}") { call.respond(s.store.asset(call.id())?.asset ?: throw notFound("Asset")) }
             get("${ApiPaths.ASSETS}/{id}/proxy") {
                 val dir = s.store.assetCache(call.id())
-                val file = listOf("proxy.mp4", "proxy.jpg", "proxy.m4a").map { dir.resolve(it) }.firstOrNull { it.exists() } ?: throw notFound("Proxy")
+                val file = listOf("proxy.mp4", "proxy.jpg", Media.ALPHA_PROXY, "proxy.m4a").map { dir.resolve(it) }.firstOrNull { it.exists() } ?: throw notFound("Proxy")
                 call.respond(LocalPathContent(file))
             }
             get("${ApiPaths.ASSETS}/{id}/thumbnail") {
-                val file = s.store.assetCache(call.id()).resolve("thumbnail.jpg").takeIf { it.exists() } ?: throw notFound("Thumbnail")
+                val dir = s.store.assetCache(call.id())
+                dir.resolve(Media.ALPHA_THUMBNAIL).takeIf { it.exists() }?.let { return@get call.respond(LocalPathContent(it, ContentType.Image.PNG)) }
+                val file = dir.resolve("thumbnail.jpg").takeIf { it.exists() } ?: throw notFound("Thumbnail")
                 call.respond(LocalPathContent(file, ContentType.Image.JPEG))
             }
             get("${ApiPaths.ASSETS}/{id}/filmstrip") {
@@ -212,6 +216,15 @@ fun Application.clapchat(s: Services) {
                 call.respondBytes(bytes, ContentType.parse("audio/mp4"))
             }
             post("${ApiPaths.LIBRARY}/{id}/asset") { call.respond(s.library.asset(call.id()) ?: throw notFound("Library item")) }
+
+            // --- the built-in stickers
+            get(ApiPaths.STICKERS) { call.respond(StickerList(s.stickers.items())) }
+            get("${ApiPaths.STICKERS}/{id}/image") {
+                val bytes = s.stickers.bytes(call.id(), small = call.request.queryParameters["size"] == "small") ?: throw notFound("Sticker")
+                call.response.header(HttpHeaders.CacheControl, "max-age=86400")
+                call.respondBytes(bytes, ContentType.Image.PNG)
+            }
+            post("${ApiPaths.STICKERS}/{id}/asset") { call.respond(s.stickers.asset(call.id()) ?: throw notFound("Sticker")) }
 
             // --- exports
             post("${ApiPaths.PROJECTS}/{id}/exports") {

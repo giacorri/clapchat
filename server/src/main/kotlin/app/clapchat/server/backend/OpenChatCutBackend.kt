@@ -14,6 +14,11 @@ import app.clapchat.shared.model.OverlayItem
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
+import app.clapchat.shared.model.StickerItem
+import app.clapchat.shared.model.StickerMotions
+import app.clapchat.shared.model.VideoFx
+import app.clapchat.shared.model.VideoFxItem
+import app.clapchat.shared.model.VideoFxLook
 import io.ktor.client.HttpClient
 import io.ktor.client.request.delete
 import io.ktor.client.request.header
@@ -134,7 +139,7 @@ class OpenChatCutBackend(
                 progress(RenderProgress(0.12, "Building the timeline"))
                 client.call("clear_timeline", args { })
                 client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
-                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, textLayers(p).size, audioLayers(p).size)
+                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
                 buildTimeline(client, ::args, request, occAssets, tracks, fps, warnings)
 
                 progress(RenderProgress(0.18, "Rendering"))
@@ -249,25 +254,35 @@ class OpenChatCutBackend(
         return OccAssets(known, pool)
     }
 
-    /** Video tracks bottom to top: the main one, one per overlay layer, then the text layers (each draws its own box). */
-    private data class Tracks(val video: String, val overlays: List<String>, val text: List<String>, val audio: List<String>)
+    /**
+     * Video tracks bottom to top: the main one, one per overlay layer, the flashes (white over the whole video), the
+     * text layers (each draws its own box), then the stickers on top.
+     */
+    private data class Tracks(val video: String, val overlays: List<String>, val flash: List<String>, val text: List<String>, val stickers: List<String>, val audio: List<String>)
 
-    private suspend fun ensureTracks(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, overlayLayers: Int, textLayers: Int, audioLayers: Int): Tracks {
+    private suspend fun ensureTracks(
+        client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
+        overlayLayers: Int, flashLayers: Int, textLayers: Int, stickerLayers: Int, audioLayers: Int,
+    ): Tracks {
         suspend fun list() = client.call("edit_track", args { put("action", "list") })["result"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
         var tracks = list()
         repeat(max(0, max(1, audioLayers) - tracks.count { it["trackType"].str() == "audio" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"audio"}""") })
         }
-        repeat(max(0, 1 + overlayLayers + textLayers - tracks.count { it["trackType"].str() == "video" })) {
+        repeat(max(0, 1 + overlayLayers + flashLayers + textLayers + stickerLayers - tracks.count { it["trackType"].str() == "video" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"video"}""") })
         }
         tracks = list()
         val videos = tracks.filter { it["trackType"].str() == "video" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
         val audio = tracks.filter { it["trackType"].str() == "audio" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
-        val textBase = 1 + overlayLayers
+        val flashBase = 1 + overlayLayers
+        val textBase = flashBase + flashLayers
+        val stickerBase = textBase + textLayers
         return Tracks(
-            video = videos.first(), overlays = videos.subList(1, textBase),
+            video = videos.first(), overlays = videos.subList(1, flashBase),
+            flash = List(flashLayers) { videos[flashBase + it] },
             text = List(textLayers) { videos[textBase + it] },
+            stickers = List(stickerLayers) { videos[stickerBase + it] },
             audio = audio,
         )
     }
@@ -300,6 +315,21 @@ class OpenChatCutBackend(
         return layers.ifEmpty { listOf(mutableListOf()) }
     }
 
+    /** Items in layers where none overlap, as OpenChatCut needs on one track. */
+    private fun <T> layered(items: List<T>, start: (T) -> Long, length: (T) -> Long): List<List<T>> {
+        val layers = mutableListOf<MutableList<T>>()
+        items.sortedBy(start).forEach { t ->
+            val free = layers.firstOrNull { l -> l.last().let { start(it) + length(it) } <= start(t) }
+            if (free != null) free += t else layers += mutableListOf(t)
+        }
+        return layers
+    }
+
+    private fun stickerLayers(p: Project): List<List<StickerItem>> = layered(TimelineOps.stickers(p), { it.startUs }, { it.durationUs })
+
+    private fun flashLayers(p: Project): List<List<VideoFxItem>> =
+        layered(TimelineOps.fxItems(p).filter { it.kind == VideoFx.Flash }, { it.startUs }, { it.durationUs })
+
     private fun overlayLayers(p: Project): List<List<OverlayItem>> =
         p.tracks.filter { t -> t.id != Project.MAIN_TRACK_ID && t.items.any { it is OverlayItem } }.map { t -> t.items.filterIsInstance<OverlayItem>() }
 
@@ -313,12 +343,14 @@ class OpenChatCutBackend(
         warnings: MutableList<String>,
     ) {
         val p = request.project
-        val clips = TimelineOps.clips(p)
-        if (clips.isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
+        if (TimelineOps.clips(p).isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
         val (w, h) = p.format.size(1080)
         val map = OccMapping(w, h, fps)
         fun frames(us: Long) = map.frames(us)
         fun source(assetId: String) = request.assets.getValue(assetId).asset.let { OccMapping.Source(it.width, it.height) }
+        // Where an effect starts or ends inside a clip, the clip goes in as two pieces, so the effect covers only its own.
+        val pieces = VideoFxLook.pieces(p)
+        val clips = pieces.map { it.clip }
 
         // Clips are appended one after another; speed then retimes them and OpenChatCut ripples the rest.
         val adds = buildJsonArray {
@@ -340,7 +372,8 @@ class OpenChatCutBackend(
 
         val looks = mutableListOf<Pair<String, String>>()
         val updates = buildJsonArray {
-            clips.forEach { c ->
+            pieces.forEach { piece ->
+                val c = piece.clip
                 val a = request.assets.getValue(c.assetId).asset
                 val isVideo = a.kind == MediaKind.Video
                 val volume = if (c.muted || !a.hasAudio) 0.0 else c.volume
@@ -349,7 +382,7 @@ class OpenChatCutBackend(
                     if (isVideo && c.speed != 1.0) put("speed", c.speed)
                     if (isVideo && volume != 1.0) put("volume", volume)
                     // On a blurred canvas the whole clip shows, as in the preview.
-                    map.visual(this, c.transform, c.crop, c.keyframes, source(c.assetId), c.durationUs, volume.takeIf { isVideo }, c.effects, contain = c.blurFill > 0)
+                    map.visual(this, c.transform, c.crop, VideoFxLook.pieceKeyframes(piece), source(c.assetId), c.durationUs, volume.takeIf { isVideo }, c.effects, contain = c.blurFill > 0)
                     map.colour(this, c.effects).forEach { looks += itemOf.getValue(c.id) to it }
                     if (c.blurFill > 0) { put("backgroundFill", true); put("backgroundFillStrength", c.blurFill) }
                 })
@@ -392,6 +425,18 @@ class OpenChatCutBackend(
             client.call("edit_item", args { put("updates", overlayUpdates) })
         }
 
+        // The effects' shaders, after the colour of each piece, in the order the effects were added.
+        val shaders = buildJsonArray {
+            pieces.forEach { piece ->
+                piece.fx.flatMap { VideoFxLook.passes(it.kind, it.intensity) }.forEach { pass ->
+                    add(buildJsonObject {
+                        put("type", "effect"); put("targetItemId", itemOf.getValue(piece.clip.id)); put("assetId", OccMapping.shaderAsset(pass.shader))
+                        putJsonObject("propertyOverrides") { OccMapping.shaderOverrides(this, pass) }
+                    })
+                }
+            }
+        }
+
         if (looks.isNotEmpty()) {
             runCatching {
                 client.call("edit_item", args { put("adds", buildJsonArray {
@@ -399,10 +444,13 @@ class OpenChatCutBackend(
                 }) })
             }.onFailure { warnings += "Some filter looks could not be applied (${it.message}); colours are still adjusted." }
         }
+        if (shaders.isNotEmpty()) client.call("edit_item", args { put("adds", shaders) })
 
         val texts = TimelineOps.allTexts(p)
         val layerOf = textLayers(p).flatMapIndexed { i, l -> l.map { it.id to i } }.toMap()
         val sounds = audioLayers(p).withIndex().flatMap { (i, l) -> l.map { it to tracks.audio[i] } }
+        val flashes = flashLayers(p).withIndex().flatMap { (i, l) -> l.map { it to tracks.flash[i] } }
+        val stickers = stickerLayers(p).withIndex().flatMap { (i, l) -> l.map { it to tracks.stickers[i] } }
         // A sound taken out of a clip, or a mono one, plays from the stereo audio copy the export made of it.
         fun audioAsset(a: AudioItem) = RenderRequest.audioKey(a.assetId).takeIf { it in request.assets } ?: a.assetId
         val overlays = buildJsonArray {
@@ -414,6 +462,18 @@ class OpenChatCutBackend(
                     put("fontSize", map.fontSize(t.style, t.transform.scale))
                     put("color", t.style.color); put("fontWeight", if (t.style.bold) 700 else 400)
                     put("align", t.style.align.name.lowercase())
+                })
+            }
+            flashes.forEach { (f, track) ->
+                add(buildJsonObject {
+                    put("type", "solid"); put("color", "#FFFFFF"); put("track", track)
+                    put("fromFrame", frames(f.startUs)); put("durationInFrames", frames(f.durationUs).coerceAtLeast(1))
+                })
+            }
+            stickers.forEach { (st, track) ->
+                add(buildJsonObject {
+                    put("type", "image"); put("assetId", occAssets.id(st.assetId)); put("track", track)
+                    put("fromFrame", frames(st.startUs)); put("durationInFrames", frames(st.durationUs).coerceAtLeast(1))
                 })
             }
             sounds.forEach { (a, track) ->
@@ -429,6 +489,8 @@ class OpenChatCutBackend(
             val results = client.call("edit_item", args { put("adds", overlays) })["results"]?.jsonArray ?: JsonArray(emptyList())
             val placedTexts = results.filter { it.jsonObject["kind"].str() == "text" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val placedAudio = results.filter { it.jsonObject["kind"].str() == "audio" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
+            val placedSolids = results.filter { it.jsonObject["kind"].str() == "solid" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
+            val placedStickers = results.filter { it.jsonObject["kind"].str() == "image" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val follow = buildJsonArray {
                 texts.zip(placedTexts).forEach { (t, id) ->
                     add(buildJsonObject {
@@ -444,6 +506,18 @@ class OpenChatCutBackend(
                         t.effects.filterIsInstance<FadeEffect>().firstOrNull()?.let { f ->
                             if (f.inUs > 0) put("fadeInSeconds", f.inUs / 1e6); if (f.outUs > 0) put("fadeOutSeconds", f.outUs / 1e6)
                         }
+                    })
+                }
+                flashes.map { it.first }.zip(placedSolids).forEach { (f, id) ->
+                    add(buildJsonObject {
+                        put("type", "solid"); put("itemId", id)
+                        putJsonObject("keyframes") { map.opacityKeys(this, VideoFxLook.flashKeys(f)) }
+                    })
+                }
+                stickers.map { it.first }.zip(placedStickers).forEach { (st, id) ->
+                    add(buildJsonObject {
+                        put("type", "image"); put("itemId", id)
+                        map.visual(this, st.transform, null, StickerMotions.keyframes(st), source(st.assetId), st.durationUs, null, st.effects, contain = true)
                     })
                 }
                 sounds.map { it.first }.zip(placedAudio).forEach { (a, id) ->

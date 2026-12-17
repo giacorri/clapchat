@@ -96,7 +96,8 @@ object ProjectMerge {
             is Clip -> item.assetId
             is OverlayItem -> item.assetId
             is AudioItem -> item.assetId
-            is TextItem -> null
+            is StickerItem -> item.assetId
+            is TextItem, is VideoFxItem -> null
         }
 
         private data class At(val track: String, val item: Item)

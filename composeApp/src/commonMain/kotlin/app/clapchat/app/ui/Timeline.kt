@@ -1,5 +1,8 @@
 package app.clapchat.app.ui
 
+import app.clapchat.shared.model.VideoFx
+import app.clapchat.shared.model.VideoFxLook
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.ColorFilter
@@ -106,6 +109,8 @@ interface TimelineActions {
     fun moveOverlay(overlayId: String, startUs: Long, durationUs: Long)
     /** Moves a sound (voice-over, sound taken out of a clip) in time, or (with the end handle) changes its length. */
     fun moveSound(soundId: String, startUs: Long, durationUs: Long)
+    /** Moves a sticker or a video effect in time, or (with the end handle) changes its length. */
+    fun moveLayer(itemId: String, startUs: Long, durationUs: Long) {}
     /**
      * The finger lifted off a dragged sound: onto row [row] (the number of rows opens a new one at the bottom), or
      * with null where it is, where a sound it now overlaps sends it to a row with room.
@@ -151,16 +156,18 @@ private class TransitionIcons(val generic: Painter, val crossfade: Painter, val 
  * take as many rows as they need to never overlap ([TimelineOps.soundRows]), one more while a take that fits none is recorded.
  */
 private sealed interface Lane {
+    data object Effect : Lane
     data object Overlay : Lane
     data object Text : Lane
     data object Caption : Lane
+    data object Sticker : Lane
     data class Sound(val row: Int) : Lane
     data object Music : Lane
     data object AddMusic : Lane
 }
 
 /** What a dragged lane item is, so its move goes to the right edit. */
-private enum class LaneKind { Text, Overlay, Sound }
+private enum class LaneKind { Text, Overlay, Sound, Layer }
 
 /** A sound being dragged: it follows the finger up and down; [row] is where it lands when the finger lifts. */
 private data class SoundDrag(val id: String, val top: Float, val fromRow: Int, val row: Int)
@@ -217,6 +224,7 @@ fun Timeline(
         rememberVectorPainter(Icons.Transition), rememberVectorPainter(Icons.Crossfade), rememberVectorPainter(Icons.Slide), rememberVectorPainter(Icons.Zoom),
     )
     val diamondHalf = with(density) { 6.dp.toPx() }
+    val fxIcons = VideoFx.entries.associateWith { rememberVectorPainter(fxIcon(it)) }
     val addMusicLayout = remember(addMusicLabel) { measurer.measure(addMusicLabel, TextStyle(fontSize = 12.sp, color = Palette.textSecondary), maxLines = 1) }
     val addMusicWidth = addMusicLayout.size.width + with(density) { 44.dp.toPx() }
 
@@ -322,6 +330,7 @@ fun Timeline(
             val item = TimelineOps.item(p, target.itemId)
             val lane = when {
                 item is app.clapchat.shared.model.OverlayItem -> Lane.Overlay
+                item is app.clapchat.shared.model.StickerItem -> Lane.Sticker
                 TimelineOps.captions(p).any { it.id == target.itemId } -> Lane.Caption
                 else -> Lane.Text
             }
@@ -408,6 +417,8 @@ fun Timeline(
             Lane.Overlay -> lengthItems(TimelineOps.overlays(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Text -> lengthItems(TimelineOps.textItems(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Caption -> lengthItems(TimelineOps.captions(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            Lane.Sticker -> lengthItems(TimelineOps.stickers(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            Lane.Effect -> lengthItems(TimelineOps.fxItems(p).map { Triple(it.id, it.startUs, it.durationUs) })
             is Lane.Sound -> lengthItems(rowsNow.getOrNull(lane.row).orEmpty().map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Music -> TimelineOps.music(p)?.let { m -> if (pos.x in xOf(m.startUs, width)..xOf(m.startUs + m.durationUs, width)) Hit.Music else null } ?: Hit.Empty
             Lane.AddMusic -> if (pos.x in (addMusicLeft - touch / 3)..(addMusicLeft + addMusicWidth + touch / 3)) Hit.AddMusic else Hit.Empty
@@ -461,6 +472,8 @@ fun Timeline(
                             TimelineOps.allTexts(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Text }
                                 ?: TimelineOps.overlays(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Overlay }
                                 ?: TimelineOps.sounds(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Sound }
+                                ?: TimelineOps.stickers(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Layer }
+                                ?: TimelineOps.fxItems(state).firstOrNull { it.id == id }?.let { Triple(it.id, it.startUs, it.durationUs) to LaneKind.Layer }
                         }
                         if (hit is Hit.ClipHandle || (hit is Hit.TextHandle) || (hit is Hit.TextBody && hit.id == selected)) {
                             mode = if (hit is Hit.ClipHandle) 2 else 5
@@ -601,6 +614,7 @@ fun Timeline(
                                         LaneKind.Overlay -> actions.moveOverlay(id, ns, nl)
                                         LaneKind.Sound -> actions.moveSound(id, ns, nl)
                                         LaneKind.Text -> actions.moveText(id, ns, nl)
+                                        LaneKind.Layer -> actions.moveLayer(id, ns, nl)
                                     }
                                     change.consume()
                                 }
@@ -720,6 +734,21 @@ fun Timeline(
                         drawSound(Rect(xOf(m.startUs, w), top, xOf(m.startUs + m.durationUs, w), top + laneSmall), m, soundName(project, m), m.id == selectedId, waves.of(m, images.waveforms[m.assetId], pxPerUs, laneSmall, this), radius, soundIcons, soundLabels)
                     }
                     Lane.AddMusic -> drawAddMusic(top)
+                    Lane.Sticker -> TimelineOps.stickers(project).forEach { st ->
+                        val x0 = xOf(st.startUs, w); val x1 = xOf(st.startUs + st.durationUs, w)
+                        if (x1 < -40 || x0 > w + 40) return@forEach
+                        val r = Rect(x0, top, x1, top + laneSmall)
+                        drawLaneItem(r, Palette.stickerLane, st.name.ifBlank { "Sticker" }, st.id == selectedId, radius, measurer,
+                            lead = images.thumbnails[st.assetId]?.let { img -> { box -> drawSticker(img, box) } })
+                        if (st.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
+                    }
+                    Lane.Effect -> TimelineOps.fxItems(project).forEach { f ->
+                        val x0 = xOf(f.startUs, w); val x1 = xOf(f.startUs + f.durationUs, w)
+                        if (x1 < -40 || x0 > w + 40) return@forEach
+                        drawLaneItem(Rect(x0, top, x1, top + laneSmall), Palette.videoFxLane, VideoFxLook.label(f.kind), f.id == selectedId, radius, measurer,
+                            lead = { box -> with(fxIcons.getValue(f.kind)) { translate(box.left, box.top) { draw(box.size, colorFilter = ColorFilter.tint(Palette.text)) } } })
+                        if (f.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
+                    }
                 }
             }
 
@@ -911,14 +940,31 @@ private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, s
     }
 }
 
-private fun DrawScope.drawLaneItem(r: Rect, color: Color, label: String, selected: Boolean, radius: Float, measurer: androidx.compose.ui.text.TextMeasurer, alpha: Float = 1f) {
+/** A lane item: its tint, its name, and an optional [lead] drawn in a square at its start (a sticker, an effect's icon). */
+private fun DrawScope.drawLaneItem(
+    r: Rect, color: Color, label: String, selected: Boolean, radius: Float, measurer: androidx.compose.ui.text.TextMeasurer, alpha: Float = 1f,
+    lead: (DrawScope.(Rect) -> Unit)? = null,
+) {
     drawRoundRect(color.copy(alpha = (if (selected) 0.5f else 0.28f) * alpha), r.topLeft, r.size, CornerRadius(radius))
     if (selected) drawRoundRect(Color.White, r.topLeft, r.size, CornerRadius(radius), style = Stroke(2.dp.toPx()))
     if (r.width > 24.dp.toPx()) clipRect(r.left, r.top, r.right, r.bottom) {
+        var left = r.left + 6.dp.toPx()
+        if (lead != null) {
+            val s = 18.dp.toPx()
+            lead(Rect(left, r.top + (r.height - s) / 2, left + s, r.top + (r.height + s) / 2))
+            left += s + 4.dp.toPx()
+        }
         val layout = measurer.measure(label, TextStyle(fontSize = 11.sp, color = Palette.text.copy(alpha = alpha)), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            constraints = androidx.compose.ui.unit.Constraints(maxWidth = max(1, (r.width - 12.dp.toPx()).toInt())))
-        drawText(layout, topLeft = Offset(r.left + 6.dp.toPx(), r.top + (r.height - layout.size.height) / 2))
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = max(1, (r.right - left - 6.dp.toPx()).toInt())))
+        drawText(layout, topLeft = Offset(left, r.top + (r.height - layout.size.height) / 2))
     }
+}
+
+/** A sticker fitted in [box], keeping its shape. */
+private fun DrawScope.drawSticker(img: ImageBitmap, box: Rect) {
+    val k = min(box.width / img.width, box.height / img.height)
+    val w = (img.width * k).roundToInt(); val h = (img.height * k).roundToInt()
+    drawImage(img, dstOffset = IntOffset((box.center.x - w / 2f).roundToInt(), (box.center.y - h / 2f).roundToInt()), dstSize = IntSize(w, h))
 }
 
 
@@ -935,8 +981,10 @@ private const val CLIP_WAVE_DP = 16
 val TimelineShows = SemanticsPropertyKey<List<String>>("TimelineShows")
 
 private fun lanesOf(projects: List<Project>, liveRow: Int? = null): List<Lane> = buildList {
+    if (projects.any { TimelineOps.fxItems(it).isNotEmpty() }) add(Lane.Effect)
     if (projects.any { TimelineOps.overlays(it).isNotEmpty() }) add(Lane.Overlay)
     if (projects.any { TimelineOps.textItems(it).isNotEmpty() }) add(Lane.Text)
+    if (projects.any { TimelineOps.stickers(it).isNotEmpty() }) add(Lane.Sticker)
     if (projects.any { TimelineOps.captions(it).isNotEmpty() }) add(Lane.Caption)
     repeat(max(projects.maxOf { TimelineOps.soundRows(it).size }, (liveRow ?: -1) + 1)) { add(Lane.Sound(it)) }
     // "Add music" stands in until there is music, on its old lane or on a sound row.
@@ -1257,7 +1305,10 @@ private fun DrawScope.drawReplay(
     fun laneY(l: Lane) = lanesTop + lanes.indexOf(l) * d.lanePitch + inset
     if (Lane.AddMusic in lanes) drawAddMusic(laneY(Lane.AddMusic))
     for (ls in plan.lanes) {
-        val lane = when (ls.lane) { ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music; ReplayLane.Sound -> Lane.Sound(0) }
+        val lane = when (ls.lane) {
+            ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music
+            ReplayLane.Sound -> Lane.Sound(0); ReplayLane.Sticker -> Lane.Sticker; ReplayLane.Effect -> Lane.Effect
+        }
         if (lane !in lanes) continue
         val q = ReplayEasing.geometry(ls.progress(t))
         val a = ls.fromStart + ((ls.toStart - ls.fromStart) * q).toLong()
@@ -1266,7 +1317,10 @@ private fun DrawScope.drawReplay(
         if (x1 < -40 || x0 > w + 40 || x1 - x0 < 0.5f) continue
         val y = laneY(lane)
         val alpha = when { ls.entering -> (0.3f + q).coerceAtMost(1f); ls.leaving -> 1f - q; else -> 1f }
-        val color = when (lane) { Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; is Lane.Sound -> Palette.voiceLane; else -> Palette.textLane }
+        val color = when (lane) {
+            Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; is Lane.Sound -> Palette.voiceLane
+            Lane.Sticker -> Palette.stickerLane; Lane.Effect -> Palette.videoFxLane; else -> Palette.textLane
+        }
         val r = Rect(x0, y, x1, y + d.laneSmall)
         drawLaneItem(r, color, if (q < 0.5f) ls.oldLabel else ls.label, false, d.radius, measurer, alpha)
         if (ls.touched && t >= ls.startMs && t <= ls.startMs + ls.motionMs) {

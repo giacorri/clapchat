@@ -1,0 +1,602 @@
+{
+  "items": [
+    {
+      "id": "face-laugh",
+      "title": "Laughing",
+      "category": "faces",
+      "tags": [
+        "happy",
+        "lol",
+        "funny",
+        "laugh",
+        "tears",
+        "joy"
+      ],
+      "file": "face-laugh.png",
+      "width": 512,
+      "height": 486
+    },
+    {
+      "id": "face-love",
+      "title": "In love",
+      "category": "faces",
+      "tags": [
+        "love",
+        "heart",
+        "eyes",
+        "crush",
+        "cute"
+      ],
+      "file": "face-love.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-wow",
+      "title": "Wow",
+      "category": "faces",
+      "tags": [
+        "wow",
+        "shocked",
+        "surprised",
+        "omg",
+        "amazed"
+      ],
+      "file": "face-wow.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-cool",
+      "title": "Cool",
+      "category": "faces",
+      "tags": [
+        "cool",
+        "sunglasses",
+        "chill",
+        "smug",
+        "summer"
+      ],
+      "file": "face-cool.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-cry",
+      "title": "Crying",
+      "category": "faces",
+      "tags": [
+        "sad",
+        "cry",
+        "tears",
+        "upset"
+      ],
+      "file": "face-cry.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-angry",
+      "title": "Angry",
+      "category": "faces",
+      "tags": [
+        "angry",
+        "mad",
+        "rage",
+        "annoyed"
+      ],
+      "file": "face-angry.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-wink",
+      "title": "Wink",
+      "category": "faces",
+      "tags": [
+        "wink",
+        "playful",
+        "tongue",
+        "joke",
+        "silly"
+      ],
+      "file": "face-wink.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "face-think",
+      "title": "Thinking",
+      "category": "faces",
+      "tags": [
+        "thinking",
+        "hmm",
+        "wonder",
+        "question",
+        "doubt"
+      ],
+      "file": "face-think.png",
+      "width": 497,
+      "height": 512
+    },
+    {
+      "id": "react-heart",
+      "title": "Heart",
+      "category": "reactions",
+      "tags": [
+        "heart",
+        "love",
+        "like",
+        "red"
+      ],
+      "file": "react-heart.png",
+      "width": 512,
+      "height": 486
+    },
+    {
+      "id": "react-sparkles",
+      "title": "Sparkles",
+      "category": "reactions",
+      "tags": [
+        "sparkles",
+        "shine",
+        "magic",
+        "new",
+        "clean"
+      ],
+      "file": "react-sparkles.png",
+      "width": 512,
+      "height": 491
+    },
+    {
+      "id": "react-fire",
+      "title": "Fire",
+      "category": "reactions",
+      "tags": [
+        "fire",
+        "hot",
+        "lit",
+        "flame",
+        "trending"
+      ],
+      "file": "react-fire.png",
+      "width": 398,
+      "height": 512
+    },
+    {
+      "id": "react-100",
+      "title": "Hundred",
+      "category": "reactions",
+      "tags": [
+        "100",
+        "perfect",
+        "score",
+        "best",
+        "agree"
+      ],
+      "file": "react-100.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "react-thumbs-up",
+      "title": "Thumbs up",
+      "category": "reactions",
+      "tags": [
+        "thumbs",
+        "like",
+        "ok",
+        "yes",
+        "good",
+        "approve"
+      ],
+      "file": "react-thumbs-up.png",
+      "width": 440,
+      "height": 512
+    },
+    {
+      "id": "react-star",
+      "title": "Shining star",
+      "category": "reactions",
+      "tags": [
+        "star",
+        "favourite",
+        "favorite",
+        "best",
+        "shine"
+      ],
+      "file": "react-star.png",
+      "width": 512,
+      "height": 392
+    },
+    {
+      "id": "arrow-curved",
+      "title": "Curved arrow",
+      "category": "arrows",
+      "tags": [
+        "arrow",
+        "curved",
+        "point",
+        "here"
+      ],
+      "file": "arrow-curved.png",
+      "width": 512,
+      "height": 482
+    },
+    {
+      "id": "arrow-bold",
+      "title": "Bold arrow",
+      "category": "arrows",
+      "tags": [
+        "arrow",
+        "right",
+        "next",
+        "point",
+        "direction"
+      ],
+      "file": "arrow-bold.png",
+      "width": 512,
+      "height": 361
+    },
+    {
+      "id": "arrow-double",
+      "title": "Double arrow",
+      "category": "arrows",
+      "tags": [
+        "arrow",
+        "double",
+        "both",
+        "swap",
+        "compare"
+      ],
+      "file": "arrow-double.png",
+      "width": 512,
+      "height": 341
+    },
+    {
+      "id": "arrow-circle",
+      "title": "Circle it",
+      "category": "arrows",
+      "tags": [
+        "circle",
+        "scribble",
+        "highlight",
+        "mark",
+        "look"
+      ],
+      "file": "arrow-circle.png",
+      "width": 512,
+      "height": 434
+    },
+    {
+      "id": "arrow-point",
+      "title": "Pointing hand",
+      "category": "arrows",
+      "tags": [
+        "hand",
+        "point",
+        "finger",
+        "look",
+        "this"
+      ],
+      "file": "arrow-point.png",
+      "width": 512,
+      "height": 305
+    },
+    {
+      "id": "arrow-swoosh",
+      "title": "Look here",
+      "category": "arrows",
+      "tags": [
+        "arrow",
+        "swoosh",
+        "loop",
+        "look",
+        "here"
+      ],
+      "file": "arrow-swoosh.png",
+      "width": 512,
+      "height": 386
+    },
+    {
+      "id": "shape-ring",
+      "title": "Ring",
+      "category": "shapes",
+      "tags": [
+        "circle",
+        "ring",
+        "highlight",
+        "round"
+      ],
+      "file": "shape-ring.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "shape-square",
+      "title": "Square frame",
+      "category": "shapes",
+      "tags": [
+        "square",
+        "frame",
+        "box",
+        "highlight"
+      ],
+      "file": "shape-square.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "id": "shape-star",
+      "title": "Star",
+      "category": "shapes",
+      "tags": [
+        "star",
+        "shape",
+        "purple"
+      ],
+      "file": "shape-star.png",
+      "width": 512,
+      "height": 490
+    },
+    {
+      "id": "shape-speech",
+      "title": "Speech bubble",
+      "category": "shapes",
+      "tags": [
+        "speech",
+        "bubble",
+        "talk",
+        "say",
+        "chat"
+      ],
+      "file": "shape-speech.png",
+      "width": 512,
+      "height": 484
+    },
+    {
+      "id": "shape-thought",
+      "title": "Thought bubble",
+      "category": "shapes",
+      "tags": [
+        "thought",
+        "bubble",
+        "think",
+        "cloud",
+        "dream"
+      ],
+      "file": "shape-thought.png",
+      "width": 511,
+      "height": 512
+    },
+    {
+      "id": "shape-burst",
+      "title": "Burst",
+      "category": "shapes",
+      "tags": [
+        "burst",
+        "boom",
+        "explosion",
+        "pow",
+        "bang"
+      ],
+      "file": "shape-burst.png",
+      "width": 512,
+      "height": 509
+    },
+    {
+      "id": "frame-polaroid",
+      "title": "Instant photo",
+      "category": "frames",
+      "tags": [
+        "polaroid",
+        "photo",
+        "frame",
+        "border",
+        "retro"
+      ],
+      "file": "frame-polaroid.png",
+      "width": 288,
+      "height": 512
+    },
+    {
+      "id": "frame-neon",
+      "title": "Neon border",
+      "category": "frames",
+      "tags": [
+        "neon",
+        "glow",
+        "frame",
+        "border",
+        "pink"
+      ],
+      "file": "frame-neon.png",
+      "width": 288,
+      "height": 512
+    },
+    {
+      "id": "frame-film",
+      "title": "Film strip",
+      "category": "frames",
+      "tags": [
+        "film",
+        "cinema",
+        "movie",
+        "frame",
+        "retro"
+      ],
+      "file": "frame-film.png",
+      "width": 288,
+      "height": 512
+    },
+    {
+      "id": "frame-viewfinder",
+      "title": "Viewfinder",
+      "category": "frames",
+      "tags": [
+        "camera",
+        "viewfinder",
+        "record",
+        "frame",
+        "corners"
+      ],
+      "file": "frame-viewfinder.png",
+      "width": 288,
+      "height": 512
+    },
+    {
+      "id": "frame-torn",
+      "title": "Torn paper",
+      "category": "frames",
+      "tags": [
+        "paper",
+        "torn",
+        "frame",
+        "border",
+        "scrapbook"
+      ],
+      "file": "frame-torn.png",
+      "width": 288,
+      "height": 512
+    },
+    {
+      "id": "label-new",
+      "title": "New",
+      "category": "labels",
+      "tags": [
+        "new",
+        "label",
+        "fresh"
+      ],
+      "file": "label-new.png",
+      "width": 512,
+      "height": 312
+    },
+    {
+      "id": "label-wow",
+      "title": "Wow",
+      "category": "labels",
+      "tags": [
+        "wow",
+        "label",
+        "amazing"
+      ],
+      "file": "label-wow.png",
+      "width": 512,
+      "height": 343
+    },
+    {
+      "id": "label-omg",
+      "title": "OMG",
+      "category": "labels",
+      "tags": [
+        "omg",
+        "label",
+        "shocked",
+        "surprised"
+      ],
+      "file": "label-omg.png",
+      "width": 512,
+      "height": 253
+    },
+    {
+      "id": "label-lol",
+      "title": "LOL",
+      "category": "labels",
+      "tags": [
+        "lol",
+        "label",
+        "funny",
+        "laugh"
+      ],
+      "file": "label-lol.png",
+      "width": 512,
+      "height": 287
+    },
+    {
+      "id": "label-sale",
+      "title": "Sale",
+      "category": "labels",
+      "tags": [
+        "sale",
+        "label",
+        "discount",
+        "deal",
+        "shop"
+      ],
+      "file": "label-sale.png",
+      "width": 512,
+      "height": 279
+    },
+    {
+      "id": "label-hot",
+      "title": "Hot",
+      "category": "labels",
+      "tags": [
+        "hot",
+        "label",
+        "fire",
+        "trending"
+      ],
+      "file": "label-hot.png",
+      "width": 512,
+      "height": 368
+    },
+    {
+      "id": "label-top",
+      "title": "Top",
+      "category": "labels",
+      "tags": [
+        "top",
+        "label",
+        "best",
+        "winner"
+      ],
+      "file": "label-top.png",
+      "width": 512,
+      "height": 274
+    },
+    {
+      "id": "label-yes",
+      "title": "Yes",
+      "category": "labels",
+      "tags": [
+        "yes",
+        "label",
+        "agree",
+        "ok"
+      ],
+      "file": "label-yes.png",
+      "width": 512,
+      "height": 308
+    },
+    {
+      "id": "label-no",
+      "title": "No",
+      "category": "labels",
+      "tags": [
+        "no",
+        "label",
+        "nope",
+        "disagree"
+      ],
+      "file": "label-no.png",
+      "width": 512,
+      "height": 345
+    },
+    {
+      "id": "label-follow",
+      "title": "Follow",
+      "category": "labels",
+      "tags": [
+        "follow",
+        "subscribe",
+        "label",
+        "social"
+      ],
+      "file": "label-follow.png",
+      "width": 512,
+      "height": 231
+    }
+  ]
+}

@@ -9,6 +9,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.VideoFx
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -114,6 +116,57 @@ class PhoneEndToEndTest {
             editor.close()
             galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
             // -e keepProject true leaves the project to look at in the app; delete it there afterwards.
+            if (args.getString("keepProject") != "true") app.deleteProject(project.id)
+            file.delete()
+            scenario.close()
+        }
+    }
+
+    /**
+     * Stickers and effects made on the phone and exported through the server: a built-in sticker popping in over the
+     * clip, a picture from the phone as a second one, a shake and a light leak over stretches and a flash at the start.
+     * The video is copied to the app's external files (stickers-effects.mp4) so its frames can be checked on the
+     * computer against what the preview showed.
+     */
+    @Test fun CC_OVER_02_CC_OVER_06_stickersAndEffectsExportFromThePhone() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+
+        val file = File(target.cacheDir, "e2e-clip.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("e2e-clip.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val media = LocalMedia(Uri.fromFile(file).toString(), "e2e-clip.mp4", "video/mp4", file.length(), MediaKind.Video, 3_000_000, 320, 568, true)
+        val project = app.newProject("Stickers ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        try {
+            editor.addMedia(listOf(media), null)
+            val assetId = editor.project.assets.single().id
+            waitFor(120_000, "upload") { platform.uploads.value[assetId]?.done == true }
+            val catalog = runBlocking { app.client()!!.stickers() }
+            assertTrue(catalog.size >= 40, "${catalog.size} stickers")
+            editor.addSticker(catalog.first { it.id == "label-wow" }, 500_000)
+            waitFor(30_000, "the sticker") { TimelineOps.stickers(editor.project).isNotEmpty() }
+            val st = TimelineOps.stickers(editor.project).single()
+            editor.edit { p -> TimelineOps.updateSticker(p, st.id) { it.copy(durationUs = 2_000_000, motionIn = StickerMotion.Pop, transform = it.transform.copy(x = 0.5, y = 0.3, rotation = -10.0)) } }
+            editor.addFx(VideoFx.Flash, 0)
+            editor.addFx(VideoFx.Shake, 1_000_000)
+            editor.edit { p -> TimelineOps.updateFx(p, TimelineOps.fxItems(p).last().id) { it.copy(durationUs = 1_000_000) } }
+            editor.addFx(VideoFx.LightLeak, 2_000_000)
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val out = File(target.getExternalFilesDir(null), "stickers-effects.mp4")
+            target.contentResolver.openInputStream(Uri.parse(saved.uri))!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+            assertTrue(out.length() > 10_000, "the saved video is ${out.length()} bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
             if (args.getString("keepProject") != "true") app.deleteProject(project.id)
             file.delete()
             scenario.close()

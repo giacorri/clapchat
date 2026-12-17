@@ -61,6 +61,11 @@ music must drop by about 10 dB while the tone plays and come back after it, the 
 server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
 frame; `-e keepProject true` leaves its project in the app to look at.
 
+`CC_OVER_02_CC_OVER_06_stickersAndEffectsExportFromThePhone` adds a catalogue sticker that pops in, a flash, a shake
+and a light leak, exports and copies the video to `stickers-effects.mp4`, to check frame by frame against the preview.
+`VideoFxPreviewTest` runs the preview's effect shaders on the phone's GPU (Android 13+) and writes preview frames of
+the export's test project to `fx-preview/`, to compare with the export's own frames.
+
 - `shared` — timeline operations, undo/redo, JSON round-trip and schema checks, the geometry shared by the
   preview and the export, tool results becoming edits, address selection (`FeaturesTest`).
 - `server` — API, resumable uploads with real ffmpeg proxies, exports through a fake backend, the MCP endpoint.
@@ -82,6 +87,9 @@ unless `CLAPCHAT_E2E=1`.
   in the top right corner, a caption box, and the "Small" preset's 720×1280 size.
 - `CC_OVER_03_textsRenderInTheirOwnFonts`: three texts in three fonts; the width of the letters in each frame
   matches the width the app's own font file gives (within 6 %), and differs from the default face's.
+- `CC_OVER_02_CC_OVER_06_stickersAndEffectsRenderWhereThePreviewShowsThem`: a sticker's pop measured by its width
+  in the frame, a flash by its brightness over time, and the shake by where a bar lands, each against the shared
+  model's own numbers.
 - `CLAPCHAT_E2E_OUTPUT=<dir>` keeps the rendered files (and the font frames) to look at.
 
 ```sh

@@ -688,6 +688,8 @@ object ProjectDiff {
             is TextItem -> m[item.id] = item.startUs
             is OverlayItem -> m[item.id] = item.startUs
             is AudioItem -> m[item.id] = item.startUs
+            is StickerItem -> m[item.id] = item.startUs
+            is VideoFxItem -> m[item.id] = item.startUs
             else -> {}
         }
         return m

@@ -278,6 +278,75 @@ object Icons {
     /** Small enough to send in a message. */
     val PaperPlane = icon("paperplane", "SM21 3L3 10.5l7 2.5 2.5 7z", "M21 3L3 10.5l7 2.5 2.5 7z", "M21 3L10 13")
 
+    /** A five-pointed star as path data; the stroke's round joins soften its points. */
+    private fun star(cx: Float, cy: Float, outer: Float, inner: Float): String {
+        val sb = StringBuilder()
+        for (i in 0 until 10) {
+            val r = if (i % 2 == 0) outer else inner
+            val a = -PI / 2 + i * PI / 5
+            sb.append(if (i == 0) "M" else "L").append("${(cx + r * cos(a)).r2()} ${(cy + r * sin(a)).r2()}")
+        }
+        return sb.append("z").toString()
+    }
+
+    // Stickers and effects.
+    /** A sticker with its corner peeling up: the peel is what makes it a sticker. */
+    private const val STICKER = "M6 3.5h12a2.5 2.5 0 0 1 2.5 2.5v7.5l-7 7H6a2.5 2.5 0 0 1-2.5-2.5V6A2.5 2.5 0 0 1 6 3.5z"
+    private const val PEEL = "M20.5 13.5H16a2.5 2.5 0 0 0-2.5 2.5v4.5"
+    val Sticker = icon("sticker", STICKER, "S${PEEL}z", PEEL, "M8.5 8.3v.6M13.5 8.3v.6", "M8 12a3.6 3.6 0 0 0 4.2 1.2")
+    /** A magic wand with its spark. */
+    val Effects = icon("effects", "M4 20L13.5 10.5", "S" + twinkle(16.5f, 7.5f, 4.5f), twinkle(16.5f, 7.5f, 4.5f),
+        "M6.5 4v3M5 5.5h3M19.5 15.5v3M18 17h3")
+    val Recent = icon("recent", "S" + circle(12f, 12f, 8.5f), circle(12f, 12f, 8.5f), "M12 7.5V12l3 2")
+    val Search = icon("search", "S" + circle(10.5f, 10.5f, 6.5f), circle(10.5f, 10.5f, 6.5f), "M15.3 15.3l5.2 5.2")
+    val StickerFaces = icon("sticker-faces", "S" + circle(12f, 12f, 8.5f), circle(12f, 12f, 8.5f),
+        "F" + circle(9f, 10f, 1.2f), "F" + circle(15f, 10f, 1.2f), "M8 14a4.6 4.6 0 0 0 8 0")
+    private const val HEART = "M12 20.5s-6.5-4-6.5-8.6a3.6 3.6 0 0 1 6.5-2.2A3.6 3.6 0 0 1 18.5 11.9c0 4.6-6.5 8.6-6.5 8.6z"
+    val StickerReactions = icon("sticker-reactions", "S$HEART", HEART, "M12 3v2.5M5.5 4.5l1.4 2M18.5 4.5l-1.4 2")
+    val StickerArrows = icon("sticker-arrows", "M4.5 19.5c0-7 4.5-11.5 13-11.5", "M14 4l4 4-4 4")
+    private val STAR = star(9f, 9.5f, 6.5f, 3f)
+    val StickerShapes = icon("sticker-shapes", "S$STAR", STAR, circle(16f, 16f, 4.5f))
+    val StickerFrames = icon("sticker-frames", rr(3f, 3f, 18f, 18f, 2.5f), "S" + rr(7.5f, 7.5f, 9f, 9f, 1.5f), rr(7.5f, 7.5f, 9f, 9f, 1.5f),
+        "M3.8 3.8l3.9 3.9M20.2 3.8l-3.9 3.9M3.8 20.2l3.9-3.9M20.2 20.2l-3.9-3.9")
+    val StickerLabels = icon("sticker-labels", "S" + rr(2.5f, 6f, 19f, 12f, 3f), rr(2.5f, 6f, 19f, 12f, 3f),
+        "F" + twinkle(8f, 12f, 3f), "M12.5 12h5")
+    /** A ball leaving its motion lines behind: the In/Out animation picker. */
+    val Animate = icon("animate", "S" + circle(15.5f, 8.5f, 4.5f), circle(15.5f, 8.5f, 4.5f),
+        "M3.5 20.5l5-5M3.5 15l3-3M9 20.5l3-3")
+
+    // In and Out animations of a sticker or a text.
+    val MotionNone = icon("motion-none", circle(12f, 12f, 8.5f), "M6 18L18 6")
+    /** A small square popping up to its full size, with a spring at the corner it grows towards. */
+    val MotionPop = icon("motion-pop", rr(3.5f, 7f, 13.5f, 13.5f, 2.5f), "S" + rr(3.5f, 13f, 7.5f, 7.5f, 2f), rr(3.5f, 13f, 7.5f, 7.5f, 2f),
+        "M19.5 4.5l2-2M20 8.5h2.5M15.5 2v2.5")
+    /** Half a square still there, the other half fading to dots. */
+    val MotionFade = icon("motion-fade", "SM12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H12z",
+        "M12 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20H12",
+        "M16 4h.01M19.3 4.7h.01M20 8h.01M20 12h.01M20 16h.01M19.3 19.3h.01M16 20h.01")
+    val MotionSlideIn = icon("motion-slide-in", "S" + rr(11f, 5.5f, 10f, 13f, 2.5f), rr(11f, 5.5f, 10f, 13f, 2.5f), "M2.5 12h5.5M5.5 9l3 3-3 3")
+    val MotionSlideOut = icon("motion-slide-out", "S" + rr(3f, 5.5f, 10f, 13f, 2.5f), rr(3f, 5.5f, 10f, 13f, 2.5f), "M16 12h5.5M18.5 9l3 3-3 3")
+    /** See-through: the solid half soft, the other half a checkerboard. */
+    val Opacity = icon("opacity", "SM12 3.5H6A2.5 2.5 0 0 0 3.5 6v12A2.5 2.5 0 0 0 6 20.5H12z", rr(3.5f, 3.5f, 17f, 17f, 2.5f),
+        "FM12 3.5h4.25v4.25H12zM16.25 7.75h4.25V12h-4.25zM12 12h4.25v4.25H12zM16.25 16.25h4.25v1.75a2.5 2.5 0 0 1-2.5 2.5h-1.75z")
+
+    // Video effects.
+    val FxShake = icon("fx-shake", "S" + rr(7.5f, 4.5f, 9f, 15f, 2.5f), rr(7.5f, 4.5f, 9f, 15f, 2.5f), "M4.5 8.5v7M2 10.5v3M19.5 8.5v7M22 10.5v3")
+    val FxZoomPulse = icon("fx-zoom-pulse", rr(3f, 3f, 18f, 18f, 3f), "S" + rr(7f, 7f, 10f, 10f, 2.5f), rr(7f, 7f, 10f, 10f, 2.5f),
+        "F" + rr(10.5f, 10.5f, 3f, 3f, 1f))
+    /** The picture torn into slices that slipped sideways. */
+    val FxGlitch = icon("fx-glitch", rr(2.5f, 4f, 14f, 4.5f, 1.5f), "S" + rr(6.5f, 9.75f, 15f, 4.5f, 1.5f), rr(6.5f, 9.75f, 15f, 4.5f, 1.5f),
+        rr(4f, 15.5f, 13f, 4.5f, 1.5f), "F" + rr(19f, 4.5f, 2.5f, 2.5f, .6f), "F" + rr(19.5f, 16.5f, 2f, 2f, .5f))
+    val FxRgbSplit = icon("fx-rgb-split", circle(7.5f, 12f, 5f), "S" + circle(12f, 12f, 5f), circle(12f, 12f, 5f), circle(16.5f, 12f, 5f))
+    val FxVhs = icon("fx-vhs", "S" + rr(2.5f, 5f, 19f, 14f, 2.5f), rr(2.5f, 5f, 19f, 14f, 2.5f), circle(8.5f, 11f, 2.2f), circle(15.5f, 11f, 2.2f),
+        "M8.5 8.8h7", "M7.5 19l1.2-2.5h6.6l1.2 2.5")
+    /** A drop going soft at its edge. */
+    private const val BLUR_DROP = "M10 3.5c3 3.6 6 7 6 10.5a6 6 0 0 1-12 0c0-3.5 3-6.9 6-10.5z"
+    val FxBlur = icon("fx-blur", "S$BLUR_DROP", BLUR_DROP, "M19 9h.01M20.5 13h.01M19 17h.01M21.5 5.5h.01M22 17.5h.01")
+    /** Light spilling in from a corner. */
+    val FxLightLeak = icon("fx-light-leak", rr(3f, 3f, 18f, 18f, 2.5f), "SM5.5 3h5a7.5 7.5 0 0 1-7.5 7.5v-5a2.5 2.5 0 0 1 2.5-2.5z",
+        "M10.5 3a7.5 7.5 0 0 1-7.5 7.5", "M13.4 6.4l4.7 1.7M11.4 11.4l4.6 4.6M6.4 13.4l1.7 4.7")
+    val FxFlash = icon("fx-flash", "SM13.5 2.5L5.5 13.5h6l-1 8 8-11h-6z", "M13.5 2.5L5.5 13.5h6l-1 8 8-11h-6z", "M19.5 3.5l-1.5 2M21 7.5h-2")
+
     /** Every icon with its name, for the icon sheet golden that keeps the set coherent. */
     val all: List<Pair<String, ImageVector>> by lazy {
         listOf(
@@ -297,6 +366,12 @@ object Icons {
             "Widescreen" to Widescreen, "Smooth" to Smooth, "Smaller" to Smaller, "PaperPlane" to PaperPlane,
             "KeyframeOn" to KeyframeOn, "KeyframePrev" to KeyframePrev, "KeyframeNext" to KeyframeNext, "SlowZoom" to SlowZoom,
             "Paste" to Paste, "EaseLinear" to EaseLinear, "EaseIn" to EaseIn, "EaseOut" to EaseOut, "EaseInOut" to EaseInOut,
+            "Sticker" to Sticker, "Effects" to Effects, "Recent" to Recent, "Search" to Search, "StickerFaces" to StickerFaces,
+            "StickerReactions" to StickerReactions, "StickerArrows" to StickerArrows, "StickerShapes" to StickerShapes,
+            "StickerFrames" to StickerFrames, "StickerLabels" to StickerLabels, "Animate" to Animate, "MotionNone" to MotionNone,
+            "MotionPop" to MotionPop, "MotionFade" to MotionFade, "MotionSlideIn" to MotionSlideIn, "MotionSlideOut" to MotionSlideOut,
+            "Opacity" to Opacity, "FxShake" to FxShake, "FxZoomPulse" to FxZoomPulse, "FxGlitch" to FxGlitch, "FxRgbSplit" to FxRgbSplit,
+            "FxVhs" to FxVhs, "FxBlur" to FxBlur, "FxLightLeak" to FxLightLeak, "FxFlash" to FxFlash,
         )
     }
 }

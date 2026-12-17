@@ -35,8 +35,10 @@ data class Project(
          * 5: a `sound-N` track is a row that holds any number of sounds that do not overlap (older documents had one
          *    sound per track and are packed into rows on reading); sound effects ([AudioRole.Effect]) and music that
          *    steps down under a voice ([AudioItem.duckUnderVoice]).
+         * 6: stickers ([StickerItem] on the `stickers` track) and video effects over a stretch of time ([VideoFxItem] on
+         *    the `fx` track).
          */
-        const val SCHEMA = 5
+        const val SCHEMA = 6
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -190,6 +192,74 @@ data class TextItem(
 
 @Serializable
 data class Word(val text: String, val startUs: Long, val endUs: Long)
+
+/**
+ * A sticker: a still picture with transparency (one of the built-in set, `stk-<id>` assets, or an image from the
+ * phone) placed freely in time above the video and the texts. Its [transform] places it like an overlay: scale 1
+ * fits it inside the frame.
+ */
+@Serializable
+@SerialName("sticker")
+data class StickerItem(
+    override val id: String,
+    val assetId: String,
+    val startUs: Long,
+    val durationUs: Long,
+    val transform: Transform = Transform(scale = SCALE),
+    val keyframes: List<KeyframeTrack> = emptyList(),
+    override val effects: List<Effect> = emptyList(),
+    /** How it arrives and how it leaves; each takes [StickerMotions.LENGTH_US] at most. */
+    val motionIn: StickerMotion = StickerMotion.None,
+    val motionOut: StickerMotion = StickerMotion.None,
+    /** The built-in sticker it shows, or null for a picture from the phone. */
+    val stickerId: String? = null,
+    /** What the timeline calls it. */
+    val name: String = "",
+) : Item {
+    companion object {
+        /** A new sticker's width, as a share of the frame's. */
+        const val SCALE = 0.35
+        /** The built-in family drawn edge to edge: its stickers start as wide as the frame. */
+        const val FRAMES = "frames"
+        fun startScale(category: String?) = if (category == FRAMES) 1.0 else SCALE
+    }
+}
+
+@Serializable
+enum class StickerMotion {
+    @SerialName("none") None,
+    @SerialName("pop") Pop,
+    @SerialName("fade") Fade,
+    @SerialName("slide") Slide,
+}
+
+/**
+ * A video effect over a stretch of time, on the `fx` track: it changes the picture of the video under it (the main
+ * track and its overlays' frame stay as they are for texts and stickers). [intensity] 0..1 scales the look that
+ * [VideoFxLook] gives the kind.
+ */
+@Serializable
+@SerialName("fx")
+data class VideoFxItem(
+    override val id: String,
+    val kind: VideoFx,
+    val startUs: Long,
+    val durationUs: Long,
+    val intensity: Double = VideoFxLook.DEFAULT_INTENSITY,
+    override val effects: List<Effect> = emptyList(),
+) : Item
+
+@Serializable
+enum class VideoFx {
+    @SerialName("shake") Shake,
+    @SerialName("zoom-pulse") ZoomPulse,
+    @SerialName("glitch") Glitch,
+    @SerialName("rgb-split") RgbSplit,
+    @SerialName("blur") Blur,
+    @SerialName("vhs") Vhs,
+    @SerialName("flash") Flash,
+    @SerialName("light-leak") LightLeak,
+}
 
 /**
  * Music or any other sound placed on an audio track. Its asset may be a video: audio taken out of a clip

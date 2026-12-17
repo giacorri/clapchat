@@ -24,13 +24,20 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToLong
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.MediaKind
+import app.clapchat.shared.model.ProjectJson
+import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.VideoFx
+import kotlinx.serialization.json.buildJsonArray
 
 /**
  * The project timeline as an MCP server (Streamable HTTP, JSON replies), so any agent can read and edit
  * it. Edits go through the same [TimelineOps] the app uses and bump the project revision; the app picks
  * them up and can undo them like its own.
  */
-class TimelineMcp(private val store: Store, private val changes: ChangeLog? = null) {
+class TimelineMcp(private val store: Store, private val changes: ChangeLog? = null, private val stickers: Stickers? = null) {
 
     /**
      * Who is calling: the chat turn from the [app.clapchat.shared.api.ApiPaths.TURN] header (the in-app
@@ -64,7 +71,7 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
             require(TimelineOps.canExtractAudio(p, a.str("clipId"))) { "That clip has no sound to take out (a photo, a silent or muted clip, or an unknown id)." }
             TimelineOps.extractAudio(p, a.str("clipId"))
         },
-        edit("delete_item", "Delete a clip, text layer, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
+        edit("delete_item", "Delete a clip, text layer, sticker, effect, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
             TimelineOps.delete(p, a.str("itemId"))
         },
         edit("move_clip", "Move a clip to a new position in the sequence (0 = first).",
@@ -109,6 +116,49 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
                 )
             }
         },
+        Tool("list_stickers", "List the built-in stickers (id, title, category, search words) to use with add_sticker.", emptyList()) { _, _ ->
+            buildJsonArray {
+                stickers?.items().orEmpty().forEach { st ->
+                    add(buildJsonObject { put("id", st.id); put("title", st.title); put("category", st.category); putJsonArray("tags") { st.tags.forEach { add(JsonPrimitive(it)) } } })
+                }
+            }
+        },
+        Tool("add_sticker", "Add a built-in sticker above the video. Position is its centre as 0..1 of the frame; scale 1 fits it inside the frame " +
+            "(a small sticker is about 0.3, a frame sticker 1). Returns the updated timeline.",
+            listOf(project, Param("stickerId", "string", "Id from list_stickers"), Param("startSeconds", "number", "When it appears", false),
+                Param("durationSeconds", "number", "How long it stays (default 3)", false)) + stickerLook) { a, caller ->
+            val st = stickers ?: throw IllegalArgumentException("This server has no stickers")
+            val info = st.items().firstOrNull { it.id == a.str("stickerId") } ?: throw IllegalArgumentException("Unknown sticker; see list_stickers")
+            val asset = st.asset(info.id)?.takeIf { it.state == AssetState.Ready } ?: throw IllegalArgumentException("The sticker could not be prepared")
+            val ref = AssetRef(asset.id, asset.name, MediaKind.Image, 0, asset.width, asset.height)
+            change(a, caller, "add_sticker") { p ->
+                val added = TimelineOps.addSticker(p, ref, us(a.numOrNull("startSeconds") ?: 0.0), info.id, info.title, app.clapchat.shared.model.StickerItem.startScale(info.category))
+                val item = TimelineOps.stickers(added).last()
+                lookSticker(TimelineOps.placeLayer(added, item.id, item.startUs, a.numOrNull("durationSeconds")?.let(::us) ?: item.durationUs), item.id, a)
+            }
+        },
+        edit("update_sticker", "Change a sticker: timing, position, size, turn, opacity or how it arrives and leaves.",
+            listOf(Param("itemId", "string", "Sticker id"), Param("startSeconds", "number", "Start", false), Param("durationSeconds", "number", "Length", false)) + stickerLook) { p, a ->
+            val s0 = TimelineOps.stickers(p).firstOrNull { it.id == a.str("itemId") } ?: throw IllegalArgumentException("Unknown sticker")
+            lookSticker(TimelineOps.placeLayer(p, s0.id, a.numOrNull("startSeconds")?.let(::us) ?: s0.startUs, a.numOrNull("durationSeconds")?.let(::us) ?: s0.durationUs), s0.id, a)
+        },
+        edit("add_effect", "Add a video effect over a stretch of time; it changes the video under it (not texts or stickers).",
+            listOf(Param("kind", "string", "Effect", enum = FX_NAMES.keys.toList()), Param("startSeconds", "number", "Start", false),
+                Param("durationSeconds", "number", "Length (default 2, a flash 0.6)", false), Param("intensity", "number", "0..1 (default: the last effect's)", false))) { p, a ->
+            val kind = FX_NAMES[a.str("kind")] ?: throw IllegalArgumentException("Unknown effect")
+            val added = TimelineOps.addFx(p, kind, us(a.numOrNull("startSeconds") ?: 0.0), a.numOrNull("durationSeconds")?.let(::us))
+            val fx = TimelineOps.fxItems(added).last()
+            a.numOrNull("intensity")?.let { v -> TimelineOps.updateFx(added, fx.id) { it.copy(intensity = v) } } ?: added
+        },
+        edit("update_effect", "Change a video effect: kind, timing or intensity.",
+            listOf(Param("itemId", "string", "Effect id"), Param("kind", "string", "Effect", false, enum = FX_NAMES.keys.toList()), Param("startSeconds", "number", "Start", false),
+                Param("durationSeconds", "number", "Length", false), Param("intensity", "number", "0..1", false))) { p, a ->
+            TimelineOps.updateFx(p, a.str("itemId")) { f ->
+                f.copy(kind = a["kind"]?.jsonPrimitive?.contentOrNull?.let { FX_NAMES[it] ?: throw IllegalArgumentException("Unknown effect") } ?: f.kind,
+                    startUs = a.numOrNull("startSeconds")?.let(::us) ?: f.startUs, durationUs = a.numOrNull("durationSeconds")?.let(::us) ?: f.durationUs,
+                    intensity = a.numOrNull("intensity") ?: f.intensity)
+            }
+        },
         edit("set_format", "Set the output format.", listOf(Param("format", "string", "Aspect ratio", enum = AspectFormat.entries.map { it.label }))) { p, a ->
             val f = AspectFormat.entries.firstOrNull { it.label == a.str("format") } ?: throw IllegalArgumentException("Unknown format")
             TimelineOps.setFormat(p, f)
@@ -116,13 +166,31 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
     )
 
     private fun edit(name: String, description: String, params: List<Param>, change: (Project, JsonObject) -> Project) =
-        Tool(name, "$description Returns the updated timeline.", listOf(project) + params) { a, caller ->
-            val id = a.str("projectId")
-            val before = load(a, caller)
-            val saved = store.updateProject(id) { change(it, a) } ?: throw IllegalArgumentException("Project not found")
-            if (saved.revision != before.revision) changes?.recordAgent(id, saved.revision, changes.turnFor(caller.turnId, caller.sessionKey), name)
-            describe(saved)
-        }
+        Tool(name, "$description Returns the updated timeline.", listOf(project) + params) { a, caller -> change(a, caller, name) { change(it, a) } }
+
+    private suspend fun change(a: JsonObject, caller: Caller, name: String, f: (Project) -> Project): JsonElement {
+        val id = a.str("projectId")
+        val before = load(a, caller)
+        val saved = store.updateProject(id) { f(it) } ?: throw IllegalArgumentException("Project not found")
+        if (saved.revision != before.revision) changes?.recordAgent(id, saved.revision, changes.turnFor(caller.turnId, caller.sessionKey), name)
+        return describe(saved)
+    }
+
+    private val stickerLook get() = listOf(
+        Param("x", "number", "Centre x, 0..1", false), Param("y", "number", "Centre y, 0..1", false), Param("scale", "number", "Size, 1 fits the frame", false),
+        Param("rotation", "number", "Turn in degrees", false), Param("opacity", "number", "0..1", false),
+        Param("motionIn", "string", "How it arrives", false, enum = MOTION_NAMES.keys.toList()), Param("motionOut", "string", "How it leaves", false, enum = MOTION_NAMES.keys.toList()),
+    )
+
+    private fun lookSticker(p: Project, id: String, a: JsonObject): Project = TimelineOps.updateSticker(p, id) { s ->
+        val t = s.transform
+        s.copy(
+            transform = t.copy(x = a.numOrNull("x") ?: t.x, y = a.numOrNull("y") ?: t.y, scale = a.numOrNull("scale") ?: t.scale,
+                rotation = a.numOrNull("rotation") ?: t.rotation, opacity = a.numOrNull("opacity") ?: t.opacity),
+            motionIn = a["motionIn"]?.jsonPrimitive?.contentOrNull?.let { MOTION_NAMES[it] ?: throw IllegalArgumentException("Unknown motion") } ?: s.motionIn,
+            motionOut = a["motionOut"]?.jsonPrimitive?.contentOrNull?.let { MOTION_NAMES[it] ?: throw IllegalArgumentException("Unknown motion") } ?: s.motionOut,
+        )
+    }
 
     /** The one project a chat turn may touch; null for outside clients, which see every project. */
     private fun scope(caller: Caller): String? = caller.turnId?.let { changes?.chatTurnProject(it) }
@@ -213,6 +281,22 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
                 })
             }
         }
+        putJsonArray("stickers") {
+            TimelineOps.stickers(p).forEach { st ->
+                add(buildJsonObject {
+                    put("id", st.id); put("sticker", st.stickerId ?: "picture from the phone"); put("startSeconds", sec(st.startUs)); put("durationSeconds", sec(st.durationUs))
+                    put("x", st.transform.x); put("y", st.transform.y); put("scale", st.transform.scale); put("rotation", st.transform.rotation)
+                    put("opacity", st.transform.opacity); put("motionIn", name(st.motionIn)); put("motionOut", name(st.motionOut))
+                })
+            }
+        }
+        putJsonArray("effects") {
+            TimelineOps.fxItems(p).forEach { f ->
+                add(buildJsonObject {
+                    put("id", f.id); put("kind", name(f.kind)); put("startSeconds", sec(f.startUs)); put("durationSeconds", sec(f.durationUs)); put("intensity", f.intensity)
+                })
+            }
+        }
         put("music", TimelineOps.music(p)?.let { m ->
             buildJsonObject { put("id", m.id); put("media", TimelineOps.asset(p, m.assetId)?.name ?: m.assetId); put("volume", m.volume); put("muted", m.muted) }
         } ?: JsonNull)
@@ -226,6 +310,14 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
                 })
             }
         }
+    }
+
+    private fun name(e: Enum<*>) = (FX_NAMES.entries.firstOrNull { it.value == e } ?: MOTION_NAMES.entries.first { it.value == e }).key
+
+    private companion object {
+        /** The names agents use: the document's own. */
+        val FX_NAMES = VideoFx.entries.associateBy { ProjectJson.json.encodeToString(VideoFx.serializer(), it).trim('"') }
+        val MOTION_NAMES = StickerMotion.entries.associateBy { ProjectJson.json.encodeToString(StickerMotion.serializer(), it).trim('"') }
     }
 
     private fun sec(us: Long) = (us / 1000.0).roundToLong() / 1000.0

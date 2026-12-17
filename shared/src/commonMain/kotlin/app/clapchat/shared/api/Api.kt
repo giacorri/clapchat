@@ -21,6 +21,8 @@ object ApiPaths {
     const val EXPORTS = "$BASE/exports"
     /** GET: the built-in music and sound effects, [LibraryItem]s. */
     const val LIBRARY = "$BASE/library"
+    /** GET: the built-in stickers, [StickerInfo]s. */
+    const val STICKERS = "$BASE/stickers"
     const val MCP = "/mcp"
 
     fun project(id: String) = "$PROJECTS/$id"
@@ -40,6 +42,10 @@ object ApiPaths {
     fun libraryAudio(id: String) = "$LIBRARY/$id/audio"
     /** POST: makes a library sound an asset (once; later calls return the same one) and returns its [Asset]. */
     fun libraryAsset(id: String) = "$LIBRARY/$id/asset"
+    /** GET: a built-in sticker's picture (PNG with transparency); `?size=small` for the picker. */
+    fun stickerImage(id: String, small: Boolean = false) = "$STICKERS/$id/image" + if (small) "?size=small" else ""
+    /** POST: makes a built-in sticker an asset (once; later calls return the same one) and returns its [Asset]. */
+    fun stickerAsset(id: String) = "$STICKERS/$id/asset"
     fun exportFile(id: String) = "$EXPORTS/$id/file"
     /** GET: the project's chat and agent status. */
     fun projectAgent(id: String) = "$PROJECTS/$id/agent"
@@ -134,6 +140,21 @@ enum class LibraryKind { @SerialName("music") Music, @SerialName("effect") Effec
 
 @Serializable
 data class LibraryList(val items: List<LibraryItem>)
+
+/** A built-in sticker: drawn for the project (CC0), in a [category] (faces, reactions, arrows, shapes, frames, labels). */
+@Serializable
+data class StickerInfo(
+    val id: String,
+    val title: String,
+    val category: String,
+    /** Words a search finds it by, lower case. */
+    val tags: List<String> = emptyList(),
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+@Serializable
+data class StickerList(val items: List<StickerInfo>)
 
 @Serializable
 data class CreateUpload(
