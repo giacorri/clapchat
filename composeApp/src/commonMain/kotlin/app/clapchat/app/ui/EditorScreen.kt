@@ -42,6 +42,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,21 +136,42 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val p = state.project
     val total = TimelineOps.totalDurationUs(p)
 
-    if (playing && !scrubbing) playhead = position.coerceAtMost(total)
+    // An agent's edits replay on the timeline over the new state (docs/AGENT-VISUALS.md); the preview and the
+    // player keep the picture on screen until the replay ends or is skipped.
+    val replay = remember { AgentReplayState() }
+    val showAgentActions by app.showAgentActions.collectAsState()
+    var pendingSeek by remember { mutableStateOf<Long?>(null) }
+    // From the moment an agent's batch arrives until its replay starts (a few frames of planning), the
+    // screen keeps the project it showed, so the new one never flashes before its replay.
+    val replaysOn = showAgentActions && !app.platform.animationsOff
+    val pendingReplay by model.replays.collectAsState()
+    val holding = replay.holding(pendingReplay, replaysOn)
+    val shown = replay.before ?: holding ?: p
+    val shownTotal = TimelineOps.totalDurationUs(shown)
+    AgentReplayRunner(
+        replay, model.replays, enabled = replaysOn,
+        playheadUs = { playhead }, current = { model.project },
+        onPlayhead = { us -> playhead = us; pendingSeek = us },
+        work = app.dispatcher,
+    )
+
+    if (playing && !scrubbing && replay.before == null) playhead = position.coerceAtMost(total)
 
     // Preview sources: the server's proxy when ready, the phone's own file until then.
     val assetStates = assets.mapValues { it.value.state }
-    LaunchedEffect(p, assetStates) {
+    LaunchedEffect(shown, assetStates) {
         val local = app.localMedia()
-        player.setTimeline(p) { id ->
+        player.setTimeline(shown) { id ->
             val ready = assetStates[id] == AssetState.Ready
-            val kind = TimelineOps.asset(p, id)?.kind
+            val kind = TimelineOps.asset(shown, id)?.kind
             when {
                 ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = kind == MediaKind.Image)
                 local[id] != null -> MediaSource(local[id]!!, isImage = kind == MediaKind.Image)
                 else -> null
             }
         }
+        // The playhead moved to stay on the same picture after an agent's edit: the player follows it there.
+        pendingSeek?.let { player.seekTo(it); pendingSeek = null }
     }
     LaunchedEffect(p.assets.map { it.id }, assetStates) {
         val local = app.localMedia()
@@ -211,8 +233,8 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
         // Cropping works on the whole source picture, with handles, in the preview's own space.
         val crop = cropFrame.value?.takeIf { sheet == Sheet.Crop }
         if (crop != null) crop(modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-        else Box(modifier.padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            val ratio = p.format.ratioWidth.toFloat() / p.format.ratioHeight
+        else Box(modifier.skipsReplay(replay).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            val ratio = shown.format.ratioWidth.toFloat() / shown.format.ratioHeight
             val animatedRatio by animateFloatAsState(ratio, Motion.bouncy(), label = "ratio")
             with(tr.shared) {
                 BoxWithConstraints(
@@ -220,14 +242,14 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                         .aspectRatio(animatedRatio, matchHeightConstraintsFirst = true).clip(RoundedCornerShape(16.dp)).background(Color.Black),
                 ) {
                     PreviewStage(
-                        p, playhead, state.selectedId, player, images, transitionEffect(p, playhead),
+                        shown, playhead, state.selectedId, player, images, transitionEffect(p, playhead),
                         onTransform = { id, localUs, change -> model.editTransform(id, localUs, change) },
                         onGestureEnd = { model.endGesture() },
                         onTextTransform = { id, localUs, change -> model.edit("xf:$id") { pr -> TimelineOps.transformAt(pr, id, localUs, change) } },
                         onSelectText = { id -> model.select(id) },
                         onEditText = { id -> model.select(id); open(Sheet.Text) },
                     )
-                    if (TimelineOps.clips(p).isEmpty()) {
+                    if (TimelineOps.clips(shown).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
                     }
                 }
@@ -246,10 +268,14 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                 )
             }
         }
-        state.agent?.let { a ->
+        val agentPrefix = stringResource(Res.string.agent_summary, "%s")
+        if (replay.running) {
+            AgentReplayChip(replay, { agentPrefix.replace("%s", it) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        } else state.agent?.let { a ->
             val text = stringResource(Res.string.agent_summary, a.label) + if (a.keptYours) " · " + stringResource(Res.string.agent_kept_yours) else ""
-            Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp), color = Palette.accent, icon = Icons.Chat,
+            Banner(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag(TestTags.AGENT_CHIP), color = Palette.accent, icon = Icons.Chat,
                 action = stringResource(Res.string.undo), onAction = { model.undoAgentTurn() })
+            // The summary stays for its 4 s after the replay, with the timeline live underneath (§2.1).
             LaunchedEffect(a) { kotlinx.coroutines.delay(AGENT_CHIP_MS); model.clearAgent(a) }
         }
         state.notice?.let { n ->
@@ -257,7 +283,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             LaunchedEffect(n) { kotlinx.coroutines.delay(5000); model.clearNotice() }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            Text("${formatTime(playhead)} / ${formatTime(total)}", style = Type.timecode, modifier = Modifier.align(Alignment.CenterStart))
+            ReplayTimecode(replay, playhead, if (replay.running) shownTotal else total, Modifier.align(Alignment.CenterStart))
             PressScale({ if (playing) player.pause() else { if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->
                 Box(m.size(48.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
                     AnimatedContent(playing, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "play") { pl ->
@@ -284,7 +310,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
                 )
             } else Column {
-                Timeline(p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp))
+                Timeline(holding ?: p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp), replay)
                 ToolRow(app, model, p, playhead, selectedClip, selectedText, selectedCaption, selectedMusic, selectedOverlay, tools, defaultText,
                     open = { s -> open(s) }, transitionFor = { transitionClip = it })
             }
@@ -475,6 +501,15 @@ fun parseColor(hex: String): Color = runCatching {
     if (hex.length <= 7) Color(0xFF000000 or v) else Color(((v and 0xFF) shl 24) or (v ushr 8))
 }.getOrDefault(Color.White)
 
+
+/** Playhead and length; during a replay the length counts to the new one with the track (§2.2). */
+@Composable
+private fun ReplayTimecode(replay: AgentReplayState, playhead: Long, total: Long, modifier: Modifier) {
+    val plan = replay.plan
+    // Formatted inside derivedStateOf: the text recomposes when a tenth changes, not on every replay frame.
+    val length by remember(plan, total) { derivedStateOf { formatTime(if (plan != null) plan.totalAt(replay.time.floatValue) else total) } }
+    Text("${formatTime(playhead)} / $length", style = Type.timecode, modifier = modifier)
+}
 
 /** How long an agent turn's summary chip stays (docs/AGENT-VISUALS.md §2.1). */
 private const val AGENT_CHIP_MS = 4_000L

@@ -64,6 +64,13 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
     /** True: the turn ends as a failure after its edits, with this error. */
     var agentFailure: String? = null
     var agentStops = 0
+    /** The server's change log per project: which agent turn wrote which revision. */
+    val changes = mutableMapOf<String, MutableList<app.clapchat.shared.api.ChangeEntry>>()
+
+    /** Logs [revision] of [pid] as written by the agent's turn [turnId], as the server's MCP tools do. */
+    fun logAgentWrite(pid: String, revision: Long, turnId: String, tool: String? = null) {
+        changes.getOrPut(pid) { mutableListOf() } += app.clapchat.shared.api.ChangeEntry(revision, app.clapchat.shared.api.ChangeActor.Agent, "agent", turnId, tool)
+    }
 
     private val exports = mutableMapOf<String, ExportJob>()
     private val toolJobs = mutableMapOf<String, ToolJob>()
@@ -83,6 +90,11 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
         val path = req.url.encodedPath
         val m = req.method
         when {
+            path.startsWith(ApiPaths.PROJECTS + "/") && path.endsWith("/changes") -> {
+                val pid = path.removePrefix(ApiPaths.PROJECTS + "/").removeSuffix("/changes")
+                val since = req.url.parameters["since"]?.toLongOrNull() ?: 0
+                json(app.clapchat.shared.api.ChangesReply(changes[pid].orEmpty().filter { it.revision > since }))
+            }
             path.startsWith(ApiPaths.PROJECTS + "/") && path.endsWith("/agent") && m == HttpMethod.Get -> {
                 val pid = path.removePrefix(ApiPaths.PROJECTS + "/").removeSuffix("/agent")
                 json(app.clapchat.shared.api.AgentChat(agentStatus, agentLines[pid].orEmpty().toList()))
@@ -170,6 +182,7 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
             val p = projects.getValue(pid)
             val next = change(p).copy(revision = p.revision + 1)
             projects[pid] = next
+            logAgentWrite(pid, next.revision, turn, tool)
             ev += app.clapchat.shared.api.AgentEvent("edit", turn, revision = next.revision, tool = tool)
         }
         agentReply.chunked(6).forEach { ev += app.clapchat.shared.api.AgentEvent("text", turn, text = it) }

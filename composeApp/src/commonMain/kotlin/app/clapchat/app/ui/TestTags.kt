@@ -6,4 +6,5 @@ object TestTags {
     const val PREVIEW = "preview"
     const val TOOLS = "tools"
     const val PANEL = "panel"
+    const val AGENT_CHIP = "agent-chip"
 }

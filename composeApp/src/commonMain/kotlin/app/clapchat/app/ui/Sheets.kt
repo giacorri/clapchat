@@ -157,8 +157,8 @@ fun EditorModalSheets(sheet: Sheet, onDismiss: () -> Unit, app: AppModel, model:
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = Palette.surfaceRaised, scrimColor = Palette.background.copy(alpha = 0.5f)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
             if (sheet == Sheet.Export) ExportSheet(app, model, export)
-            // Replay is the agent-visuals slice 2 hook (EditorModel.replay(turnId)): until it lands the button does nothing.
-            else ChatPanel(app, model.project.id, onReplay = { })
+            // The sheet closes first: the replay plays on the timeline it covers.
+            else ChatPanel(app, model.project.id, onReplay = { turnId -> onDismiss(); model.replayChatTurn(turnId) })
         }
     }
 }

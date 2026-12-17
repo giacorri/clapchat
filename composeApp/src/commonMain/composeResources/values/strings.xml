@@ -234,4 +234,7 @@
     <string name="text_preset_retro">Retro</string>
     <string name="agent_summary">Agent · %1$s</string>
     <string name="agent_kept_yours">Kept your change</string>
+    <string name="settings_agent">Agent</string>
+    <string name="settings_show_agent">Show agent actions</string>
+    <string name="settings_show_agent_hint">See an agent's edits play on the timeline. Off, they apply at once.</string>
 </resources>

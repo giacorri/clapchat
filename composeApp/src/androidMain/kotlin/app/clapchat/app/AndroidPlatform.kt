@@ -84,6 +84,9 @@ class AndroidPlatform(
             .build()
     }
 
+    override val animationsOff: Boolean
+        get() = android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
     override val appVersion: String by lazy {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
     }

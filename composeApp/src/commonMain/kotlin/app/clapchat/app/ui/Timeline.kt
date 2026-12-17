@@ -61,6 +61,9 @@ import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
 import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -118,6 +121,8 @@ fun Timeline(
     actions: TimelineActions,
     addMusicLabel: String,
     modifier: Modifier = Modifier,
+    /** An agent's edits being replayed: drawn instead of [project] while it runs (docs/AGENT-VISUALS.md §3). */
+    replay: AgentReplayState? = null,
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -143,18 +148,18 @@ fun Timeline(
     val addMusicLayout = remember(addMusicLabel) { measurer.measure(addMusicLabel, TextStyle(fontSize = 12.sp, color = Palette.textSecondary), maxLines = 1) }
     val addMusicWidth = addMusicLayout.size.width + with(density) { 44.dp.toPx() }
 
-    val lanes = buildList {
-        if (TimelineOps.overlays(project).isNotEmpty()) add(Lane.Overlay)
-        if (TimelineOps.textItems(project).isNotEmpty()) add(Lane.Text)
-        if (TimelineOps.captions(project).isNotEmpty()) add(Lane.Caption)
-        add(if (TimelineOps.music(project) != null) Lane.Music else Lane.AddMusic)
-    }
+    val replayBefore = replay?.before
+    val replayPlan = replay?.plan
+    // During a replay a lane stays while either side has it, so one that appears opens before its items arrive.
+    val lanes = lanesOf(listOfNotNull(project, replayPlan?.let { replayBefore }))
     val lanesTop = ruler + laneMain + gap
     fun laneTop(lane: Lane) = lanesTop + lanes.indexOf(lane) * lanePitch
     val totalHeight = lanesTop + lanes.size * lanePitch
     val animatedHeight by animateFloatAsState(totalHeight, Motion.snappy(), label = "timelineHeight")
-    val laneList by rememberUpdatedState(lanes)
+    // Touches always land on the project itself: a replay is skipped before the hit test.
+    val laneList by rememberUpdatedState(lanesOf(listOf(project)))
 
+    val minZoomPx = with(density) { MIN_ZOOM_DP.dp.toPx() }
     /** Zoom: pixels per second of timeline. */
     var pxPerSec by remember { mutableFloatStateOf(with(density) { 72.dp.toPx() }) }
     // A state, not a plain value: the gesture handler below is created once and must see every zoom.
@@ -248,6 +253,17 @@ fun Timeline(
         }
     }
 
+    /** Stays put while the timeline scrolls: it is a button, not a place in time. */
+    fun DrawScope.drawAddMusic(top: Float) {
+        val r = Rect(addMusicLeft, top, addMusicLeft + addMusicWidth, top + laneSmall)
+        drawRoundRect(Palette.surfaceRaised, r.topLeft, r.size, CornerRadius(laneSmall / 2))
+        val icon = 16.dp.toPx()
+        translate(r.left + 12.dp.toPx(), r.top + (laneSmall - icon) / 2) {
+            with(musicIcon) { draw(Size(icon, icon), colorFilter = ColorFilter.tint(Palette.textSecondary)) }
+        }
+        drawText(addMusicLayout, topLeft = Offset(r.left + 34.dp.toPx(), r.top + (laneSmall - addMusicLayout.size.height) / 2))
+    }
+
     var lastEdge by remember { mutableStateOf<Long?>(null) }
     fun scrubTo(us: Long) {
         val clamped = us.coerceIn(0, TimelineOps.totalDurationUs(state))
@@ -261,11 +277,13 @@ fun Timeline(
     Box(modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() })) {
         Canvas(
             Modifier.fillMaxWidth().height(with(density) { animatedHeight.toDp() }).testTag(TestTags.TIMELINE)
+                .semantics { this[TimelineShows] = if (replayPlan != null) emptyList() else clips.map { it.id } }
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     val longPress = viewConfiguration.longPressTimeoutMillis
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        replay?.skip()
                         scope.launch { fling.stop() }
                         val width = size.width.toFloat()
                         val hit = hitTest(down.position, width)
@@ -305,7 +323,7 @@ fun Timeline(
                             if (mode == 4) {
                                 if (pressed.size < 2) break
                                 val span = abs(pressed[0].position.x - pressed[1].position.x)
-                                if (lastSpan > 0 && span > 0) pxPerSec = (pxPerSec * span / lastSpan).coerceIn(with(density) { 12.dp.toPx() }, with(density) { 600.dp.toPx() })
+                                if (lastSpan > 0 && span > 0) pxPerSec = (pxPerSec * span / lastSpan).coerceIn(minZoomPx, with(density) { 600.dp.toPx() })
                                 lastSpan = span
                                 event.changes.forEach { it.consume() }
                                 continue
@@ -397,6 +415,12 @@ fun Timeline(
                 },
         ) {
             val w = size.width
+            replay?.viewport = ReplayView(playheadUs, (w / pxPerUs).toLong(), (w / (minZoomPx / 1_000_000f)).toLong())
+            if (replayPlan != null && replay != null) {
+                drawReplay(replayPlan, replay.time.floatValue, replay.marks, ReplayDims(ruler, laneMain, laneSmall, lanePitch, gap, radius, dotSize, addMusicLeft),
+                    lanes, images, replayBefore ?: project, project, uploads, assetStates, measurer, transitionIcon) { drawAddMusic(it) }
+                return@Canvas
+            }
             drawRuler(w, ruler, pxPerUs, playheadUs, total, measurer)
             val mainTop = ruler
             val r = reorder
@@ -422,6 +446,16 @@ fun Timeline(
                     if (i < clips.lastIndex) {
                         val cx = dotX(xOf(t, w), c.id == selectedId, clips[i + 1].id == selectedId)
                         if (cx > -dotSize && cx < w + dotSize) drawTransitionDot(Offset(cx, mainTop + laneMain / 2), c.transitionOut?.kind, dotSize, transitionIcon)
+                    }
+                }
+                // Replay off: what the agent changed keeps an accent border for a moment (§2.4), so nothing changes without a trace.
+                val lit = replay?.highlight.orEmpty()
+                if (lit.isNotEmpty()) {
+                    val a = (1f - replay!!.highlightTime.floatValue / ReplayBudget.HIGHLIGHT_MS).coerceIn(0f, 1f)
+                    t = 0L
+                    clips.forEach { c ->
+                        if (c.id in lit) drawRoundRect(Palette.accent.copy(alpha = a), Offset(xOf(t, w), mainTop), Size(c.durationUs * pxPerUs, laneMain), CornerRadius(radius), style = Stroke(2.dp.toPx()))
+                        t += c.durationUs
                     }
                 }
             } else {
@@ -466,16 +500,7 @@ fun Timeline(
                         val label = if (m.muted) "$name · muted" else "$name · ${(m.volume * 100).roundToInt()}%"
                         drawLaneItem(Rect(xOf(m.startUs, w), top, xOf(m.startUs + m.durationUs, w), top + laneSmall), Palette.musicLane, label, m.id == selectedId, radius, measurer)
                     }
-                    Lane.AddMusic -> {
-                        // Stays put while the timeline scrolls: it is a button, not a place in time.
-                        val r = Rect(addMusicLeft, top, addMusicLeft + addMusicWidth, top + laneSmall)
-                        drawRoundRect(Palette.surfaceRaised, r.topLeft, r.size, CornerRadius(laneSmall / 2))
-                        val icon = 16.dp.toPx()
-                        translate(r.left + 12.dp.toPx(), r.top + (laneSmall - icon) / 2) {
-                            with(musicIcon) { draw(Size(icon, icon), colorFilter = ColorFilter.tint(Palette.textSecondary)) }
-                        }
-                        drawText(addMusicLayout, topLeft = Offset(r.left + 34.dp.toPx(), r.top + (laneSmall - addMusicLayout.size.height) / 2))
-                    }
+                    Lane.AddMusic -> drawAddMusic(top)
                 }
             }
 
@@ -588,7 +613,8 @@ private fun DrawScope.drawDurationTag(x: Float, top: Float, us: Long, speed: Dou
 }
 
 /** A small white square on the cut with the Transition icon inside; filled with the accent when the cut has a transition. */
-private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, size: Float, icon: androidx.compose.ui.graphics.painter.Painter) {
+private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, size: Float, icon: androidx.compose.ui.graphics.painter.Painter, scale: Float = 1f) {
+    if (scale != 1f) { if (scale > 0.01f) withTransform({ scale(scale, scale, center) }) { drawTransitionDot(center, kind, size, icon) }; return }
     val on = kind != null && kind != TransitionKind.Cut
     val half = size / 2
     drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(center.x - half, center.y - half + 1.dp.toPx()), Size(size, size), CornerRadius(5.dp.toPx()))
@@ -599,11 +625,11 @@ private fun DrawScope.drawTransitionDot(center: Offset, kind: TransitionKind?, s
     }
 }
 
-private fun DrawScope.drawLaneItem(r: Rect, color: Color, label: String, selected: Boolean, radius: Float, measurer: androidx.compose.ui.text.TextMeasurer) {
-    drawRoundRect(color.copy(alpha = if (selected) 0.5f else 0.28f), r.topLeft, r.size, CornerRadius(radius))
+private fun DrawScope.drawLaneItem(r: Rect, color: Color, label: String, selected: Boolean, radius: Float, measurer: androidx.compose.ui.text.TextMeasurer, alpha: Float = 1f) {
+    drawRoundRect(color.copy(alpha = (if (selected) 0.5f else 0.28f) * alpha), r.topLeft, r.size, CornerRadius(radius))
     if (selected) drawRoundRect(Color.White, r.topLeft, r.size, CornerRadius(radius), style = Stroke(2.dp.toPx()))
     if (r.width > 24.dp.toPx()) clipRect(r.left, r.top, r.right, r.bottom) {
-        val layout = measurer.measure(label, TextStyle(fontSize = 11.sp, color = Palette.text), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        val layout = measurer.measure(label, TextStyle(fontSize = 11.sp, color = Palette.text.copy(alpha = alpha)), maxLines = 1, overflow = TextOverflow.Ellipsis,
             constraints = androidx.compose.ui.unit.Constraints(maxWidth = max(1, (r.width - 12.dp.toPx()).toInt())))
         drawText(layout, topLeft = Offset(r.left + 6.dp.toPx(), r.top + (r.height - layout.size.height) / 2))
     }
@@ -613,4 +639,281 @@ private fun DrawScope.drawLaneItem(r: Rect, color: Color, label: String, selecte
 /** Measures without a width limit, so a label near the edge is clipped by the canvas instead of failing. */
 private fun DrawScope.drawLabel(measurer: androidx.compose.ui.text.TextMeasurer, text: String, topLeft: Offset, style: TextStyle) {
     drawText(measurer.measure(text, style, maxLines = 1, softWrap = false), topLeft = topLeft)
+}
+
+private const val MIN_ZOOM_DP = 12f
+
+/** The clip ids the timeline draws from the project, for tests; empty while a replay draws instead. */
+val TimelineShows = SemanticsPropertyKey<List<String>>("TimelineShows")
+
+private fun lanesOf(projects: List<Project>): List<Lane> = buildList {
+    if (projects.any { TimelineOps.overlays(it).isNotEmpty() }) add(Lane.Overlay)
+    if (projects.any { TimelineOps.textItems(it).isNotEmpty() }) add(Lane.Text)
+    if (projects.any { TimelineOps.captions(it).isNotEmpty() }) add(Lane.Caption)
+    add(if (projects.any { TimelineOps.music(it) != null }) Lane.Music else Lane.AddMusic)
+}
+
+private class ReplayDims(val ruler: Float, val laneMain: Float, val laneSmall: Float, val lanePitch: Float, val gap: Float, val radius: Float, val dot: Float, val addMusicLeft: Float)
+
+/**
+ * One frame of an agent replay (docs/AGENT-VISUALS.md §3): the main track in duration space, what left it
+ * closing in place, moved tiles flying above it, the lanes' items tweening, all in the replay's own view so
+ * the playhead and the preview stay where they are.
+ */
+private fun DrawScope.drawReplay(
+    plan: ReplayPlan, t: Float, marks: Map<String, List<ReplayMark>>, d: ReplayDims, lanes: List<Lane>, images: ClipImages, old: Project, new: Project,
+    uploads: Map<String, UploadProgress>, assetStates: Map<String, AssetState>, measurer: androidx.compose.ui.text.TextMeasurer,
+    transitionIcon: androidx.compose.ui.graphics.painter.Painter, drawAddMusic: DrawScope.(Float) -> Unit,
+) {
+    val w = size.width
+    val center = plan.centerAt(t)
+    val k = w / max(1L, plan.spanAt(t)).toFloat()
+    fun x(us: Long) = w / 2f + (us - center) * k
+    drawRuler(w, d.ruler, k, center, plan.totalAt(t), measurer)
+    val top = d.ruler
+    val h = d.laneMain
+    val stroke = 2.dp.toPx()
+
+    val n = plan.slots.size
+    val starts = LongArray(n)
+    val widths = LongArray(n)
+    var acc = 0L
+    for (i in 0 until n) { starts[i] = acc; widths[i] = plan.slots[i].widthAt(t); acc += widths[i] }
+    val index = HashMap<String, Int>(n * 2)
+    plan.slots.forEachIndexed { i, s -> index[s.key] = i }
+
+    fun flash(list: List<ReplayMark>): Float = list.maxOfOrNull { m -> if (t < m.startMs || t > m.startMs + m.motionMs) 0f else 1f - m.progress(t) } ?: 0f
+
+    for (i in 0 until n) {
+        val s = plan.slots[i]
+        var x0 = x(starts[i]); var x1 = x(starts[i] + widths[i])
+        if (x1 < -40 || x0 > w + 40 || x1 - x0 < 0.5f) continue
+        val own = marks[s.clip.id].orEmpty()
+        when (s.role) {
+            SlotRole.Sliver -> {
+                // The removed source shows as a danger-tinted sliver of the old clip, then shrinks to nothing.
+                drawClip(s.clip, Rect(x0, top, x1, top + h), 0f, images, old, null, null, false, measurer)
+                drawRect(Palette.danger.copy(alpha = 0.35f * (s.progress(t) / 0.2f).coerceIn(0f, 1f)), Offset(x0, top), Size(x1 - x0, h))
+            }
+            SlotRole.Leaving -> {
+                if (s.key.startsWith("from:")) continue // a moved tile flies; its old slot closes empty
+                val p = s.progress(t)
+                drawClip(s.clip, Rect(x0 + 1, top, x1 - 1, top + h), d.radius, images, old, null, null, false, measurer)
+                drawRoundRect(Palette.danger.copy(alpha = 0.35f * (if (t >= s.startMs) 1f else 0f)), Offset(x0 + 1, top), Size(max(0f, x1 - x0 - 2), h), CornerRadius(d.radius))
+                drawRoundRect(Palette.background.copy(alpha = p), Offset(x0, top), Size(x1 - x0, h), CornerRadius(d.radius))
+            }
+            SlotRole.Clip -> {
+                if (own.any { it.motif == ReplayMotif.Move }) continue // drawn in flight below
+                var dy = 0f
+                for (m in own) {
+                    val p = m.progress(t)
+                    val c = m.change
+                    if (m.motif == ReplayMotif.Freeze && c is app.clapchat.shared.model.Change.FreezeInserted && c.clipId == s.clip.id) dy = -8.dp.toPx() * (1f - ReplayEasing.bouncy(p))
+                    if (m.motif == ReplayMotif.Split && c is app.clapchat.shared.model.Change.Split && c.rightId == s.clip.id && p > 0.3f) {
+                        val q = (p - 0.3f) / 0.7f
+                        val part = 4.dp.toPx() * kotlin.math.sin(PI.toFloat() * q)
+                        x0 += part; x1 += part
+                    }
+                }
+                val r = Rect(x0 + 1, top + dy, x1 - 1, top + h + dy)
+                if (own.any { it.motif == ReplayMotif.Duplicate } && t >= (own.firstOrNull { it.motif == ReplayMotif.Duplicate }?.startMs ?: 0))
+                    drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(r.left + 3, r.top + 5), r.size, CornerRadius(d.radius))
+                drawClip(s.clip, r, d.radius, images, new, uploads[s.clip.assetId], assetStates[s.clip.assetId], false, measurer)
+                drawMarks(s.clip, own, t, r, k, d.radius)
+                val f = flash(own)
+                if (f > 0f) drawRoundRect(Palette.accent.copy(alpha = f), r.topLeft, r.size, CornerRadius(d.radius), style = Stroke(stroke))
+            }
+        }
+    }
+
+    // Transition marks on the cuts of the new track: a changed one pops in (0 → 1.15 → 1).
+    var prev = -1
+    for (i in 0 until n) {
+        val s = plan.slots[i]
+        if (s.role != SlotRole.Clip || widths[i] <= 0) continue
+        if (prev >= 0) {
+            val left = plan.slots[prev]
+            val cx = x(starts[i])
+            if (cx > -d.dot && cx < w + d.dot) {
+                val m = marks[left.clip.id]?.firstOrNull { it.motif == ReplayMotif.Transition }
+                val change = m?.change as? app.clapchat.shared.model.Change.TransitionSet
+                val (kind, scale) = when {
+                    change == null -> left.clip.transitionOut?.kind to 1f
+                    t < m.startMs -> change.from?.kind to 1f
+                    else -> change.to?.kind to ReplayEasing.bouncy(m.progress(t))
+                }
+                drawTransitionDot(Offset(cx, top + h / 2), kind, d.dot, transitionIcon, scale)
+            }
+        }
+        prev = i
+    }
+
+    // Moves: the tile lifts out of its old slot and flies above the track to the new one, as the user's reorder.
+    for (i in 0 until n) {
+        val s = plan.slots[i]
+        if (s.role != SlotRole.Clip) continue
+        val m = marks[s.clip.id]?.firstOrNull { it.motif == ReplayMotif.Move } ?: continue
+        val from = index["from:${s.clip.id}"] ?: continue
+        val p = m.progress(t)
+        val q = ReplayEasing.bouncy(p)
+        val xFrom = x(starts[from]); val xTo = x(starts[i])
+        val xf = xFrom + (xTo - xFrom) * q
+        val width = s.clip.durationUs * k
+        val lift = kotlin.math.sin(PI.toFloat() * p)
+        val r = Rect(xf + 1, top - 10.dp.toPx() * lift, xf + width - 1, top + h - 10.dp.toPx() * lift)
+        withTransform({ scale(1f + 0.08f * lift, 1f + 0.08f * lift, r.center) }) {
+            if (lift > 0f) drawRoundRect(Color.Black.copy(alpha = 0.4f * lift), Offset(r.left + 3, r.top + 6), r.size, CornerRadius(d.radius))
+            drawClip(s.clip, r, d.radius, images, new, null, null, false, measurer)
+            val f = flash(listOf(m))
+            if (f > 0f) drawRoundRect(Palette.accent.copy(alpha = f), r.topLeft, r.size, CornerRadius(d.radius), style = Stroke(stroke))
+        }
+    }
+
+    // Lanes: items tween their start and end; one that arrives grows from its start, one that leaves fades.
+    val lanesTop = d.ruler + d.laneMain + d.gap
+    val inset = (d.lanePitch - d.laneSmall) / 2
+    fun laneY(l: Lane) = lanesTop + lanes.indexOf(l) * d.lanePitch + inset
+    if (Lane.AddMusic in lanes) drawAddMusic(laneY(Lane.AddMusic))
+    for (ls in plan.lanes) {
+        val lane = when (ls.lane) { ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music }
+        if (lane !in lanes) continue
+        val q = ReplayEasing.geometry(ls.progress(t))
+        val a = ls.fromStart + ((ls.toStart - ls.fromStart) * q).toLong()
+        val b = ls.fromEnd + ((ls.toEnd - ls.fromEnd) * q).toLong()
+        val x0 = x(a); val x1 = x(b)
+        if (x1 < -40 || x0 > w + 40 || x1 - x0 < 0.5f) continue
+        val y = laneY(lane)
+        val alpha = when { ls.entering -> (0.3f + q).coerceAtMost(1f); ls.leaving -> 1f - q; else -> 1f }
+        val color = when (lane) { Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; else -> Palette.textLane }
+        val r = Rect(x0, y, x1, y + d.laneSmall)
+        drawLaneItem(r, color, if (q < 0.5f) ls.oldLabel else ls.label, false, d.radius, measurer, alpha)
+        if (ls.touched && t >= ls.startMs && t <= ls.startMs + ls.motionMs) {
+            drawRoundRect((if (ls.leaving) Palette.danger else Palette.accent).copy(alpha = 1f - ls.progress(t)), r.topLeft, r.size, CornerRadius(d.radius), style = Stroke(stroke))
+        }
+    }
+
+    // Changes beyond the screen's edges, counted on a pill that pulses once (§3.4).
+    plan.camera?.let { c ->
+        if (t >= plan.cameraMs && t <= plan.totalMs) {
+            val pulse = 1f + 0.12f * kotlin.math.sin(PI.toFloat() * ((t - plan.cameraMs) / Motion.LONG).coerceIn(0f, 1f))
+            if (c.leftCount > 0) drawEdgePill("\u2039 ${c.leftCount}", Offset(10.dp.toPx(), top + h / 2), false, pulse, measurer)
+            if (c.rightCount > 0) drawEdgePill("${c.rightCount} \u203a", Offset(w - 10.dp.toPx(), top + h / 2), true, pulse, measurer)
+        }
+    }
+
+    // The ghost agent: enters, glides to the item on an arc, presses as its beat starts, then fades (§3.3).
+    plan.ghost?.let { g ->
+        val beat = plan.beats[g.beat]
+        val rel = t - g.startMs
+        val pressEnd = beat.startMs + 90 + Motion.SHORT
+        if (rel >= 0 && t <= pressEnd) {
+            val target = index[g.itemId]?.let { i -> Offset(x(starts[i] + widths[i] / 2), top + h / 2) }
+                ?: plan.lanes.firstOrNull { it.id == g.itemId }?.let { ls -> Offset(x(ls.toStart), lanesTop + d.lanePitch / 2) }
+            if (target != null) {
+                val travel = ((rel) / ReplayBudget.GHOST_MS).coerceIn(0f, 1f)
+                val e = if (travel < 0.5f) 2 * travel * travel else 1 - (-2 * travel + 2).let { it * it } / 2
+                val from = Offset(w / 2f, top)
+                val pos = Offset(from.x + (target.x - from.x) * e, from.y + (target.y - from.y) * e - 20.dp.toPx() * kotlin.math.sin(PI.toFloat() * e))
+                val enter = 0.6f + 0.4f * (rel / 120f).coerceIn(0f, 1f)
+                val press = if (t >= beat.startMs) 0.85f + 0.15f * ((t - beat.startMs) / 90f).coerceIn(0f, 1f) else 1f
+                val fade = if (t > beat.startMs + 90) 1f - (t - beat.startMs - 90) / Motion.SHORT else 1f
+                val radius = 10.dp.toPx() * enter * press
+                drawCircle(Palette.accent.copy(alpha = 0.18f * fade), radius * 1.6f, pos)
+                drawCircle(Palette.accent.copy(alpha = 0.3f * fade), radius, pos)
+                drawCircle(Palette.accent.copy(alpha = fade), radius, pos, style = Stroke(2.dp.toPx()))
+            }
+        }
+    }
+
+    // The playhead rides with its picture while the track reshapes.
+    val px = x(plan.playheadAt(t))
+    drawLine(Color.White, Offset(px, d.ruler - 4), Offset(px, size.height), strokeWidth = 2.dp.toPx())
+    drawCircle(Color.White, 4.dp.toPx(), Offset(px, d.ruler - 4))
+}
+
+/** The per-kind marks on a tile (§3.2) that are not its width: speed chevrons, level bar, wipes, keyframe diamonds. */
+private fun DrawScope.drawMarks(clip: Clip, marks: List<ReplayMark>, t: Float, r: Rect, k: Float, radius: Float) {
+    for (m in marks) {
+        if (t < m.startMs) continue
+        val p = m.progress(t)
+        when (m.motif) {
+            ReplayMotif.Split -> {
+                val c = m.change as? app.clapchat.shared.model.Change.Split ?: continue
+                if (c.rightId != clip.id) continue
+                // The blade: a 2 dp accent line drawn top to bottom at the joint in the first 30 %.
+                val line = (p / 0.3f).coerceIn(0f, 1f)
+                val fade = if (p > 0.3f) 1f - (p - 0.3f) / 0.7f else 1f
+                drawLine(Palette.accent.copy(alpha = fade), Offset(r.left - 2.dp.toPx(), r.top), Offset(r.left - 2.dp.toPx(), r.top + r.height * line), strokeWidth = 2.dp.toPx())
+            }
+            ReplayMotif.Insert, ReplayMotif.Duplicate, ReplayMotif.Freeze -> {
+                // The filmstrip fades in over the last 40 % as the slot opens.
+                val a = 1f - ((p - 0.6f) / 0.4f).coerceIn(0f, 1f)
+                if (a > 0f) drawRoundRect(Palette.surfaceRaised.copy(alpha = a), r.topLeft, r.size, CornerRadius(radius))
+            }
+            ReplayMotif.Speed, ReplayMotif.Media -> if (p < 1f) {
+                // Chevrons sweep across the tile: rightward for faster, leftward for a reverse.
+                val c = m.change
+                val faster = c is app.clapchat.shared.model.Change.SpeedChanged && c.to > c.from
+                val back = c is app.clapchat.shared.model.Change.MediaReplaced && c.tool == app.clapchat.shared.model.ToolKind.Reverse
+                val step = 14.dp.toPx()
+                val shift = (if (back) -1 else 1) * p * step * 3
+                clipRect(r.left, r.top, r.right, r.bottom) {
+                    var x = r.left - step + (shift % step + step) % step
+                    val cy = r.center.y; val s = 5.dp.toPx() * (if (faster || back) 1f else 1.6f)
+                    while (x < r.right + step) {
+                        val dir = if (back) -1 else 1
+                        drawLine(Color.White.copy(alpha = 0.55f * (1f - p)), Offset(x, cy - s), Offset(x + dir * s * 0.6f, cy), strokeWidth = 2.dp.toPx())
+                        drawLine(Color.White.copy(alpha = 0.55f * (1f - p)), Offset(x + dir * s * 0.6f, cy), Offset(x, cy + s), strokeWidth = 2.dp.toPx())
+                        x += step
+                    }
+                }
+            }
+            ReplayMotif.Volume -> {
+                // A level bar rises or falls along the tile's bottom from the old level to the new.
+                val c = m.change
+                val (a, b) = when (c) {
+                    is app.clapchat.shared.model.Change.VolumeChanged -> c.from to c.to
+                    is app.clapchat.shared.model.Change.Muted -> (if (c.on) 1.0 else 0.0) to (if (c.on) 0.0 else 1.0)
+                    else -> 1.0 to 1.0
+                }
+                val q = ReplayEasing.geometry(((t - m.startMs) / Motion.MEDIUM).coerceIn(0f, 1f))
+                val level = ((a + (b - a) * q) / 2.0).toFloat().coerceIn(0f, 1f)
+                val y = r.bottom - 4.dp.toPx() - (r.height - 8.dp.toPx()) * level
+                if (p < 1f) drawLine(Palette.accent, Offset(r.left + 4.dp.toPx(), y), Offset(r.right - 4.dp.toPx(), y), strokeWidth = 3.dp.toPx())
+            }
+            ReplayMotif.Look -> if (p < 1f) {
+                // A wipe: the accent line crosses the frames left to right, the new look behind it.
+                val x = r.left + r.width * p
+                drawRect(Palette.accent.copy(alpha = 0.12f), r.topLeft, Size(x - r.left, r.height))
+                drawLine(Palette.accent, Offset(x, r.top), Offset(x, r.bottom), strokeWidth = 2.dp.toPx())
+            }
+            ReplayMotif.Keyframes, ReplayMotif.Mark -> {
+                // Keyframe diamonds pop onto the tile at their times, in a wave.
+                val times = clip.keyframes.flatMap { tr -> tr.keyframes.map { it.atUs } }.distinct().sorted()
+                val half = 3.dp.toPx()
+                times.forEachIndexed { i, at ->
+                    val s = ReplayEasing.bouncy(((t - m.startMs - i * ReplayBudget.WAVE_STEP_MS) / m.motionMs).coerceIn(0f, 1f))
+                    val cx = r.left + at * k
+                    if (s > 0f && cx in r.left..r.right) {
+                        val path = Path().apply { moveTo(cx, r.top + 8.dp.toPx() - half * s); lineTo(cx + half * s, r.top + 8.dp.toPx()); lineTo(cx, r.top + 8.dp.toPx() + half * s); lineTo(cx - half * s, r.top + 8.dp.toPx()); close() }
+                        drawPath(path, Palette.accent)
+                    }
+                }
+            }
+            else -> {}
+        }
+    }
+}
+
+private fun DrawScope.drawEdgePill(text: String, anchor: Offset, right: Boolean, scale: Float, measurer: androidx.compose.ui.text.TextMeasurer) {
+    val layout = measurer.measure(text, TextStyle(fontSize = 11.sp, color = Palette.onAccent, fontFeatureSettings = "tnum"))
+    val pad = 8.dp.toPx()
+    val wPill = layout.size.width + pad * 2
+    val hPill = layout.size.height + 6.dp.toPx()
+    val left = if (right) anchor.x - wPill else anchor.x
+    val tl = Offset(left, anchor.y - hPill / 2)
+    withTransform({ scale(scale, scale, Offset(left + wPill / 2, anchor.y)) }) {
+        drawRoundRect(Palette.accent, tl, Size(wPill, hPill), CornerRadius(hPill / 2))
+        drawText(layout, topLeft = tl + Offset(pad, 3.dp.toPx()))
+    }
 }

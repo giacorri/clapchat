@@ -44,6 +44,8 @@ fun Throwable.plain(): String = when (this) {
     }
 }
 
+private const val SHOW_AGENT_ACTIONS_FILE = "show-agent-actions.txt"
+
 /** App-wide state: pairing, the project list, and the client for the current server. */
 class AppModel(
     val platform: Platform,
@@ -208,6 +210,15 @@ class AppModel(
 
     fun restoreSummary(s: ProjectSummary, index: Int) {
         _projects.value = _projects.value?.toMutableList()?.apply { add(index.coerceIn(0, size), s) }
+    }
+
+    private val _showAgentActions = MutableStateFlow(platform.readFile(SHOW_AGENT_ACTIONS_FILE)?.trim() != "false")
+    /** "Show agent actions" in Settings: an agent's edits replay on the timeline; off, they apply at once (on by default). */
+    val showAgentActions: StateFlow<Boolean> = _showAgentActions
+
+    fun setShowAgentActions(on: Boolean) {
+        _showAgentActions.value = on
+        platform.writeFile(SHOW_AGENT_ACTIONS_FILE, on.toString())
     }
 
     fun cacheProject(p: Project) = platform.writeFile("project-${p.id}.json", ProjectJson.encode(p))

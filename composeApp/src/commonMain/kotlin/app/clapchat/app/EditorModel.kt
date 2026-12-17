@@ -71,6 +71,13 @@ data class EditorState(
  */
 data class AgentChip(val turn: Int, val label: String, val keptYours: Boolean = false)
 
+/**
+ * One agent batch for the screen to replay (docs/AGENT-VISUALS.md §2.3-2.4): from the project the screen
+ * displayed ([before]) to the one the model already holds ([after]). [seq] grows with every request;
+ * [fromChat] marks a replay asked for again (no haptics, no playhead change).
+ */
+data class AgentReplay(val seq: Int, val turn: Int, val before: Project, val after: Project, val fromChat: Boolean = false)
+
 data class ToolUi(val kind: ToolKind, val progress: Double, val message: String)
 
 /**
@@ -115,6 +122,9 @@ class EditorModel(
     companion object {
         /** The gap that closes a turn of an outside MCP client in docs/AGENT-VISUALS.md §1.6. */
         const val AGENT_TURN_GAP_MS = 8_000L
+        /** Turns whose snapshots stay in memory for Replay (§2.4). */
+        const val KEPT_TURNS = 20
+        private const val TURN_NOT_KEPT = "This turn is too old to replay."
     }
 
     /** Rebound by [EditorSessions] when the activity is recreated. */
@@ -151,6 +161,18 @@ class EditorModel(
     private var turnCount = 0
     /** A local edit, undo or redo since the turn: the history's last step is no longer the turn. */
     private var editedSinceTurn = false
+
+    private val _replays = MutableStateFlow<AgentReplay?>(null)
+    /** The latest agent batch to replay; the screen plays it over the state, which is never late (§2.4). */
+    val replays: StateFlow<AgentReplay?> = _replays
+    private var replaySeq = 0
+    private fun nextSeq() = synchronized(turnSnapshots) { ++replaySeq }
+    /**
+     * The last [KEPT_TURNS] turns' snapshots for [replay]: the project before and after, and the server
+     * revisions the turn brought in, `(fromRevision, toRevision]`, to find a chat turn's edits among them.
+     */
+    private class TurnSnapshot(val before: Project, val after: Project, val fromRevision: Long, val toRevision: Long)
+    private val turnSnapshots = LinkedHashMap<Int, TurnSnapshot>()
 
     /** An open tool panel: the project when it opened, and that project with only the panel's own edits. */
     private var panelStart: Project? = null
@@ -257,6 +279,47 @@ class EditorModel(
         _state.update { it.copy(agent = null) }
         if (!editedSinceTurn) { undo(); return }
         edit { cur -> ProjectMerge.merge(base = t.after, mine = cur, theirs = t.before).project.copy(revision = cur.revision, updatedAt = cur.updatedAt) }
+    }
+
+    /**
+     * Plays an agent turn again on the timeline, from its own two snapshots (the chat's Replay goes
+     * through [replayChatTurn]). [turnId] is [AgentChip.turn] of that turn (null: the latest). The project is not touched;
+     * if it changed since, the replay ends on the current state. False when the turn is no longer
+     * kept (only the last [KEPT_TURNS] are).
+     */
+    fun replay(turnId: Int? = null): Boolean {
+        val (id, snap) = synchronized(turnSnapshots) {
+            val id = turnId ?: turnSnapshots.keys.lastOrNull() ?: return false
+            id to (turnSnapshots[id] ?: return false)
+        }
+        _replays.value = AgentReplay(nextSeq(), id, snap.before, snap.after, fromChat = true)
+        return true
+    }
+
+    /**
+     * The chat's Replay: plays again what the server's agent turn [chatTurnId] (`ChatLine.turnId`) wrote.
+     * The server's change log names the revisions that turn made; the editor replays, from the first
+     * kept turn that brought one of them in to the last, before to after. A turn the editor no longer
+     * keeps (or never saw) says so in a notice.
+     */
+    fun replayChatTurn(chatTurnId: String) {
+        val oldest = synchronized(turnSnapshots) { turnSnapshots.values.minOfOrNull { it.fromRevision } }
+        if (oldest == null) { _state.update { it.copy(notice = TURN_NOT_KEPT) }; return }
+        val c = app.client() ?: return
+        scope.launch {
+            val revisions = try {
+                c.changes(project.id, oldest).entries.filter { it.turnId == chatTurnId }.map { it.revision }.toSet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(notice = e.plain()) }; return@launch
+            }
+            val hit = synchronized(turnSnapshots) {
+                turnSnapshots.entries.filter { (_, s) -> revisions.any { it > s.fromRevision && it <= s.toRevision } }
+            }
+            if (hit.isEmpty()) { _state.update { it.copy(notice = TURN_NOT_KEPT) }; return@launch }
+            _replays.value = AgentReplay(nextSeq(), hit.last().key, hit.first().value.before, hit.last().value.after, fromChat = true)
+        }
     }
 
     /** The chip has been shown long enough; [chip] guards against hiding a newer one. */
@@ -387,7 +450,13 @@ class EditorModel(
             turn = t
             editedSinceTurn = false
             val label = ProjectDiff.summary(t.before, next) ?: "Other changes"
+            synchronized(turnSnapshots) {
+                val from = turnSnapshots.remove(t.id)?.fromRevision ?: current.revision
+                turnSnapshots[t.id] = TurnSnapshot(t.before, next, from, server.revision)
+                while (turnSnapshots.size > KEPT_TURNS) turnSnapshots.remove(turnSnapshots.keys.first())
+            }
             _state.update { it.copy(agent = AgentChip(t.id, label, t.keptYours)) }
+            _replays.value = AgentReplay(nextSeq(), t.id, current, next)
         }
         dirty = !same(next, server)
         val sel = _state.value.selectedId?.takeIf { id -> TimelineOps.item(next, id) != null }

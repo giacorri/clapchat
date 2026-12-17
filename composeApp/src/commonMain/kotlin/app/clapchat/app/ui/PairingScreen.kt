@@ -207,6 +207,11 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onUnpaired: () -> Unit) 
         Section(stringResource(Res.string.settings_mcp)) {
             Text(settings.url + (info?.mcpPath ?: "/mcp"), style = Type.timecode)
         }
+        Section(stringResource(Res.string.settings_agent)) {
+            val show by model.showAgentActions.collectAsState()
+            ToggleRow(stringResource(Res.string.settings_show_agent), show, { model.setShowAgentActions(it) }, Modifier.fillMaxWidth())
+            Text(stringResource(Res.string.settings_show_agent_hint), style = Type.caption)
+        }
         Spacer(Modifier.height(8.dp))
         SecondaryButton(stringResource(Res.string.settings_repair), icon = Icons.Scan, modifier = Modifier.fillMaxWidth(), onClick = onUnpaired)
         Spacer(Modifier.height(10.dp))

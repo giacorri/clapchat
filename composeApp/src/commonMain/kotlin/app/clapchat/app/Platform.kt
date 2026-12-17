@@ -82,6 +82,9 @@ interface Platform {
 
     /** Records voice messages for the agent; null where this phone cannot, and the mic button is hidden. */
     val voice: VoiceRecorder? get() = null
+
+    /** True when the system's "Remove animations" is on (animator scale 0): motion that only explains is skipped. */
+    val animationsOff: Boolean get() = false
 }
 
 /** Hold-to-talk recording. One recording at a time; it stops by itself at [app.clapchat.shared.model.Limits.AGENT_VOICE_US]. */
