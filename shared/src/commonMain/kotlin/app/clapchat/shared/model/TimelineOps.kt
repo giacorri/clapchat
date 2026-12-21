@@ -2,6 +2,7 @@ package app.clapchat.shared.model
 
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -49,6 +50,8 @@ object Limits {
     const val DUCK_RAMP_US = 300_000L
     /** Writes the server keeps in a project's change log. */
     const val CHANGE_LOG_ENTRIES = 200
+    /** Replaced revisions the server keeps of a project, to merge late writes against. */
+    const val KEPT_REVISIONS = 200
     /** An outside MCP client's writes belong to one turn until it pauses this long. */
     const val AGENT_TURN_GAP_MS = 8_000L
 }
@@ -153,6 +156,20 @@ object TimelineOps {
         }
     }
 
+    /**
+     * Puts a clip of [media] at [index] of the sequence (0 = first; null or past the end = last), playing its source
+     * from [sourceInUs] to [sourceOutUs] (null: to the end, a still its usual length), clamped to the media.
+     */
+    fun insertClip(p: Project, media: AssetRef, index: Int? = null, sourceInUs: Long = 0, sourceOutUs: Long? = null, id: () -> String = ::newId): Project {
+        if (media.kind == MediaKind.Audio) return p
+        val out = sourceOutUs ?: if (media.kind == MediaKind.Image) sourceInUs + Limits.IMAGE_DEFAULT_US else media.durationUs
+        val clip = Clip(id = id(), assetId = media.id, sourceInUs = 0, sourceOutUs = max(out, Limits.MIN_CLIP_US))
+        val withClip = updateClips(p.copy(assets = (p.assets + media).distinctBy { it.id })) { list ->
+            list.toMutableList().apply { add((index ?: size).coerceIn(0, size), clip) }
+        }
+        return trimClip(withClip, clip.id, sourceInUs, out)
+    }
+
     fun moveClip(p: Project, fromIndex: Int, toIndex: Int): Project = updateClips(p) { list ->
         if (fromIndex !in list.indices) return@updateClips list
         val to = toIndex.coerceIn(0, list.lastIndex)
@@ -164,8 +181,15 @@ object TimelineOps {
         val maxOut = sourceMaxUs(p, c)
         val minLen = (Limits.MIN_CLIP_US * c.speed).toLong()
         val inUs = sourceInUs.coerceIn(0, max(0, maxOut - minLen))
-        val outUs = sourceOutUs.coerceIn(inUs + minLen, maxOut)
+        val outUs = sourceOutUs.coerceIn(inUs + minLen, max(inUs + minLen, maxOut))
         c.copy(sourceInUs = inUs, sourceOutUs = outUs)
+    }
+
+    /** Makes a clip last [durationUs] on the timeline by moving its end; it cannot outlast its media. */
+    fun setClipLength(p: Project, clipId: String, durationUs: Long): Project {
+        val c = clips(p).firstOrNull { it.id == clipId } ?: return p
+        val span = min((max(0, durationUs) * c.speed).roundToLong(), sourceMaxUs(p, c))
+        return trimClip(p, clipId, c.sourceInUs, c.sourceInUs + span)
     }
 
     /** Splits the clip under [atUs]; refuses a cut closer than [Limits.MIN_CLIP_US] to an edge. */
@@ -716,6 +740,19 @@ object TimelineOps {
             val inUs = sourceInUs.coerceIn(0, max(0, maxOut - Limits.MIN_CLIP_US))
             c.copy(assetId = asset.id, sourceInUs = inUs, sourceOutUs = sourceOutUs.coerceIn(inUs + Limits.MIN_CLIP_US, maxOut), speed = speed ?: c.speed)
         }
+    }
+
+    /**
+     * Shows [media] in a clip's place: position, speed, look and transition stay. It plays from [sourceInUs] for as long
+     * as the clip did; without one, the same stretch of the source when the new file has it, else from its start.
+     */
+    fun swapClipMedia(p: Project, clipId: String, media: AssetRef, sourceInUs: Long? = null): Project {
+        val c = clips(p).firstOrNull { it.id == clipId } ?: return p
+        if (media.kind == MediaKind.Audio) return p
+        val has = if (media.kind == MediaKind.Image) Limits.IMAGE_MAX_US else media.durationUs
+        val from = sourceInUs ?: if (media.kind == MediaKind.Video && c.sourceOutUs <= has) c.sourceInUs else 0
+        val placed = replaceClipMedia(p, clipId, media, from, from + c.sourceDurationUs)
+        return trimClip(placed, clipId, from, from + c.sourceDurationUs)
     }
 
     /** The overlay plays [asset] over [sourceInUs, sourceOutUs] from where it starts now. */

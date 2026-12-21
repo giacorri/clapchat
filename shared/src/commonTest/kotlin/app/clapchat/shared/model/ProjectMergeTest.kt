@@ -138,4 +138,41 @@ class ProjectMergeTest {
         val mine = TimelineOps.setSpeed(b, clip(b, 0).id, 2.0)
         assertEquals(mine.copy(revision = 8), merge(b, mine, b.copy(revision = 8)).project)
     }
+
+    @Test fun clashesNameWhatBothSidesChanged() {
+        val b = base(); val x = clip(b, 1).id; val y = clip(b, 2).id
+        val mine = TimelineOps.rename(TimelineOps.setMuted(TimelineOps.setSpeed(b, x, 0.5), y, true), "Mine")
+        val theirs = TimelineOps.rename(TimelineOps.setVolume(TimelineOps.setSpeed(b, x, 2.0), y, 0.3), "Theirs")
+        assertEquals(setOf("name", x), merge(b, mine, theirs).clashes)
+    }
+
+    @Test fun soundsBothSidesPutOnOneRowDoNotOverlap() {
+        val b = base()
+        fun sound(id: String) = AssetRef(id, "$id.m4a", MediaKind.Audio, 3 * S, hasAudio = true)
+        val mine = TimelineOps.addAudio(b, sound("boom"), 1 * S, AudioRole.Effect, ids)
+        val theirs = TimelineOps.addAudio(b, sound("song"), 2 * S, AudioRole.Music, ids)
+        val r = merge(b, mine, theirs)
+        assertEquals(setOf(1 * S, 2 * S), TimelineOps.sounds(r.project).map { it.startUs }.toSet(), "both stay where they were put")
+        assertEquals(listOf(1, 1), TimelineOps.soundRows(r.project).map { it.size }, "on a row each")
+        assertFalse(r.keptMine)
+    }
+
+    @Test fun overlaysBothSidesAddedGetALayerEach() {
+        val b = base()
+        val mine = TimelineOps.addOverlay(b, refs[0], 1 * S, ids)
+        val theirs = TimelineOps.addOverlay(b, refs[1], 2 * S, ids)
+        val r = merge(b, mine, theirs).project
+        assertEquals(setOf("a", "b"), TimelineOps.overlays(r).map { it.assetId }.toSet())
+        val layers = r.tracks.filter { it.id.startsWith(TimelineOps.OVERLAY_TRACK_PREFIX) }
+        assertEquals(listOf(1, 1), layers.map { it.items.size })
+        assertEquals(2, layers.map { it.id }.toSet().size)
+    }
+
+    @Test fun twoSongsOnTheMusicTrackLeaveMine() {
+        val b = base()
+        fun song(id: String) = AssetRef(id, "$id.m4a", MediaKind.Audio, 60 * S, hasAudio = true)
+        val r = merge(b, TimelineOps.addMedia(b, listOf(song("mine")), id = ids), TimelineOps.addMedia(b, listOf(song("theirs")), id = ids))
+        assertEquals(listOf("mine"), r.project.tracks.first { it.id == TimelineOps.MUSIC_TRACK_ID }.items.map { (it as AudioItem).assetId })
+        assertTrue(r.keptMine)
+    }
 }

@@ -53,9 +53,19 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    a thumbnail, a filmstrip and, for a file with sound, its waveform (`GET /assets/{id}/waveform`: one byte
    a 1/50 s, `Waveform` in `shared/.../api/Api.kt`). Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
    When the proxy's encoding changes, `Media.PROXY_VERSION` goes up and the server makes older proxies again at start.
-4. **Editing**: the app edits locally with undo/redo and saves the whole project with `Base-Revision`; a
-   conflict adopts the server version. The app polls the project, so edits made by agents appear live and can
-   be undone.
+4. **Editing**: the project on the server is the only source; the app and agents both edit it, and neither
+   overwrites the other. Every write names the revision it started from, and one that comes late is merged by
+   `ProjectMerge` (per item and field: different things both stay; the same field of the same item has one winner).
+   - The app edits locally with undo/redo and saves the whole project with `Base-Revision` and `On-Conflict: reject`.
+     Refused, it merges the server's version with its own unsaved edits (the user's value wins), shows what came in as
+     one undo step, and saves again. It polls the project, so edits made by agents appear live.
+   - An agent changes one thing at a time over MCP, always on the latest revision (`Store.updateProject`), or `PUT`s a
+     whole project with its `Base-Revision`. If the project moved on, the server merges (`Store.mergeProject`; the
+     arriving write wins) and the reply carries, beside the saved project, a `merge` report (`MergeReport`): what others
+     had changed, which of their values were replaced, which deletes did not happen because the item was edited.
+   - To merge, the server keeps the last `Limits.KEPT_REVISIONS` replaced revisions of each project in
+     `<data>/revisions/<project>/<revision>.json.gz`. A base older than those, or a write the merge would lose
+     something of, gets a 409 that says so and changes nothing: read the project again and redo the edit.
 5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. A clip
    starting on a proxy key frame plays straight on from the one before; a cut between key frames makes Media3 restart
    the decoders (a muted clip carries no sound track, so only the picture waits). A decoder that has not shown its
@@ -107,11 +117,12 @@ item-local time. The app applies it with `TimelineOps` as one undoable edit; the
 faster-whisper and OpenCV, which also holds a picked subject still), `ToolMath` the pure parts (silence cuts, caption grouping, reframe path).
 
 ## The timeline as MCP
-`POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects` and a few edits
-(`split_at`, `move_clip`, `trim_clip`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
+`POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects`, `list_media` and point
+edits (`split_at`, `insert_clip`, `replace_clip`, `move_clip`, `trim_clip`, `set_clip_length`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
 `update_text`, `list_stickers`, `add_sticker`, `update_sticker`, `add_effect`, `update_effect`, `delete_item`,
 `set_format`, `extract_audio`, `stabilize_clip`, `remove_background`; the last two wait for the server's job and then
-apply its file). Edits bump the revision exactly like the app's saves. This is the
+apply its file). Edits bump the revision exactly like the app's saves; one that names an item that is gone is an
+error, not a silent no-op. This is the
 API the in-app agent chat (0.2) will use.
 
 ## API

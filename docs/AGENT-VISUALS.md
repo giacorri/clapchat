@@ -363,7 +363,8 @@ A save refused with a conflict (the agent wrote meanwhile) no longer adopts the 
 - deleted on one side, edited on the other → the edit wins (the item stays);
 - main-track order → the server's order, with the user's moves and inserts replayed onto it by neighbour.
 
-The merged project is saved on the server's revision; the agent's part of it replays as usual (diff from what is
+This is the app's side of the merge; a late whole-project write by an agent is merged on the server
+(docs/ARCHITECTURE.md, Editing). The merged project is saved on the server's revision; the agent's part of it replays as usual (diff from what is
 displayed). `ProjectMerge` is pure and lives in `shared`, next to `ProjectDiff`.
 
 ### 4.3 Changes arriving mid-gesture

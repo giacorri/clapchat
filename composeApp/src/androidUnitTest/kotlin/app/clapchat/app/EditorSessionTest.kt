@@ -218,6 +218,23 @@ class EditorSessionTest {
         assertEquals(6 * S, clip(editor.project, "clip3").sourceOutUs)
     }
 
+    @Test fun CC_AI_11_anAgentsPointEditMergesWithEditsNotSavedYet() = runBlocking {
+        val editor = openWithClips()
+        editor.edit { TimelineOps.addText(it, "Hello", 0) }
+        // Before that save leaves, the agent replaces a clip's media and shortens another over MCP.
+        val media = AssetRef("n1", "n1.mp4", MediaKind.Video, 6 * S)
+        server.store(TimelineOps.setClipLength(TimelineOps.swapClipMedia(server.project(), "clip2", media), "clip3", 2 * S))
+        waitFor("both sides on the server") {
+            val p = server.project()
+            TimelineOps.textItems(p).size == 1 && clip(p, "clip2").assetId == "n1" && clip(p, "clip3").durationUs == 2 * S
+        }
+        assertEquals("n1", clip(editor.project, "clip2").assetId)
+        assertTrue(editor.state.value.agent != null, "the app says what the agent did")
+        editor.undo()
+        assertEquals("b1", clip(editor.project, "clip2").assetId, "one undo takes the agent's part back")
+        assertEquals("Hello", TimelineOps.textItems(editor.project).single().text, "and leaves the user's")
+    }
+
     @Test fun cancellingAPanelKeepsWhatTheAgentDidMeanwhile() = runBlocking {
         val editor = openWithClips()
         editor.beginPanel()
@@ -268,7 +285,10 @@ private class FakeServer {
                 path == ApiPaths.project("p1") && ex.requestMethod == "PUT" -> synchronized(this) {
                     val incoming = ProjectJson.decode(ex.requestBody.readBytes().decodeToString())
                     val base = ex.requestHeaders.getFirst(ApiPaths.BASE_REVISION).toLong()
-                    if (base != project().revision) ex.reply(409, error(ErrorCodes.CONFLICT))
+                    val stale = base != project().revision
+                    // The real server merges a stale write itself unless the client asks for the conflict.
+                    if (stale && ex.requestHeaders.getFirst(ApiPaths.ON_CONFLICT) != ApiPaths.REJECT) ex.reply(500, error("the app must merge on its side"))
+                    else if (stale) ex.reply(409, error(ErrorCodes.CONFLICT))
                     else { store(incoming); ex.reply(200, ProjectJson.encode(project())) }
                 }
                 path == ApiPaths.asset("a1") -> ex.reply(200, ProjectJson.json.encodeToString(Asset.serializer(), Asset("a1", "a.mp4", MediaKind.Video, 10, AssetState.Ready)))

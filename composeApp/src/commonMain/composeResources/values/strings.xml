@@ -161,6 +161,8 @@
     <string name="chat_doing_delete">Deleting</string>
     <string name="chat_doing_move">Moving a clip</string>
     <string name="chat_doing_trim">Trimming</string>
+    <string name="chat_doing_insert">Adding a clip</string>
+    <string name="chat_doing_replace">Replacing a clip</string>
     <string name="chat_doing_speed">Changing the speed</string>
     <string name="chat_doing_volume">Changing the volume</string>
     <string name="chat_doing_transition">Adding a transition</string>

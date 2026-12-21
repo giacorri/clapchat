@@ -5,8 +5,9 @@ import kotlinx.serialization.json.JsonObject
 
 /**
  * Three-way merge of two edits of one project (docs/AGENT-VISUALS.md §4.2): [merge] keeps what each
- * side changed since [base]. When both changed the same field of the same item, [mine] (the user, who
- * acts on what they see) wins; an item deleted on one side and edited on the other stays.
+ * side changed since [base]. When both changed the same field of the same item, [mine] wins: in the app the
+ * user, who acts on what they see; on the server the write that arrives. An item deleted on one side and
+ * edited on the other stays.
  *
  * Items merge field by field through their JSON form, so a field added to the model later merges too.
  * A clip's source window and speed, a layer's timing, a crop and a transition are each one value:
@@ -14,7 +15,10 @@ import kotlinx.serialization.json.JsonObject
  */
 object ProjectMerge {
 
-    data class Result(val project: Project, val keptMine: Boolean)
+    /** [clashes]: ids of the items (or names of the project fields) both sides changed, where [mine]'s value won. */
+    data class Result(val project: Project, val clashes: Set<String> = emptySet()) {
+        val keptMine: Boolean get() = clashes.isNotEmpty()
+    }
 
     /** Merges and keeps [theirs]' revision, the one the result is saved on. */
     fun merge(base: Project, mine: Project, theirs: Project): Result {
@@ -24,16 +28,56 @@ object ProjectMerge {
         val merged = Project(
             schema = mine.schema,
             id = mine.id,
-            name = m.pick(base.name, mine.name, theirs.name),
-            createdAt = m.pick(base.createdAt, mine.createdAt, theirs.createdAt),
+            name = m.pick(base.name, mine.name, theirs.name, "name"),
+            createdAt = m.pick(base.createdAt, mine.createdAt, theirs.createdAt, "createdAt"),
             updatedAt = maxOf(mine.updatedAt, theirs.updatedAt),
             revision = theirs.revision,
-            format = m.pick(base.format, mine.format, theirs.format),
-            fps = m.pick(base.fps, mine.fps, theirs.fps),
+            format = m.pick(base.format, mine.format, theirs.format, "format"),
+            fps = m.pick(base.fps, mine.fps, theirs.fps, "fps"),
             tracks = tracks,
             assets = assets,
         )
-        return Result(TimelineOps.normalize(unfit(base, mine, theirs, merged)), m.keptMine)
+        val whole = TimelineOps.normalize(unfit(base, mine, theirs, oneSong(mine, merged, m)))
+        return Result(settleSounds(mine, theirs, settleOverlays(mine, theirs, whole)), m.clashes)
+    }
+
+    // --- both sides added something in the same place ---------------------------------------
+
+    /** The music track plays one song: when each side put its own there, mine stays. */
+    private fun oneSong(mine: Project, merged: Project, m: Merger): Project = merged.copy(tracks = merged.tracks.map { t ->
+        if (t.id != TimelineOps.MUSIC_TRACK_ID || t.items.size < 2) return@map t
+        val song = TimelineOps.music(mine)?.id
+        val kept = t.items.firstOrNull { it.id == song } ?: t.items.last()
+        m.clashes += kept.id
+        t.copy(items = listOf(kept))
+    })
+
+    /** Overlays each side put on a new layer of the same name get a layer each: a layer cannot show two at once. */
+    private fun settleOverlays(mine: Project, theirs: Project, merged: Project): Project {
+        fun on(p: Project, track: String) = p.tracks.firstOrNull { it.id == track }?.items.orEmpty().map { it.id }.toSet()
+        val used = merged.tracks.map { it.id }.toMutableSet()
+        return merged.copy(tracks = merged.tracks.flatMap { t ->
+            val ids = t.items.map { it.id }.toSet()
+            val layer = t.id.startsWith(TimelineOps.OVERLAY_TRACK_PREFIX)
+            if (!layer || ids.size < 2 || on(mine, t.id).containsAll(ids) || on(theirs, t.id).containsAll(ids)) return@flatMap listOf(t)
+            val (stay, go) = t.items.partition { it.id in on(theirs, t.id) }
+            listOf(t.copy(items = stay)) + go.map { item ->
+                val id = generateSequence(1) { it + 1 }.map { "${TimelineOps.OVERLAY_TRACK_PREFIX}$it" }.first { it !in used }
+                used += id
+                t.copy(id = id, items = listOf(item))
+            }
+        })
+    }
+
+    /**
+     * A sound that the merge laid over another on its row moves to a row with room. One that already overlapped on
+     * its own side is being dragged, and settles when the finger lifts.
+     */
+    private fun settleSounds(mine: Project, theirs: Project, merged: Project): Project =
+        (overlapping(merged) - overlapping(mine) - overlapping(theirs)).fold(merged) { p, id -> TimelineOps.settleSound(p, id) }
+
+    private fun overlapping(p: Project): Set<String> = TimelineOps.soundRows(p).flatMapTo(linkedSetOf()) { row ->
+        row.filter { a -> row.any { b -> a.id != b.id && a.startUs < b.startUs + b.durationUs && b.startUs < a.startUs + a.durationUs } }.map { it.id }
     }
 
     /**
@@ -61,30 +105,33 @@ object ProjectMerge {
     private val windowKeys = setOf("assetId", "sourceInUs", "sourceOutUs", "speed", "startUs", "durationUs")
 
     private class Merger {
-        var keptMine = false
+        val clashes = linkedSetOf<String>()
 
-        fun <T> pick(b: T, m: T, t: T): T {
+        fun <T> pick(b: T, m: T, t: T, what: String): T {
             if (m == b) return t
-            if (t != b && t != m) keptMine = true
+            if (t != b && t != m) clashes += what
             return m
         }
 
-        /** Whether an id survives: added on a side stays, removed on a side goes unless the other side edited it. */
-        fun <T> exists(b: T?, m: T?, t: T?): Boolean = when {
+        /**
+         * Whether an id survives: added on a side stays, removed on a side goes unless the other side edited it.
+         * [what] names it as a clash when my edit outlives their delete; null for a track, whose items speak for it.
+         */
+        fun <T> exists(b: T?, m: T?, t: T?, what: String?): Boolean = when {
             m != null && t != null -> true
             m != null -> b == null || m != b
             t != null -> b == null || t != b
             else -> false
-        }.also { if (b != null && t == null && m != null && m != b) keptMine = true }
+        }.also { if (what != null && b != null && t == null && m != null && m != b) clashes += what }
 
         fun assets(base: Project, mine: Project, theirs: Project, tracks: List<Track>): List<AssetRef> {
             val b = base.assets.associateBy { it.id }
             val mm = mine.assets.associateBy { it.id }
             val t = theirs.assets.associateBy { it.id }
             val ids = (theirs.assets.map { it.id } + mine.assets.map { it.id }).distinct()
-            val out = ids.filter { exists(b[it], mm[it], t[it]) }.map { id ->
+            val out = ids.filter { exists(b[it], mm[it], t[it], it) }.map { id ->
                 val m = mm[id]; val th = t[id]
-                if (m != null && th != null) pick(b[id] ?: m, m, th) else m ?: th!!
+                if (m != null && th != null) pick(b[id] ?: m, m, th, id) else m ?: th!!
             }.toMutableList()
             // An item kept from one side must find its media.
             val used = tracks.flatMap { it.items }.mapNotNull { assetOf(it) }.toSet()
@@ -110,7 +157,7 @@ object ProjectMerge {
             val chosen = linkedMapOf<String, At>()
             for (id in (ti.keys + mi.keys).distinct()) {
                 val b = bi[id]; val m = mi[id]; val t = ti[id]
-                if (!exists(b, m, t)) continue
+                if (!exists(b, m, t, id)) continue
                 chosen[id] = when {
                     m != null && t != null -> At(
                         if (b != null && m.track != b.track) m.track else t.track,
@@ -124,12 +171,12 @@ object ProjectMerge {
             val mt = mine.tracks.associateBy { it.id }
             val tt = theirs.tracks.associateBy { it.id }
             val trackIds = order(theirs.tracks.map { it.id }, mine.tracks.map { it.id }, base.tracks.map { it.id }, moved = emptySet())
-                .filter { id -> exists(bt[id], mt[id], tt[id]) || chosen.values.any { it.track == id } }
+                .filter { id -> exists(bt[id], mt[id], tt[id], what = null) || chosen.values.any { it.track == id } }
             return trackIds.map { id ->
                 val b = bt[id]; val m = mt[id]; val t = tt[id]
                 val shape = when {
-                    m != null && t != null -> Track(id, pick((b ?: m).kind, m.kind, t.kind),
-                        muted = pick((b ?: m).muted, m.muted, t.muted), hidden = pick((b ?: m).hidden, m.hidden, t.hidden))
+                    m != null && t != null -> Track(id, pick((b ?: m).kind, m.kind, t.kind, id),
+                        muted = pick((b ?: m).muted, m.muted, t.muted, id), hidden = pick((b ?: m).hidden, m.hidden, t.hidden, id))
                     else -> (m ?: t ?: b!!).copy(items = emptyList())
                 }
                 val here = chosen.filterValues { it.track == id }
@@ -182,14 +229,14 @@ object ProjectMerge {
         private fun item(b: Item, m: Item, t: Item): Item {
             if (m == b) return t
             if (t == b || t == m) return m
-            if (b::class != m::class || m::class != t::class) return pick(b, m, t)
+            if (b::class != m::class || m::class != t::class) return pick(b, m, t, b.id)
             val json = ProjectJson.json
             val s = Item.serializer()
-            val merged = obj(json.encodeToJsonElement(s, b) as JsonObject, json.encodeToJsonElement(s, m) as JsonObject, json.encodeToJsonElement(s, t) as JsonObject, top = true)
+            val merged = obj(json.encodeToJsonElement(s, b) as JsonObject, json.encodeToJsonElement(s, m) as JsonObject, json.encodeToJsonElement(s, t) as JsonObject, b.id, top = true)
             return json.decodeFromJsonElement(s, merged)
         }
 
-        private fun obj(b: JsonObject, m: JsonObject, t: JsonObject, top: Boolean): JsonObject {
+        private fun obj(b: JsonObject, m: JsonObject, t: JsonObject, what: String, top: Boolean): JsonObject {
             val keys = (b.keys + m.keys + t.keys)
             val out = linkedMapOf<String, JsonElement>()
             if (top) {
@@ -197,14 +244,14 @@ object ProjectMerge {
                 val w = keys.filter { it in windowKeys }
                 val mineMoved = w.any { m[it] != b[it] }
                 val src = if (mineMoved) m else t
-                if (mineMoved && w.any { t[it] != b[it] && t[it] != m[it] }) keptMine = true
+                if (mineMoved && w.any { t[it] != b[it] && t[it] != m[it] }) clashes += what
                 for (k in w) src[k]?.let { out[k] = it }
             }
             for (k in keys) {
                 if (top && k in windowKeys) continue
                 val bv = b[k]; val mv = m[k]; val tv = t[k]
-                val v = if (bv is JsonObject && mv is JsonObject && tv is JsonObject && k !in atomicKeys) obj(bv, mv, tv, top = false)
-                else pick(bv, mv, tv)
+                val v = if (bv is JsonObject && mv is JsonObject && tv is JsonObject && k !in atomicKeys) obj(bv, mv, tv, what, top = false)
+                else pick(bv, mv, tv, what)
                 if (v != null) out[k] = v
             }
             return JsonObject(out)

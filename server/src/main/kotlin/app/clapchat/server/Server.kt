@@ -16,6 +16,7 @@ import app.clapchat.server.backend.OpenChatCutBackend
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.LibraryList
+import app.clapchat.shared.api.MergeReport
 import app.clapchat.shared.api.StickerList
 import app.clapchat.shared.api.CreateUpload
 import app.clapchat.shared.api.ErrorCodes
@@ -132,7 +133,7 @@ fun Application.clapchat(s: Services) {
     install(StatusPages) {
         exception<ApiFailure> { call, e -> call.respond(HttpStatusCode.fromValue(e.status), e.error) }
         exception<RevisionConflict> { call, e ->
-            call.respond(HttpStatusCode.Conflict, ApiError(ErrorCodes.CONFLICT, "The project changed on the server (revision ${e.current.revision}). Reload it."))
+            call.respond(HttpStatusCode.Conflict, ApiError(ErrorCodes.CONFLICT, e.message!!))
         }
         exception<SerializationException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, "Invalid JSON: ${e.message}")) }
         exception<IllegalArgumentException> { call, e -> call.respond(HttpStatusCode.BadRequest, ApiError(ErrorCodes.BAD_REQUEST, e.message ?: "Bad request")) }
@@ -170,9 +171,11 @@ fun Application.clapchat(s: Services) {
                 val incoming = ProjectJson.decode(call.receiveText())
                 if (incoming.id != call.id()) throw badRequest("Project id does not match the URL")
                 val base = call.request.header(ApiPaths.BASE_REVISION)?.toLongOrNull() ?: incoming.revision
-                val saved = s.store.saveProject(TimelineOps.normalize(incoming), base)
-                s.changes.recordApp(saved.id, saved.revision)
-                call.respond(saved)
+                val next = TimelineOps.normalize(incoming)
+                val saved = if (call.request.header(ApiPaths.ON_CONFLICT) == ApiPaths.REJECT) MergedSave(s.store.saveProject(next, base))
+                    else s.store.mergeProject(next, base)
+                if (saved.written) s.changes.recordApp(saved.project.id, saved.project.revision)
+                call.respond(saved.body())
             }
             delete("${ApiPaths.PROJECTS}/{id}") {
                 if (!s.store.deleteProject(call.id())) throw notFound("Project")
@@ -272,6 +275,13 @@ fun Application.clapchat(s: Services) {
 }
 
 private fun ApplicationCall.id(): String = parameters["id"]?.let { Store.safe(it) } ?: throw badRequest("Invalid id")
+
+/** The saved project, with what was merged beside its own fields. */
+private fun MergedSave.body(): JsonObject {
+    val json = ProjectJson.json
+    val fields = json.encodeToJsonElement(Project.serializer(), project).jsonObject
+    return if (merge == null) fields else JsonObject(fields + ("merge" to json.encodeToJsonElement(MergeReport.serializer(), merge)))
+}
 
 private fun Project.summary() = ProjectSummary(
     id = id, name = name, updatedAt = updatedAt, revision = revision,

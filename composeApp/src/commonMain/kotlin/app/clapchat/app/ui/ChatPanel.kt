@@ -266,12 +266,14 @@ private fun LiveLine(line: ChatLine, doing: String?) {
 
 /** What each Clapchat MCP tool does, in the user's words. */
 fun doingLabel(tool: String): StringResource = when (tool) {
-    "read_timeline" -> Res.string.chat_doing_read
+    "read_timeline", "list_media" -> Res.string.chat_doing_read
     "list_projects" -> Res.string.chat_doing_projects
     "split_at" -> Res.string.chat_doing_split
     "delete_item" -> Res.string.chat_doing_delete
     "move_clip" -> Res.string.chat_doing_move
-    "trim_clip" -> Res.string.chat_doing_trim
+    "trim_clip", "set_clip_length" -> Res.string.chat_doing_trim
+    "insert_clip" -> Res.string.chat_doing_insert
+    "replace_clip" -> Res.string.chat_doing_replace
     "set_clip_speed" -> Res.string.chat_doing_speed
     "set_volume" -> Res.string.chat_doing_volume
     "set_transition" -> Res.string.chat_doing_transition

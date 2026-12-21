@@ -11,12 +11,16 @@ import app.clapchat.shared.api.AgentChat
 import app.clapchat.shared.api.AgentEvent
 import app.clapchat.shared.api.AgentEvents
 import app.clapchat.shared.api.ApiError
+import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.ApiPaths
+import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.ChangeActor
 import app.clapchat.shared.api.ChangesReply
 import app.clapchat.shared.api.ChatRole
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.MergeReport
 import app.clapchat.shared.api.TurnState
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Clip
@@ -31,6 +35,7 @@ import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -57,6 +62,8 @@ import kotlinx.serialization.json.putJsonObject
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -388,4 +395,112 @@ class AgentTest {
         }
     }
 
+    /** An agent that writes the whole project back, like a script over the HTTP API. */
+    private suspend fun ApplicationTestBuilder.put(p: Project, base: Long): HttpResponse = client.put(ApiPaths.project(p.id)) {
+        bearerAuth(token); header(ApiPaths.BASE_REVISION, "$base"); contentType(ContentType.Application.Json); setBody(ProjectJson.encode(p))
+    }
+
+    private suspend fun ApplicationTestBuilder.mcp(tool: String, args: String = ""): JsonObject = Json.parseToJsonElement(client.post(ApiPaths.MCP) {
+        bearerAuth(token); contentType(ContentType.Application.Json)
+        setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"$tool","arguments":{"projectId":"p1"$args}}}""")
+    }.bodyAsText()).jsonObject["result"]!!.jsonObject
+
+    private fun JsonObject.failed() = this["isError"]!!.jsonPrimitive.content == "true"
+    private fun JsonObject.text() = this["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+    private fun clip(p: Project, id: String) = TimelineOps.clips(p).first { it.id == id }
+
+    @Test fun CC_AI_11_anAppEditAndAnAgentsWholeWriteOnTheSameBaseBothSurvive() = withAgent(listOf(editor)) { api, _ ->
+        val base = api.save(project())
+        val app = api.save(TimelineOps.addText(TimelineOps.setSpeed(base, "c1", 2.0), "From the phone", 0))
+        val agent = TimelineOps.delete(TimelineOps.setVolume(TimelineOps.setSpeed(base, "c1", 0.5), "c2", 0.3), "c3")
+        val reply = put(agent, base.revision)
+
+        assertEquals(HttpStatusCode.OK, reply.status)
+        val now = api.project("p1")
+        assertEquals(app.revision + 1, now.revision)
+        assertEquals("From the phone", TimelineOps.textItems(now).single().text, "the app's edit")
+        assertEquals(0.3, clip(now, "c2").volume, "the agent's edit")
+        assertEquals(listOf("c1", "c2"), TimelineOps.clips(now).map { it.id })
+        assertEquals(0.5, clip(now, "c1").speed, "both set it: the write that arrives wins, and says so")
+
+        val body = reply.bodyAsText()
+        assertEquals(now, ProjectJson.decode(body), "the reply is the saved project")
+        val merge = ProjectJson.json.decodeFromJsonElement(MergeReport.serializer(), Json.parseToJsonElement(body).jsonObject["merge"]!!)
+        assertEquals(MergeReport(base.revision, app.revision, merge.others, replaced = listOf("c1")), merge)
+        assertTrue("text" in merge.others!!.lowercase(), merge.others)
+        assertEquals(listOf(base.revision, app.revision, now.revision), changes("p1").entries.map { it.revision })
+
+        // The app itself asks for the conflict and merges on its side; a write on the latest revision reports no merge.
+        assertEquals(ErrorCodes.CONFLICT, assertFailsWith<ApiException> { api.save(base.copy(name = "stale")) }.error.code)
+        assertEquals(null, Json.parseToJsonElement(put(now.copy(name = "Fresh"), now.revision).bodyAsText()).jsonObject["merge"])
+    }
+
+    @Test fun CC_AI_11_aWriteSaysWhichDeleteDidNotHappenAndRefusesAnUnknownBase() = withAgent(listOf(editor)) { api, _ ->
+        val base = api.save(project())
+        api.save(TimelineOps.setMuted(base, "c2", true))
+        val merge = Json.parseToJsonElement(put(TimelineOps.delete(base, "c2"), base.revision).bodyAsText()).jsonObject["merge"]!!.jsonObject
+        assertEquals(listOf("c2"), merge["notDeleted"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertTrue(clip(api.project("p1"), "c2").muted)
+
+        val before = api.project("p1")
+        val refused = put(base.copy(name = "x"), 77)
+        assertEquals(HttpStatusCode.Conflict, refused.status)
+        assertTrue("Revision 77 is not kept" in refused.bodyAsText())
+        assertEquals(before, api.project("p1"))
+    }
+
+    @Test fun CC_AI_11_pointEditsOverMcpKeepEverythingElse() = withAgent(listOf(editor)) { api, s ->
+        val base = api.save(project())
+        fun file(id: String, kind: MediaKind, state: AssetState = AssetState.Ready) =
+            s.store.saveAsset(AssetRecord(Asset(id, "$id.mp4", kind, 10, state, 8_000_000, 1920, 1080, true), "mp4"))
+        file("new", MediaKind.Video); file("song", MediaKind.Audio); file("half", MediaKind.Video, AssetState.Processing); file("stk-wow", MediaKind.Image)
+        val listed = Json.parseToJsonElement(mcp("list_media").text()).jsonArray.map { it.jsonObject["assetId"]!!.jsonPrimitive.content }
+        assertEquals(listOf("a1", "a2", "a3", "new", "song"), listed.sorted())
+
+        assertFalse(mcp("insert_clip", ""","assetId":"new","toIndex":1,"sourceInSeconds":1,"sourceOutSeconds":3""").failed())
+        var p = api.project("p1")
+        val added = TimelineOps.clips(p)[1]
+        assertEquals(listOf("new", 1_000_000L, 3_000_000L), listOf(added.assetId, added.sourceInUs, added.sourceOutUs))
+        assertEquals(8_000_000, TimelineOps.asset(p, "new")?.durationUs)
+
+        mcp("set_clip_length", ""","clipId":"c1","seconds":1.5""")
+        mcp("trim_clip", ""","clipId":"${added.id}","sourceInSeconds":2,"sourceOutSeconds":2.5""")
+        mcp("set_volume", ""","itemId":"c2","muted":true""")
+        mcp("replace_clip", ""","clipId":"c2","assetId":"new"""")
+        mcp("move_clip", ""","clipId":"c3","toIndex":0""")
+        mcp("delete_item", ""","itemId":"c1"""")
+        mcp("add_text", ""","text":"Hi","startSeconds":0.5,"durationSeconds":1,"y":0.2""")
+        p = api.project("p1")
+        assertEquals(listOf("c3", added.id, "c2"), TimelineOps.clips(p).map { it.id })
+        assertEquals(500_000, clip(p, added.id).durationUs)
+        assertEquals(clip(base, "c2").copy(assetId = "new", muted = true), clip(p, "c2"))
+        val text = TimelineOps.textItems(p).single()
+        assertEquals(listOf<Any>("Hi", 500_000L, 1_000_000L, 0.2), listOf(text.text, text.startUs, text.durationUs, text.transform.y))
+        mcp("update_text", ""","itemId":"${text.id}","text":"Bye"""")
+        assertEquals("Bye", TimelineOps.textItems(api.project("p1")).single().text)
+        mcp("delete_item", ""","itemId":"${text.id}"""")
+        assertTrue(TimelineOps.textItems(api.project("p1")).isEmpty())
+
+        // A target that is gone or a file that cannot be a clip is an error and writes nothing.
+        val before = api.project("p1").revision
+        for ((tool, args) in listOf("trim_clip" to ""","clipId":"c1","sourceInSeconds":0,"sourceOutSeconds":1""", "delete_item" to ""","itemId":"c1"""",
+            "insert_clip" to ""","assetId":"song"""", "insert_clip" to ""","assetId":"half"""", "replace_clip" to ""","clipId":"c2","assetId":"nope"""")) {
+            assertTrue(mcp(tool, args).failed(), "$tool $args")
+        }
+        assertEquals(before, api.project("p1").revision)
+        // An agent's point edits and an app copy from before them: the app's own save is told, and nothing is lost.
+        assertEquals(ErrorCodes.CONFLICT, assertFailsWith<ApiException> { api.save(base) }.error.code)
+    }
+
+    @Test fun aChatTurnSeesOnlyItsProjectsMedia() {
+        var listed: JsonObject? = null
+        val brain = ScriptedBrain { turn, emit -> listed = call(turn, "list_media", buildJsonObject { put("projectId", turn.projectId) }, emit); "ok" }
+        withAgent(listOf(brain)) { api, s ->
+            api.save(project())
+            s.store.saveAsset(AssetRecord(Asset("private", "private.mp4", MediaKind.Video, 10, AssetState.Ready, 8_000_000), "mp4"))
+            send("p1", "What can I add?").bodyAsText()
+            assertFalse("private" in listed.toString(), "$listed")
+            assertTrue("a1" in listed.toString(), "$listed")
+        }
+    }
 }

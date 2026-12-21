@@ -62,6 +62,12 @@ object ApiPaths {
     const val UPLOAD_OFFSET = "Upload-Offset"
     /** Header carrying the project revision a write is based on. */
     const val BASE_REVISION = "Base-Revision"
+    /**
+     * Header of a project PUT whose base is no longer the latest revision: [REJECT] asks for [ErrorCodes.CONFLICT]
+     * (the app merges on its side, where it can show and undo what came in); without it the server merges.
+     */
+    const val ON_CONFLICT = "On-Conflict"
+    const val REJECT = "reject"
     /** Header the in-app agent sends on its MCP calls, so its writes are tagged with the chat turn. */
     const val TURN = "Clapchat-Turn"
     /** MCP Streamable HTTP session header, handed out on `initialize`. */
@@ -282,6 +288,23 @@ data class ToolResult(
 
 @Serializable
 data class Caption(val text: String, val startUs: Long, val endUs: Long, val words: List<app.clapchat.shared.model.Word> = emptyList())
+
+/**
+ * What the server did with a project PUT based on an older revision: the `merge` field of the reply, beside the
+ * saved project's own fields. Absent when the write was based on the latest revision.
+ */
+@Serializable
+data class MergeReport(
+    val baseRevision: Long,
+    /** The revision the write was merged with. */
+    val ontoRevision: Long,
+    /** What others had changed since the base, in words; null when nothing. */
+    val others: String? = null,
+    /** Items (or project fields) both sides changed: this write's value replaced the other one there. */
+    val replaced: List<String> = emptyList(),
+    /** Items this write deleted that stay, because someone else edited them meanwhile. */
+    val notDeleted: List<String> = emptyList(),
+)
 
 /** Every error body. [code] is stable for programs; [message] says what happened and what to do. */
 @Serializable

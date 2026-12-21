@@ -534,7 +534,7 @@ class EditorModel(
     private fun receive(server: Project) {
         val current = project
         val shared = base
-        val merged = if (dirty && shared != null && !same(current, shared)) ProjectMerge.merge(shared, current, server) else ProjectMerge.Result(server, false)
+        val merged = if (dirty && shared != null && !same(current, shared)) ProjectMerge.merge(shared, current, server) else ProjectMerge.Result(server)
         val next = merged.project
         base = server
         confirmed = true

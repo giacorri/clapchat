@@ -71,10 +71,11 @@ class ClapchatClient(
 
     suspend fun project(id: String): Project = http.get(ApiPaths.project(id).drop(1)) { bearerAuth(token) }.ok()
 
-    /** Saves [project]; fails with [ErrorCodes.CONFLICT] when the server has a newer revision. */
+    /** Saves [project]; fails with [ErrorCodes.CONFLICT] when the server has a newer revision, for the caller to merge. */
     suspend fun save(project: Project): Project = http.put(ApiPaths.project(project.id).drop(1)) {
         bearerAuth(token)
         header(ApiPaths.BASE_REVISION, project.revision.toString())
+        header(ApiPaths.ON_CONFLICT, ApiPaths.REJECT)
         contentType(ContentType.Application.Json)
         setBody(project)
     }.ok()

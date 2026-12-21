@@ -6,8 +6,10 @@ import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.Track
 import app.clapchat.shared.model.TrackKind
 import kotlinx.coroutines.runBlocking
@@ -18,6 +20,7 @@ import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -83,5 +86,37 @@ class StoreTest {
 
         assertTrue(original.exists())
         assertTrue(store.projectsDir.resolve("p1.json").exists())
+    }
+
+    private fun revisions(id: String) = dir.resolve("revisions").resolve(id).toFile().list().orEmpty().toList()
+
+    @Test fun keepsTheReplacedRevisionsAndPrunesTheOldest() = runBlocking {
+        val first = store.saveProject(projectUsing("p1", "a1"), 0)
+        var last = first
+        repeat(Limits.KEPT_REVISIONS + 5) { last = store.saveProject(last.copy(name = "n$it"), last.revision) }
+        assertEquals(Limits.KEPT_REVISIONS, revisions("p1").size)
+
+        val oldest = last.revision - Limits.KEPT_REVISIONS
+        val merged = store.mergeProject(last.copy(fps = 25, name = "n${oldest - 2}"), oldest).project
+        assertEquals(25 to last.name, merged.fps to merged.name, "based on the oldest one kept")
+        val tooOld = assertFailsWith<RevisionConflict> { store.mergeProject(first.copy(fps = 25), first.revision) }
+        assertTrue("not kept" in tooOld.message!!, tooOld.message)
+        assertFailsWith<RevisionConflict> { store.mergeProject(first, 9_999) }
+
+        assertTrue(store.deleteProject("p1"))
+        assertEquals(emptyList(), revisions("p1"), "a new project with the id never merges with the deleted one")
+    }
+
+    @Test fun aMergeThatWouldLoseAnItemIsRefusedAndOneThatBringsNothingWritesNothing() = runBlocking {
+        val first = store.saveProject(projectUsing("p1", "a1", "a2"), 0)
+        val second = store.updateProject("p1") { TimelineOps.setSpeed(it, "c-p1-a1", 2.0) }!!
+
+        val twice = first.copy(tracks = first.tracks.map { it.copy(items = it.items + it.items.first()) })
+        assertFailsWith<RevisionConflict> { store.mergeProject(twice, first.revision) }
+
+        val same = store.mergeProject(first, first.revision)
+        assertFalse(same.written)
+        assertEquals(second, same.project)
+        assertEquals(second, store.project("p1"))
     }
 }

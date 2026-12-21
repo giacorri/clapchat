@@ -4,6 +4,7 @@ import app.clapchat.server.agent.ChangeLog
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AudioRole
 import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Item
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
@@ -29,6 +30,7 @@ import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.ProjectJson
 import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.VideoFx
 import app.clapchat.shared.model.Backdrop
 import app.clapchat.shared.model.PictureFix
@@ -106,49 +108,68 @@ class TimelineMcp(
             fix(a, caller, "remove_background", ToolKind.RemoveBackground) { it.copy(backdrop = backdrop, color = color ?: it.color) }
         },
         edit("delete_item", "Delete a clip, text layer, sticker, effect, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
-            TimelineOps.delete(p, a.str("itemId"))
+            TimelineOps.delete(p, a.item(p).id)
         },
         edit("move_clip", "Move a clip to a new position in the sequence (0 = first).",
             listOf(Param("clipId", "string", "Clip id"), Param("toIndex", "integer", "New position"))) { p, a ->
-            val from = TimelineOps.clips(p).indexOfFirst { it.id == a.str("clipId") }
+            val from = TimelineOps.clips(p).indexOf(a.clip(p))
             TimelineOps.moveClip(p, from, a.int("toIndex"))
         },
         edit("trim_clip", "Set which part of the source a clip plays, in source seconds.",
             listOf(Param("clipId", "string", "Clip id"), Param("sourceInSeconds", "number", "Start in the source"), Param("sourceOutSeconds", "number", "End in the source"))) { p, a ->
-            TimelineOps.trimClip(p, a.str("clipId"), us(a.num("sourceInSeconds")), us(a.num("sourceOutSeconds")))
+            TimelineOps.trimClip(p, a.clip(p).id, us(a.num("sourceInSeconds")), us(a.num("sourceOutSeconds")))
+        },
+        edit("set_clip_length", "Set how long a clip lasts on the timeline by moving its end; a video cannot outlast its file.",
+            listOf(Param("clipId", "string", "Clip id"), Param("seconds", "number", "Length on the timeline"))) { p, a ->
+            TimelineOps.setClipLength(p, a.clip(p).id, us(a.num("seconds")))
+        },
+        Tool("list_media", "List the videos, photos and sounds a project can use (assetId, name, kind, length): its own and the others on the server, for insert_clip and replace_clip.",
+            listOf(project)) { a, caller ->
+            val p = load(a, caller)
+            buildJsonArray { media(p, caller).forEach { m -> add(describe(m, inProject = TimelineOps.asset(p, m.id) != null)) } }
+        },
+        Tool("insert_clip", "Add a video or photo to the sequence as a new clip. Returns the updated timeline.",
+            listOf(project, Param("assetId", "string", "Id from list_media"), Param("toIndex", "integer", "Position in the sequence, 0 = first (default: last)", false),
+                Param("sourceInSeconds", "number", "Start in the source (default 0)", false),
+                Param("sourceOutSeconds", "number", "End in the source (default: its end, a photo 3 s)", false))) { a, caller ->
+            change(a, caller, "insert_clip") { p ->
+                TimelineOps.insertClip(p, picture(p, a, caller), a["toIndex"]?.let { a.int("toIndex") }, us(a.numOrNull("sourceInSeconds") ?: 0.0), a.numOrNull("sourceOutSeconds")?.let(::us))
+            }
+        },
+        Tool("replace_clip", "Show another video or photo in a clip's place, keeping its position, length, speed, volume, look and transition (a shorter video ends sooner). Returns the updated timeline.",
+            listOf(project, Param("clipId", "string", "Clip id"), Param("assetId", "string", "Id from list_media"),
+                Param("sourceInSeconds", "number", "Start in the new source (default: the same time as before when the new file is long enough, else 0)", false))) { a, caller ->
+            change(a, caller, "replace_clip") { p ->
+                TimelineOps.swapClipMedia(p, a.clip(p).id, picture(p, a, caller), a.numOrNull("sourceInSeconds")?.let(::us))
+            }
         },
         edit("set_clip_speed", "Set a clip's speed, 0.25 to 4.", listOf(Param("clipId", "string", "Clip id"), Param("speed", "number", "Speed factor"))) { p, a ->
-            TimelineOps.setSpeed(p, a.str("clipId"), a.num("speed"))
+            TimelineOps.setSpeed(p, a.clip(p).id, a.num("speed"))
         },
         edit("set_volume", "Set the volume (0 to 2) and/or mute of a clip, the music or a sound.",
             listOf(Param("itemId", "string", "Clip, music or sound id"), Param("volume", "number", "Volume, 1 = original", required = false), Param("muted", "boolean", "Mute", required = false))) { p, a ->
+            val id = a.item(p).id
             var next = p
-            a.numOrNull("volume")?.let { next = TimelineOps.setVolume(next, a.str("itemId"), it) }
-            a["muted"]?.jsonPrimitive?.booleanOrNull?.let { next = TimelineOps.setMuted(next, a.str("itemId"), it) }
+            a.numOrNull("volume")?.let { next = TimelineOps.setVolume(next, id, it) }
+            a["muted"]?.jsonPrimitive?.booleanOrNull?.let { next = TimelineOps.setMuted(next, id, it) }
             next
         },
         edit("set_transition", "Set the transition from a clip into the next one.",
             listOf(Param("clipId", "string", "Outgoing clip id"), Param("kind", "string", "Transition", enum = TransitionKind.entries.map { it.name.lowercase() }),
                 Param("seconds", "number", "Length, 0.1 to 2", required = false))) { p, a ->
             val kind = TransitionKind.entries.firstOrNull { it.name.equals(a.str("kind"), true) } ?: throw IllegalArgumentException("Unknown transition ${a.str("kind")}")
-            TimelineOps.setTransition(p, a.str("clipId"), kind, us(a.numOrNull("seconds") ?: 0.5))
+            TimelineOps.setTransition(p, a.clip(p).id, kind, us(a.numOrNull("seconds") ?: 0.5))
         },
-        edit("add_text", "Add a text layer.", listOf(Param("text", "string", "The text"), Param("startSeconds", "number", "When it appears", required = false))) { p, a ->
-            TimelineOps.addText(p, a.str("text"), us(a.numOrNull("startSeconds") ?: 0.0))
+        edit("add_text", "Add a text layer; it takes the look of the last text added.", listOf(Param("text", "string", "The text"), Param("startSeconds", "number", "When it appears", required = false),
+            Param("durationSeconds", "number", "How long it stays (default 3)", false)) + textPlace) { p, a ->
+            val added = TimelineOps.addText(p, a.str("text"), us(a.numOrNull("startSeconds") ?: 0.0))
+            placeText(added, TimelineOps.textItems(added).last().id, a)
         },
         edit("update_text", "Change a text layer: text, timing, position (0..1 of the frame) or size (fraction of the height).",
             listOf(Param("itemId", "string", "Text id"), Param("text", "string", "New text", false), Param("startSeconds", "number", "Start", false),
-                Param("durationSeconds", "number", "Length", false), Param("x", "number", "Centre x, 0..1", false), Param("y", "number", "Centre y, 0..1", false),
-                Param("size", "number", "Font size as a fraction of the height", false))) { p, a ->
-            TimelineOps.updateText(p, a.str("itemId")) { t ->
-                t.copy(
-                    text = a["text"]?.jsonPrimitive?.contentOrNull ?: t.text,
-                    startUs = a.numOrNull("startSeconds")?.let(::us) ?: t.startUs,
-                    durationUs = a.numOrNull("durationSeconds")?.let(::us) ?: t.durationUs,
-                    transform = t.transform.copy(x = a.numOrNull("x") ?: t.transform.x, y = a.numOrNull("y") ?: t.transform.y),
-                    style = t.style.copy(size = a.numOrNull("size") ?: t.style.size),
-                )
-            }
+                Param("durationSeconds", "number", "Length", false)) + textPlace) { p, a ->
+            require(a.item(p) is TextItem) { "${a.str("itemId")} is not a text" }
+            placeText(p, a.str("itemId"), a)
         },
         Tool("list_stickers", "List the built-in stickers (id, title, category, search words) to use with add_sticker.", emptyList()) { _, _ ->
             buildJsonArray {
@@ -187,7 +208,7 @@ class TimelineMcp(
         edit("update_effect", "Change a video effect: kind, timing or intensity.",
             listOf(Param("itemId", "string", "Effect id"), Param("kind", "string", "Effect", false, enum = FX_NAMES.keys.toList()), Param("startSeconds", "number", "Start", false),
                 Param("durationSeconds", "number", "Length", false), Param("intensity", "number", "0..1", false))) { p, a ->
-            TimelineOps.updateFx(p, a.str("itemId")) { f ->
+            TimelineOps.updateFx(p, a.item(p).id) { f ->
                 f.copy(kind = a["kind"]?.jsonPrimitive?.contentOrNull?.let { FX_NAMES[it] ?: throw IllegalArgumentException("Unknown effect") } ?: f.kind,
                     startUs = a.numOrNull("startSeconds")?.let(::us) ?: f.startUs, durationUs = a.numOrNull("durationSeconds")?.let(::us) ?: f.durationUs,
                     intensity = a.numOrNull("intensity") ?: f.intensity)
@@ -204,10 +225,51 @@ class TimelineMcp(
 
     private suspend fun change(a: JsonObject, caller: Caller, name: String, f: (Project) -> Project): JsonElement {
         val id = a.str("projectId")
-        val before = load(a, caller)
-        val saved = store.updateProject(id) { f(it) } ?: throw IllegalArgumentException("Project not found")
-        if (saved.revision != before.revision) changes?.recordAgent(id, saved.revision, changes.turnFor(caller.turnId, caller.sessionKey), name)
+        load(a, caller)
+        // Read under the store's lock: the app may save between a read here and the edit.
+        var before = 0L
+        val saved = store.updateProject(id) { before = it.revision; f(it) } ?: throw IllegalArgumentException("Project not found")
+        if (saved.revision != before) changes?.recordAgent(id, saved.revision, changes.turnFor(caller.turnId, caller.sessionKey), name)
         return describe(saved)
+    }
+
+    private val textPlace get() = listOf(
+        Param("x", "number", "Centre x, 0..1", false), Param("y", "number", "Centre y, 0..1", false), Param("size", "number", "Font size as a fraction of the height", false),
+    )
+
+    private fun placeText(p: Project, id: String, a: JsonObject): Project = TimelineOps.updateText(p, id) { t ->
+        t.copy(
+            text = a["text"]?.jsonPrimitive?.contentOrNull ?: t.text,
+            startUs = a.numOrNull("startSeconds")?.let(::us) ?: t.startUs,
+            durationUs = a.numOrNull("durationSeconds")?.let(::us) ?: t.durationUs,
+            transform = t.transform.copy(x = a.numOrNull("x") ?: t.transform.x, y = a.numOrNull("y") ?: t.transform.y),
+            style = t.style.copy(size = a.numOrNull("size") ?: t.style.size),
+        )
+    }
+
+    /**
+     * What [caller] can put in [p]: the project's own media first, then every file ready on the server. A chat turn
+     * works on one project, so it sees only that one's. Stickers and library pieces have tools of their own.
+     */
+    private fun media(p: Project, caller: Caller): List<AssetRef> {
+        if (scope(caller) != null) return p.assets
+        val own = p.assets.map { it.id }.toSet()
+        return p.assets + store.assets().filter { it.asset.state == AssetState.Ready && it.asset.id !in own }
+            .filterNot { r -> listOf(Stickers.assetId(""), Library.assetId("")).any { r.asset.id.startsWith(it) } }.map { it.ref() }
+    }
+
+    /** The media named by `assetId`, checked to have a picture. */
+    private fun picture(p: Project, a: JsonObject, caller: Caller): AssetRef {
+        val id = a.str("assetId")
+        val m = media(p, caller).firstOrNull { it.id == id } ?: throw IllegalArgumentException("No media with id $id ready to use; see list_media")
+        require(m.kind != MediaKind.Audio) { "${m.name} is a sound: a clip needs a video or a photo" }
+        return m
+    }
+
+    private fun describe(m: AssetRef, inProject: Boolean) = buildJsonObject {
+        put("assetId", m.id); put("name", m.name); put("kind", m.kind.name.lowercase())
+        if (m.kind != MediaKind.Image) put("durationSeconds", sec(m.durationUs))
+        put("width", m.width); put("height", m.height); put("hasAudio", m.hasAudio); put("inProject", inProject)
     }
 
     private val stickerLook get() = listOf(
@@ -317,7 +379,7 @@ class TimelineMcp(
         putJsonArray("clips") {
             TimelineOps.clips(p).forEachIndexed { i, c: Clip ->
                 add(buildJsonObject {
-                    put("index", i); put("id", c.id); put("media", TimelineOps.asset(p, c.assetId)?.name ?: c.assetId)
+                    put("index", i); put("id", c.id); put("assetId", c.assetId); put("media", TimelineOps.asset(p, c.assetId)?.name ?: c.assetId)
                     put("startSeconds", sec(t)); put("durationSeconds", sec(c.durationUs))
                     put("sourceInSeconds", sec(c.sourceInUs)); put("sourceOutSeconds", sec(c.sourceOutUs))
                     put("speed", c.speed); put("volume", c.volume); put("muted", c.muted)
@@ -386,5 +448,8 @@ class TimelineMcp(
     private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull ?: throw IllegalArgumentException("Missing '$k'")
     private fun JsonObject.num(k: String) = numOrNull(k) ?: throw IllegalArgumentException("Missing number '$k'")
     private fun JsonObject.numOrNull(k: String) = this[k]?.jsonPrimitive?.doubleOrNull
+    /** The clip or item an edit names; an id that is gone (deleted in the app meanwhile) is an error, not a silent no-op. */
+    private fun JsonObject.clip(p: Project): Clip = str("clipId").let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } ?: throw IllegalArgumentException("No clip with id $id; call read_timeline again") }
+    private fun JsonObject.item(p: Project): Item = str("itemId").let { id -> TimelineOps.item(p, id) ?: throw IllegalArgumentException("Nothing with id $id; call read_timeline again") }
     private fun JsonObject.int(k: String) = this[k]?.jsonPrimitive?.intOrNull ?: throw IllegalArgumentException("Missing integer '$k'")
 }

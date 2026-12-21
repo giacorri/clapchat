@@ -227,4 +227,48 @@ class TimelineOpsTest {
         assertEquals(1920 to 1080, AspectFormat.Landscape.size(1080))
         assertEquals(1080 to 1080, AspectFormat.Square.size(1080))
     }
+
+    @Test fun CC_AI_11_insertClipPutsAStretchOfAFileAtItsPlace() {
+        val p = withTwo()
+        val (first, second) = TimelineOps.clips(p).map { it.id }
+        val media = AssetRef("new", "new.mp4", MediaKind.Video, 5_000_000)
+        val q = TimelineOps.insertClip(p, media, 1, 1_000_000, 3_000_000) { "x" }
+        assertEquals(listOf(first, "x", second), TimelineOps.clips(q).map { it.id })
+        assertEquals(1_000_000L to 3_000_000L, TimelineOps.clips(q)[1].let { it.sourceInUs to it.sourceOutUs })
+        assertEquals(media, TimelineOps.asset(q, "new"))
+        val whole = TimelineOps.clips(TimelineOps.insertClip(p, media) { "x" }).last()
+        assertEquals("x" to 5_000_000L, whole.id to whole.sourceOutUs)
+        assertEquals("x", TimelineOps.clips(TimelineOps.insertClip(p, media, 0) { "x" }).first().id)
+        val photo = TimelineOps.insertClip(p, AssetRef("i", "i.jpg", MediaKind.Image, 0)) { "x" }
+        assertEquals(Limits.IMAGE_DEFAULT_US, TimelineOps.clips(photo).last().durationUs)
+        assertEquals(p, TimelineOps.insertClip(p, AssetRef("s", "s.m4a", MediaKind.Audio, 5_000_000)))
+    }
+
+    @Test fun CC_AI_11_setClipLengthMovesTheEndAtTheClipsSpeed() {
+        val media = AssetRef("m", "m.mp4", MediaKind.Video, 10_000_000)
+        val p = TimelineOps.setSpeed(TimelineOps.insertClip(empty(), media, null, 1_000_000, 9_000_000) { "x" }, "x", 2.0)
+        val c = TimelineOps.clips(TimelineOps.setClipLength(p, "x", 1_500_000)).single()
+        assertEquals(listOf(1_000_000L, 4_000_000L, 1_500_000L), listOf(c.sourceInUs, c.sourceOutUs, c.durationUs))
+        for (long in listOf(60_000_000L, Long.MAX_VALUE)) assertEquals(10_000_000, TimelineOps.clips(TimelineOps.setClipLength(p, "x", long)).single().sourceOutUs)
+        assertEquals(Limits.MIN_CLIP_US, TimelineOps.clips(TimelineOps.setClipLength(p, "x", -5)).single().durationUs)
+    }
+
+    @Test fun CC_AI_11_swapClipMediaKeepsTheClipsPlaceAndLook() {
+        val long = AssetRef("l", "l.mp4", MediaKind.Video, 10_000_000)
+        var p = TimelineOps.addMedia(empty(), listOf(long, long.copy(id = "z")), id = listOf("x", "y").iterator()::next)
+        p = TimelineOps.trimClip(p, "x", 6_000_000, 9_000_000)
+        p = TimelineOps.setTransition(TimelineOps.setVolume(p, "x", 0.4), "x", TransitionKind.Crossfade)
+        fun swap(len: Long, from: Long? = null) = TimelineOps.clips(TimelineOps.swapClipMedia(p, "x", AssetRef("n", "n.mp4", MediaKind.Video, len), from)).first()
+
+        val regraded = swap(10_000_000)
+        assertEquals(TimelineOps.clips(p).first().copy(assetId = "n"), regraded, "only the file changed")
+        assertEquals(0L to 3_000_000L, swap(5_000_000).let { it.sourceInUs to it.sourceOutUs }, "the old stretch is not in the new file")
+        assertEquals(1_000_000L to 4_000_000L, swap(5_000_000, 1_000_000).let { it.sourceInUs to it.sourceOutUs })
+        assertEquals(0L to 2_000_000L, swap(2_000_000).let { it.sourceInUs to it.sourceOutUs }, "a shorter file ends sooner")
+    }
+
+    @Test fun trimmingAFastClipOfAVeryShortFileDoesNotThrow() {
+        val p = TimelineOps.addMedia(empty(), listOf(AssetRef("s", "s.mp4", MediaKind.Video, 200_000)), id = { "x" })
+        assertEquals(1, TimelineOps.clips(TimelineOps.trimClip(TimelineOps.setSpeed(p, "x", 4.0), "x", 0, 100_000)).size)
+    }
 }

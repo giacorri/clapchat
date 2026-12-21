@@ -554,7 +554,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         return ref(done)
     }
 
-    private fun ref(r: AssetRecord) = AssetRef(r.asset.id, r.asset.name, r.asset.kind, r.asset.durationUs, r.asset.width, r.asset.height, r.asset.hasAudio, r.origin)
+    private fun ref(r: AssetRecord) = r.ref()
 
     private fun unavailable(msg: String) = ApiFailure(503, ApiError(ErrorCodes.TOOL_UNAVAILABLE, msg))
 
