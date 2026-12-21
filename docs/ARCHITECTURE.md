@@ -70,7 +70,9 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    starting on a proxy key frame plays straight on from the one before; a cut between key frames makes Media3 restart
    the decoders (a muted clip carries no sound track, so only the picture waits). A decoder that has not shown its
    first picture is replaced rather than flushed (`PreviewRenderers.kt`: Qualcomm's Codec2 decoder loses the
-   parameter sets otherwise and shows grey). Music
+   parameter sets otherwise and shows grey). The surface is stretched to the box of the clip whose picture is on it
+   (`PreviewPlayer.picture`), not of the clip under the playhead: pictures arrive a little before or well after the
+   playhead crosses a cut, and would show squashed in the other clip's shape (`PreviewPictures.kt`). Music
    plays on a second player kept in sync, each sound on a player of its own readied just before it starts, its
    level set at every tick from `SoundMix` so fades and steps under voices sound as they will in the export.
    Voice-over takes are recorded on the phone and upload like any picked file. Nothing is encoded on the phone.

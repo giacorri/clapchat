@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.clapchat.app.PreviewPicture
 import app.clapchat.app.PreviewPlayer
+import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Geometry
 import app.clapchat.shared.model.Looks
@@ -242,12 +244,13 @@ fun PreviewStage(
         }
 
         Box(Modifier.fillMaxSize().testTag(TestTags.PREVIEW).then(gestures)) {
-            if (clip != null) {
-                val asset = TimelineOps.asset(p, clip.assetId)
+            val placed = pictureOnScreen(p, player.picture, playhead)
+            if (placed != null) {
+                val (clip, asset, local) = placed
                 // A zoom pulse scales the picture as the export's sampled keyframes do.
                 val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local).let { it.copy(scale = it.scale * VideoFxLook.zoomAt(p, playhead)) }
                 if (clip.blurFill > 0) {
-                    images.thumbnails[clip.assetId]?.let { img ->
+                    images.thumbnails[asset?.id ?: clip.assetId]?.let { img ->
                         Image(img, null, Modifier.fillMaxSize().blur((4 + clip.blurFill * 0.3f).dp).graphicsLayer { alpha = 0.85f }, contentScale = ContentScale.Crop)
                     }
                 }
@@ -268,6 +271,32 @@ fun PreviewStage(
             SnapGuides(guides, w, h)
         }
     }
+}
+
+/** The clip whose picture the preview shows, the file it came from and the time in the clip to place it at. */
+internal data class OnScreen(val clip: Clip, val asset: AssetRef?, val localUs: Long)
+
+/**
+ * What the player's [picture] is and where the playhead falls in its clip, held at the clip's nearer end while the
+ * playhead is already elsewhere. Before the first picture, the clip under the playhead.
+ */
+internal fun onScreen(p: Project, picture: PreviewPicture?, playhead: Long): OnScreen? {
+    val shown = picture?.let { pic -> TimelineOps.clips(p).firstOrNull { it.id == pic.clipId } }
+        ?: return TimelineOps.clipAt(p, playhead)?.let { (clip, local) -> OnScreen(clip, TimelineOps.asset(p, clip.assetId), local) }
+    val start = TimelineOps.clipStartUs(p, shown.id) ?: 0L
+    val asset = TimelineOps.asset(p, picture.assetId) ?: TimelineOps.asset(p, shown.assetId)
+    return OnScreen(shown, asset, (playhead - start).coerceIn(0, shown.durationUs))
+}
+
+/** [onScreen], still placing the picture of a clip just deleted as it was until the next clip's picture arrives. */
+@Composable
+private fun pictureOnScreen(p: Project, picture: PreviewPicture?, playhead: Long): OnScreen? {
+    val last = remember { arrayOfNulls<OnScreen>(1) }
+    val clips = TimelineOps.clips(p)
+    if (clips.isEmpty()) return null
+    val deleted = picture != null && clips.none { it.id == picture.clipId }
+    val held = last[0]?.takeIf { deleted && it.clip.id == picture?.clipId }
+    return held ?: onScreen(p, picture, playhead).also { last[0] = it }
 }
 
 /** Places [content] like the export does: [Geometry] gives the picture's centre and drawn size. */

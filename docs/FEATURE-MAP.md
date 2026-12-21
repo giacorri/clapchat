@@ -68,7 +68,7 @@ The Google Play listing could not be read, so nothing here rests on it.
 | Crop | Preset ratios (search summary only; **unconfirmed**) | **partial**: ratio presets and four sliders, no drag handles on the picture | `UI/ToolSheets.kt:130-148`; giro1 finding 2 | `CC-CANVAS-03` |
 | Rotate | Rotate/resize in preview (Vertical; confirmed) | **partial**: 90° button only; free rotation exists in the model and renderer but the preview gesture ignores it | `OPS:236`, `UI/ToolSheets.kt:150`, `UI/Preview.kt:87` (4th argument dropped) | `CC-CANVAS-04` |
 | Mirror | Search summary only (**unconfirmed**) | **done** horizontal and vertical (server) | `UI/ToolSheets.kt:151-154`, `SRV/tools/ToolService.kt:232` | `CC-CANVAS-05` |
-| Position and zoom the clip in frame | Pinch, drag in preview (Vertical; confirmed) | **done** for the selected clip or overlay, at the playhead | `UI/Preview.kt:75-90` | `CC-CANVAS-06` |
+| Position and zoom the clip in frame | Pinch, drag in preview (Vertical; confirmed) | **done** for the selected clip or overlay, at the playhead; across a cut or a jump each picture keeps its own shape until the next one is on screen | `UI/Preview.kt` (`PreviewStage`, `onScreen`), `composeApp/src/androidMain/.../PreviewPictures.kt` | `CC-CANVAS-06` (and `PreviewShapeTest`, phone) |
 
 ## 3. Overlays
 

@@ -1,21 +1,27 @@
 package app.clapchat.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaFormat
 import android.os.Handler
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.image.ImageDecoder
+import androidx.media3.exoplayer.image.ImageRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 
-/** The preview's renderers: Media3's own, with [FreshDecoderVideoRenderer] for the picture. */
+/** The preview's renderers: Media3's own, with [FreshDecoderVideoRenderer] for the picture; both kinds of picture tell [pictures] their clip. */
 @OptIn(UnstableApi::class)
-internal class PreviewRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+internal class PreviewRenderersFactory(context: Context, private val pictures: PreviewPictures = PreviewPictures()) : DefaultRenderersFactory(context) {
     override fun buildVideoRenderers(
         context: Context,
         extensionRendererMode: Int,
@@ -35,7 +41,51 @@ internal class PreviewRenderersFactory(context: Context) : DefaultRenderersFacto
                 .setEventHandler(eventHandler)
                 .setEventListener(eventListener)
                 .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY),
+            pictures,
         )
+    }
+
+    override fun buildImageRenderers(context: Context, out: ArrayList<Renderer>) {
+        out += PhotoRenderer(getImageDecoderFactory(context), pictures)
+    }
+}
+
+/** The clip each stream of a renderer plays, by the stream's offset: what a renderer knows about a picture it puts out. */
+@OptIn(UnstableApi::class)
+private class StreamClips {
+    private val clips = HashMap<Long, PreviewPicture?>()
+
+    fun add(offsetUs: Long, id: MediaSource.MediaPeriodId, timeline: Timeline) {
+        val index = timeline.getIndexOfPeriod(id.periodUid)
+        clips[offsetUs] = if (index == C.INDEX_UNSET) null else {
+            val window = timeline.getPeriod(index, Timeline.Period()).windowIndex
+            timeline.getWindow(window, Timeline.Window()).mediaItem.localConfiguration?.tag as? PreviewPicture
+        }
+    }
+
+    operator fun get(offsetUs: Long) = clips[offsetUs]
+    fun clear() = clips.clear()
+}
+
+/** Media3's photo renderer, telling [pictures] whose photo it hands over. */
+@OptIn(UnstableApi::class)
+private class PhotoRenderer(decoders: ImageDecoder.Factory, private val pictures: PreviewPictures) : ImageRenderer(decoders, null) {
+    private val streams = StreamClips()
+
+    override fun onStreamChanged(formats: Array<Format>, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId) {
+        super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+        streams.add(offsetUs, mediaPeriodId, timeline)
+    }
+
+    override fun onDisabled() {
+        super.onDisabled()
+        streams.clear()
+    }
+
+    override fun processOutputBuffer(positionUs: Long, elapsedRealtimeUs: Long, outputBitmap: Bitmap, bufferPresentationTimeUs: Long): Boolean {
+        // A photo is its stream's only sample, at time 0: its time is the stream's offset.
+        pictures.image = outputBitmap to streams[bufferPresentationTimeUs]
+        return super.processOutputBuffer(positionUs, elapsedRealtimeUs, outputBitmap, bufferPresentationTimeUs)
     }
 }
 
@@ -50,8 +100,12 @@ internal class PreviewRenderersFactory(context: Context) : DefaultRenderersFacto
  * Media3 has the same workaround for other decoders (`codecNeedsSosFlushWorkaround`), not for this one.
  */
 @OptIn(UnstableApi::class)
-internal class FreshDecoderVideoRenderer(builder: MediaCodecVideoRenderer.Builder) : MediaCodecVideoRenderer(builder) {
+internal class FreshDecoderVideoRenderer(
+    builder: MediaCodecVideoRenderer.Builder,
+    private val pictures: PreviewPictures,
+) : MediaCodecVideoRenderer(builder) {
     private var decoderHasOutput = false
+    private val streams = StreamClips()
 
     /** How many times a decoder was replaced rather than flushed. */
     internal var replacedBeforeFirstPicture = 0
@@ -79,5 +133,20 @@ internal class FreshDecoderVideoRenderer(builder: MediaCodecVideoRenderer.Builde
             replacedBeforeFirstPicture++
         }
         super.onPositionReset(positionUs, joining)
+    }
+
+    override fun onStreamChanged(formats: Array<Format>, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId) {
+        streams.add(offsetUs, mediaPeriodId, timeline)
+        super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+    }
+
+    override fun onDisabled() {
+        super.onDisabled()
+        streams.clear()
+    }
+
+    override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
+        pictures.sending(streams[outputStreamOffsetUs])
+        super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
     }
 }

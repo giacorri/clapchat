@@ -63,6 +63,8 @@ frame; `-e keepProject true` leaves its project in the app to look at.
 
 `CC_OVER_02_CC_OVER_06_stickersAndEffectsExportFromThePhone` adds a catalogue sticker that pops in, a flash, a shake
 and a light leak, exports and copies the video to `stickers-effects.mp4`, to check frame by frame against the preview.
+`PreviewShapeTest` plays clips and photos of four shapes, each with a white square in the middle, and jumps between them,
+reading the window back every few milliseconds: the square must stay a square in every look. It needs no server.
 `VideoFxPreviewTest` runs the preview's effect shaders on the phone's GPU (Android 13+) and writes preview frames of
 the export's test project to `fx-preview/`, to compare with the export's own frames.
 

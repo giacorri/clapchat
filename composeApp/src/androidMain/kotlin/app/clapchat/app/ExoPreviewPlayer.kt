@@ -81,14 +81,21 @@ class ExoPreviewPlayer internal constructor(
     private val video: ExoPlayer,
     private val music: ExoPlayer,
     dispatcher: CoroutineDispatcher,
+    /** Filled by [video]'s own renderers ([PreviewRenderersFactory]). */
+    private val pictures: PreviewPictures = PreviewPictures(),
     private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context).build() },
 ) : PreviewPlayer {
-    constructor(context: Context) : this(
+    constructor(context: Context) : this(context, PreviewPictures())
+
+    private constructor(context: Context, pictures: PreviewPictures) : this(
         context,
-        ExoPlayer.Builder(context, PreviewRenderersFactory(context)).build(),
+        ExoPlayer.Builder(context, PreviewRenderersFactory(context, pictures)).build(),
         ExoPlayer.Builder(context).build(),
         Dispatchers.Main,
+        pictures,
     )
+
+    override val picture: PreviewPicture? get() = pictures.onScreen
 
     /** A sound's own player; [prepared] stays false until the playhead comes near, so far sounds hold no decoder. */
     private class SoundSlot(val player: ExoPlayer, var item: AudioItem, var signature: Any?, var prepared: Boolean = false)
@@ -285,7 +292,7 @@ class ExoPreviewPlayer internal constructor(
      * plays straight on; a muted clip brings no sound track, so where it does restart only the picture waits.
      */
     internal fun clipSource(factory: DefaultMediaSourceFactory, c: Clip, s: MediaSource): androidx.media3.exoplayer.source.MediaSource {
-        val item = MediaItem.Builder().setUri(s.uri).setMediaId(c.id)
+        val item = MediaItem.Builder().setUri(s.uri).setMediaId(c.id).setTag(PreviewPicture(c.id, c.assetId))
         if (s.isImage) return factory.createMediaSource(item.setImageDurationMs(c.durationUs / 1000).build())
         val onKeyframe = s.keyframeEveryUs > 0 && c.sourceInUs % s.keyframeEveryUs == 0L
         item.setClippingConfiguration(
@@ -526,7 +533,7 @@ class ExoPreviewPlayer internal constructor(
 
     @Composable
     override fun Surface(modifier: Modifier, colorMatrix: FloatArray?) {
-        // The caller sizes this box to the placed picture (Geometry), so the video fills it exactly.
+        // The caller sizes this box to the placed [picture] (Geometry), so the video fills it exactly.
         val effect = if (colorMatrix != null && android.os.Build.VERSION.SDK_INT >= 31) {
             android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(colorMatrix)).asComposeRenderEffect()
         } else null
@@ -537,10 +544,12 @@ class ExoPreviewPlayer internal constructor(
         Box(modifier) {
             AndroidView(
                 factory = { ctx ->
-                    (android.view.LayoutInflater.from(ctx).inflate(app.clapchat.R.layout.preview_player, null) as PlayerView).apply { player = video }
+                    PictureFrame(ctx, pictures).apply {
+                        hold((android.view.LayoutInflater.from(ctx).inflate(app.clapchat.R.layout.preview_player, this, false) as PlayerView).apply { player = video })
+                    }
                 },
                 modifier = Modifier.matchParentSize().graphicsLayer { renderEffect = effect },
-                onRelease = { it.player = null },
+                onRelease = { (it.getChildAt(0) as PlayerView).player = null },
             )
             val notice = when {
                 reconnecting -> Res.string.preview_reconnecting

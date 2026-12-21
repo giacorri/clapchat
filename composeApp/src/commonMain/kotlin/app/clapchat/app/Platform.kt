@@ -153,10 +153,20 @@ interface PreviewPlayer {
     /** The level of everything the project plays, 0..1: lowered or silenced while a voice-over is recorded. */
     fun setProjectLevel(level: Float) {}
 
+    /**
+     * The picture [Surface] shows, as snapshot state; null until there is one. Around a cut or a jump it is not yet, or
+     * already, the clip at [positionUs]: whoever places the surface goes by this, or one clip is stretched to the shape
+     * of another.
+     */
+    val picture: PreviewPicture? get() = null
+
     /** The video, stretched to [modifier]'s size (the caller keeps the aspect); [colorMatrix] is a 4x5 matrix or null. */
     @Composable
     fun Surface(modifier: Modifier, colorMatrix: FloatArray? = null)
 }
+
+/** A clip's picture on the preview surface; [assetId] is the file it was drawn from, which an edit may have replaced since. */
+data class PreviewPicture(val clipId: String, val assetId: String)
 
 /** [keyframeEveryUs]: the file has a keyframe at every multiple of it (a server proxy), or 0 when that is not known. */
 data class MediaSource(
