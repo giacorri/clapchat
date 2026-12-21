@@ -63,11 +63,11 @@ video editor; a small server of yours keeps the media, runs the heavy tools and 
 | Split, delete, duplicate | Seven filters, brightness, contrast, saturation, warmth | Clean audio |
 | Undo and redo for every change | Keyframes for position, zoom and opacity | Smooth slow motion (frame interpolation) |
 | Transitions: cut, crossfade, slide, zoom | Text layers with outline, box and capitals | Reverse, freeze frame |
-| Overlays (picture in picture), a music track | Fade in and out | Follow-the-subject reframe to vertical |
+| Overlays (picture in picture), a music track | Fade in and out | Reframe that follows the person |
 
 Every server tool is an ordinary edit: it shows up on the timeline and undo takes it back.
 
-- **Formats** 9:16, 16:9 and 1:1. **Export presets:** social, smooth 60 fps, YouTube, small, and under 16 MB
+- **Formats** 9:16, 3:4, 1:1 and 16:9. **Export presets:** social, smooth 60 fps, YouTube, small, and under 16 MB
   for messaging; rendered on the server with real progress, then saved to the phone's gallery.
 - **Home and away:** the app knows several server addresses (home network and VPN), picks the one that
   answers, and resumes uploads after a dropped connection.

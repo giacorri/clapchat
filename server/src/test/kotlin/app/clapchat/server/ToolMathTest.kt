@@ -1,5 +1,14 @@
 package app.clapchat.server
 
+import kotlin.test.assertNull
+import kotlin.random.Random
+import kotlin.math.sin
+import kotlin.math.PI
+import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.KeyframeTrack
+import app.clapchat.shared.model.Keyframe
+import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.server.tools.TrackSample
 import app.clapchat.server.tools.ToolMath
 import app.clapchat.shared.model.Word
 import kotlin.math.abs
@@ -52,22 +61,54 @@ class ToolMathTest {
         assertTrue(caps.zipWithNext().all { (a, b) -> a.endUs <= b.startUs })
     }
 
-    @Test fun reframeCentresTheSubjectWithinTheFrame() {
-        // 1920x1080 in 1080x1920: the picture is 3.16 frame widths wide.
-        val r = 1920.0 * (1920.0 / 1080) / 1080
-        val still = ToolMath.reframe(List(20) { 0.5 }, 4.0, 1920, 1080, 1080, 1920, 1.0, 4_000_000)
-        assertTrue(still.all { abs(it.value - 0.5) < 1e-9 })
-        val right = ToolMath.reframe(List(20) { 0.75 }, 4.0, 1920, 1080, 1080, 1920, 1.0, 4_000_000)
-        assertEquals(0.5 - 0.25 * r, right.first().value, 1e-9)
-        // A subject at the very edge stops at the edge of the picture: no empty border.
-        val edge = ToolMath.reframe(List(20) { 1.0 }, 4.0, 1920, 1080, 1080, 1920, 1.0, 4_000_000)
-        assertEquals(0.5 - (r - 1) / 2, edge.first().value, 1e-9)
-        // At 2x speed, 1 s of clip covers 2 s of source.
-        val moving = ToolMath.reframe(List(40) { i -> if (i < 8) 0.3 else 0.7 }, 4.0, 1920, 1080, 1080, 1920, 2.0, 5_000_000)
-        assertTrue(moving.first().value > 0.5 && moving.last().value < 0.5)
-        assertEquals(5_000_000, moving.last().atUs)
-        // A vertical source in a vertical project already fills it.
-        assertTrue(ToolMath.reframe(List(4) { 0.2 }, 4.0, 1080, 1920, 1080, 1920, 1.0, 1_000_000).isEmpty())
+    private fun seen(n: Int, at: (Int) -> Double?) = List(n) { i -> at(i).let { TrackSample(it, it != null) } }
+    private fun at(keys: List<Keyframe>, us: Long) = TimelineOps.valueAt(listOf(KeyframeTrack(AnimatedProperty.X, keys)), AnimatedProperty.X, us, 0.5)
+    /** The fastest the path moves, in frames a second. */
+    private fun fastest(keys: List<Keyframe>) = keys.zipWithNext().maxOfOrNull { (a, b) -> abs(b.value - a.value) / ((b.atUs - a.atUs) / 1e6) } ?: 0.0
+
+    @Test fun CC_AI_05_roomIsAlongTheSideThatIsCut() {
+        assertEquals("x", ToolMath.room(2880.0, 3840.0, 1080, 1920).axis)
+        assertEquals(4.0 / 3, ToolMath.room(2880.0, 3840.0, 1080, 1920).zoom, 1e-9)
+        assertEquals("y", ToolMath.room(1080.0, 1920.0, 1080, 1080).axis)
+        listOf(576.0 to 1024.0, 480.0 to 854.0, 1080.0 to 1920.0).forEach { (w, h) -> assertNull(ToolMath.room(w, h, 1080, 1920).axis, "$w x $h") }
+    }
+
+    @Test fun CC_AI_05_aStillSubjectGivesAStillViewCentredOnItWithinThePicture() {
+        val zoom = 4.0 / 3; val limit = (zoom - 1) / 2
+        assertEquals(listOf(Keyframe(0, 0.5)), ToolMath.reframe(seen(40) { 0.5 }, 8.0, zoom, 1.0, 5_000_000))
+        assertEquals(0.5 - 0.1 * zoom, ToolMath.reframe(seen(40) { 0.6 }, 8.0, zoom, 1.0, 5_000_000).single().value, 1e-6)
+        assertEquals(0.5 - limit, ToolMath.reframe(seen(40) { 0.95 }, 8.0, zoom, 1.0, 5_000_000).single().value, 1e-6)
+        assertTrue(ToolMath.reframe(emptyList(), 8.0, zoom, 1.0, 5_000_000).isEmpty())
+    }
+
+    @Test fun CC_AI_05_smallSwaysAndDetectorJitterMoveNothing() {
+        val r = Random(4)
+        val keys = ToolMath.reframe(seen(64) { i -> 0.5 + 0.04 * sin(i / 8.0 * 2 * PI / 1.5) + r.nextDouble(-0.015, 0.015) }, 8.0, 4.0 / 3, 1.0, 8_000_000)
+        assertTrue(keys.maxOf { it.value } - keys.minOf { it.value } < 0.02, "$keys")
+    }
+
+    @Test fun CC_AI_05_aCrossingSubjectIsFollowedSmoothlyAndAJumpNeverJerks() {
+        val zoom = 3.16
+        val pan = ToolMath.reframe(seen(48) { i -> 0.25 + 0.5 * i / 47 }, 8.0, zoom, 1.0, 6_000_000)
+        assertTrue(pan.zipWithNext().all { (a, b) -> b.value <= a.value + 1e-6 }, "one way only: $pan")
+        (0..60).forEach { k ->
+            val us = k * 100_000L
+            val subject = 0.5 + (0.25 + 0.5 * us / 6e6 - 0.5) * zoom + (at(pan, us) - 0.5)
+            assertTrue(abs(subject - 0.5) < 0.3, "at $us the subject is at $subject of the frame")
+        }
+        val jump = ToolMath.reframe(seen(48) { i -> if (i < 24) 0.3 else 0.7 }, 8.0, zoom, 1.0, 6_000_000)
+        assertTrue(fastest(jump) <= ToolMath.MAX_PAN + 0.02, "${fastest(jump)} frames a second")
+        assertTrue(jump.first().value > 0.9 && jump.last().value < 0.1, "$jump")
+        // A sped-up clip is as calm on the timeline as any other.
+        val fast = ToolMath.reframe(seen(48) { i -> if (i < 24) 0.3 else 0.7 }, 8.0, zoom, 2.5, 2_400_000)
+        assertTrue(fastest(fast) <= ToolMath.MAX_PAN + 0.02, "${fastest(fast)} frames a second")
+        assertEquals(2_400_000, fast.last().atUs)
+    }
+
+    @Test fun CC_AI_05_theViewWaitsWhereTheSubjectLeft() {
+        val left = ToolMath.reframe(seen(48) { i -> if (i < 16) 0.45 - 0.025 * i else null }, 8.0, 4.0 / 3, 1.0, 6_000_000)
+        val end = at(left, 3_500_000)
+        assertTrue((3_500_000L..6_000_000L step 100_000).all { abs(at(left, it) - end) < 0.02 }, "$left")
     }
 
     @Test fun missingSamplesAreFilledAndSmoothed() {

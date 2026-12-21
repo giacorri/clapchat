@@ -57,6 +57,9 @@ first (`pm grant <app id> android.permission.RECORD_AUDIO`).
 effect from the phone, a 1.5 kHz tone as a voice-over at 3 s, exports and copies the video to `audio-library.mp4`: the
 music must drop by about 10 dB while the tone plays and come back after it, the effect must sound at 1 s.
 
+`CC_AI_05_CC_CANVAS_01_reframeAndThreeFourFromThePhone` reframes a clip from the phone (skipped with a message in 9:16, one
+undoable edit in 3:4) and checks that the 3:4 project lands in the gallery at 1080×1440.
+
 `CC_OVER_03_textFontsExportFromThePhone` makes three texts in three fonts on the phone, exports them through the
 server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
 frame; `-e keepProject true` leaves its project in the app to look at.
@@ -78,6 +81,8 @@ the export's test project to `fx-preview/`, to compare with the export's own fra
   helper's packages (`server/tools/setup-venv.sh` makes `server/tools/.venv`, which the tests pick up; or set
   `CLAPCHAT_PYTHON`) and `espeak-ng` for test speech (or `CLAPCHAT_TEST_ESPEAK`). They use the `tiny` Whisper model,
   downloaded once into the Hugging Face cache.
+  Reframe downloads the person model once (20 MB) and is checked on a portrait crossing a wall while a disc swings the
+  other way: the view must follow the person only, and hold still when there is just the disc.
   Stabilize needs an ffmpeg with `libvidstab` (measured: a shaken portrait's frame-to-frame shift drops below a fifth
   of what it was); holding a subject still is measured on a toy that shakes over a background sliding on its own (under
   0.35 px a frame, from over 8); Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours.
@@ -87,6 +92,8 @@ the export's test project to `fx-preview/`, to compare with the export's own fra
 unless `CLAPCHAT_E2E=1`.
 
 - `threeClipsToVertical1080p`: a real 9:16 video (H.264 1080×1920, audio present, expected duration).
+- `CC_CANVAS_01_threeFourExportsWholeAt1080x1440`: a 3:4 source in a 3:4 project, exported at 1080×1440 with both its
+  side stripes in place, so nothing is cut.
 - `lookFeaturesRenderWhereThePreviewShowsThem`: coloured test clips, then pixels read back from the MP4 at
   known times and places: a crop, a black-and-white filter with a fade, a blurred background, an overlay
   in the top right corner, a caption box, and the "Small" preset's 720×1280 size.

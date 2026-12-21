@@ -246,6 +246,20 @@ class EndToEndTest {
         assertEquals(expectedUs / 1e6, duration, 0.1)
     }
 
+    /** A 3:4 source in a 3:4 project fills the frame to its edges with nothing cut. */
+    @Test fun CC_CANVAS_01_threeFourExportsWholeAt1080x1440() = withBackend {
+        val f = work.resolve("sides.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=green:size=1440x1920:rate=30:duration=2",
+            "-vf", "drawbox=x=0:w=144:h=ih:c=red:t=fill,drawbox=x=1296:w=144:h=ih:c=blue:t=fill", "-c:v", "libx264", "-pix_fmt", "yuv420p", f.toString())
+        var p = Project(id = "e2e34${System.currentTimeMillis()}", name = "Three four", createdAt = 0, updatedAt = 0, format = AspectFormat.ThreeFour)
+        p = api.save(TimelineOps.addMedia(p, listOf(upload(f))))
+        val out = export(p, "three-four")
+        assertTrue("codec_name=h264|codec_type=video|width=1080|height=1440" in probe(out), probe(out))
+        val row = frame(out, 1.0, 50, 3)
+        fun dominant(x: Double) = (0..2).maxBy { row[(50 + (x * 50).toInt()) * 3 + it].toInt() and 0xFF }
+        assertEquals(listOf(0, 0, 1, 2, 2), listOf(0.02, 0.08, 0.5, 0.92, 0.98).map(::dominant), "red, green and blue where the source has them")
+    }
+
     /**
      * The 0.2 look features render as the app shows them: each check reads the colour where the
      * feature must show and where it must not.

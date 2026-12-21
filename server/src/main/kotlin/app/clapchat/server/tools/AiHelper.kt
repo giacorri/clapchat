@@ -15,7 +15,7 @@ data class AiCheck(
     val ok: Boolean = false,
     val whisper: Boolean = false,
     val opencv: Boolean = false,
-    /** onnxruntime is there for Remove background. */
+    /** onnxruntime is there, for Remove background and Reframe. */
     val matte: Boolean = false,
     val versions: Map<String, String> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
@@ -30,11 +30,12 @@ data class TranscriptWord(val text: String, val start: Double, val end: Double, 
 @Serializable
 private data class Transcripts(val results: List<Transcript>)
 
+/** One sample per 1/[fps] s of source: where the view should be along its axis, and whether the person is [TrackSample.seen] there. */
 @Serializable
 data class Track(val method: String, val fps: Double, val samples: List<TrackSample>)
 
 @Serializable
-data class TrackSample(val t: Double, val u: Double? = null)
+data class TrackSample(val at: Double? = null, val seen: Boolean = false)
 
 @Serializable
 data class MatteStats(val frames: Int, val provider: String, val msPerFrame: Double)
@@ -76,11 +77,18 @@ class AiHelper(private val config: ToolsConfig, private val proc: Proc, private 
         return json.decodeFromString(Transcripts.serializer(), out.stdout.lines().last { it.isNotBlank() }).results
     }
 
-    /** Where the main subject is across a window of [video], sampled [fps] times per second. */
-    suspend fun track(video: Path, startS: Double, endS: Double, width: Int, height: Int, fps: Double, progress: (Double) -> Unit): Track {
+    /**
+     * Where a view that shows [window] of the picture along [axis] ("x" or "y") should be across a window of [video]: on
+     * the main person, else on the best still view. [width] x [height] is the size of the part of the picture in [crop].
+     */
+    suspend fun track(video: Path, startS: Double, endS: Double, width: Int, height: Int, crop: Crop?, axis: String, window: Double, fps: Double, progress: (Double) -> Unit): Track {
         val cmd = listOf(config.python, script, "track", "--video", video.absolutePathString(),
             "--start", "%.3f".format(java.util.Locale.ROOT, startS), "--end", "%.3f".format(java.util.Locale.ROOT, endS),
-            "--width", width.toString(), "--height", height.toString(), "--fps", fps.toString(), "--ffmpeg", ffmpeg)
+            "--width", width.toString(), "--height", height.toString(), "--axis", axis, "--window", "%.6f".format(java.util.Locale.ROOT, window),
+            "--fps", fps.toString(), "--threads", config.threads.toString(), "--ffmpeg", ffmpeg) +
+            (crop?.let { c -> listOf("--crop") + listOf(c.left, c.top, c.right, c.bottom).map { "%.6f".format(java.util.Locale.ROOT, it) } } ?: emptyList()) +
+            (config.personModel?.let { listOf("--model", it) } ?: emptyList()) +
+            (config.modelsDir?.let { listOf("--model-dir", it) } ?: emptyList())
         val out = proc.run(cmd, failure = "Following the subject failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
         return json.decodeFromString(Track.serializer(), out.stdout.lines().last { it.isNotBlank() })
     }

@@ -39,8 +39,9 @@ data class Project(
          *    the `fx` track).
          * 7: picture fixes baked into a file ([AssetOrigin.fix]: stabilization, background removed).
          * 8: a stabilization that holds a picked subject still ([PictureFix.subject]).
+         * 9: the 3:4 format ([AspectFormat.ThreeFour]).
          */
-        const val SCHEMA = 8
+        const val SCHEMA = 9
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -48,6 +49,7 @@ data class Project(
 @Serializable
 enum class AspectFormat(val ratioWidth: Int, val ratioHeight: Int, val label: String) {
     @SerialName("9:16") Portrait(9, 16, "9:16"),
+    @SerialName("3:4") ThreeFour(3, 4, "3:4"),
     @SerialName("16:9") Landscape(16, 9, "16:9"),
     @SerialName("1:1") Square(1, 1, "1:1");
 

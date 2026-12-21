@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -185,7 +186,11 @@ class AndroidPlatform(
         if (kind == MediaKind.Image) {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o) }
-            LocalMedia(uri.toString(), name, mime, size, kind, 0, o.outWidth, o.outHeight, false)
+            // The decoder gives the stored size; a phone photo is often stored lying down with a turn in its EXIF.
+            val turned = runCatching {
+                cr.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) }
+            }.getOrNull() in ExifInterface.ORIENTATION_TRANSPOSE..ExifInterface.ORIENTATION_ROTATE_270
+            LocalMedia(uri.toString(), name, mime, size, kind, 0, if (turned) o.outHeight else o.outWidth, if (turned) o.outWidth else o.outHeight, false)
         } else {
             val r = MediaMetadataRetriever()
             try {

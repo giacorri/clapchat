@@ -43,7 +43,7 @@ class Media(private val config: Config) {
         when {
             video == null && audio -> Probe(MediaKind.Audio, (duration * 1e6).toLong(), 0, 0, true)
             video == null -> throw MediaException("No video or audio found in the file")
-            isImage -> Probe(MediaKind.Image, 0, w, h, false, alpha = video.str("pix_fmt").orEmpty().let { "a" in it.removePrefix("pal") || it == "pal8" })
+            isImage -> (if (rotation(video) == 0 && turned(file)) h to w else w to h).let { (iw, ih) -> Probe(MediaKind.Image, 0, iw, ih, false, alpha = video.str("pix_fmt").orEmpty().let { "a" in it.removePrefix("pal") || it == "pal8" }) }
             // A video lasts as long as its picture: phones often record audio a few ms past the last
             // frame, and the container then reports the longer track, which no renderer can show.
             else -> {
@@ -165,13 +165,25 @@ class Media(private val config: Config) {
             flatten(probe) + "fps=%.6f,scale=-2:$height,tile=${frames}x1".format(fps), "-frames:v", "1", "-q:v", "6", target.toString()), 600)
     }
 
+    /** A JPEG's EXIF quarter turn: ffprobe tells it on the frame, not on the stream, and ffmpeg applies it when it decodes. */
+    private fun turned(photo: Path): Boolean {
+        val out = run(listOf(config.ffprobe, "-v", "error", "-print_format", "json", "-select_streams", "v:0", "-read_intervals", "%+#1",
+            "-show_entries", "frame=width:frame_side_data=rotation", photo.toString()), timeoutS = 60)
+        val frame = Json.parseToJsonElement(out).jsonObject["frames"]?.jsonArray?.firstOrNull()?.jsonObject ?: return false
+        val turn = frame["side_data_list"]?.jsonArray?.firstNotNullOfOrNull { it.jsonObject["rotation"]?.jsonPrimitive?.intOrNull } ?: 0
+        return Math.floorMod(turn, 180) == 90
+    }
+
     private fun displaySize(s: JsonObject): Pair<Int, Int> {
         val w = s["width"]?.jsonPrimitive?.intOrNull ?: 0
         val h = s["height"]?.jsonPrimitive?.intOrNull ?: 0
-        val rotation = s["side_data_list"]?.jsonArray?.firstNotNullOfOrNull { it.jsonObject["rotation"]?.jsonPrimitive?.intOrNull }
-            ?: s["tags"]?.jsonObject?.get("rotate")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
-        return if (Math.floorMod(rotation, 180) == 90) h to w else w to h
+        return if (Math.floorMod(rotation(s), 180) == 90) h to w else w to h
     }
+
+    /** The turn a stream declares, in degrees. */
+    private fun rotation(s: JsonObject): Int =
+        s["side_data_list"]?.jsonArray?.firstNotNullOfOrNull { it.jsonObject["rotation"]?.jsonPrimitive?.intOrNull }
+            ?: s["tags"]?.jsonObject?.get("rotate")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
 
     /** A transparent video plays over black in the preview, as on the bottom of the export: its colour times its alpha. */
     private fun flatten(probe: Probe) = if (probe.kind == MediaKind.Video && probe.alpha) "format=yuva444p,premultiply=inplace=1," else ""

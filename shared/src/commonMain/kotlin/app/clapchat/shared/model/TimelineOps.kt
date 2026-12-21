@@ -860,9 +860,15 @@ object TimelineOps {
             r.captions.map { c -> TextItem(id = id(), text = c.text, startUs = c.startUs, durationUs = max(Limits.MIN_CLIP_US, c.endUs - c.startUs), words = c.words) },
             req.captionPreset.style,
         )
-        ToolKind.Reframe -> r.reframe.entries.fold(p) { acc, (clipId, path) ->
-            val scaled = setTransform(acc, clipId) { it.copy(scale = r.reframeScale) }
-            setKeyframes(scaled, clipId, AnimatedProperty.X, path)
+        ToolKind.Reframe -> {
+            // A new framing replaces the old one whole: a leftover position or zoom would uncover the frame's edges.
+            fun frame(acc: Project, clipId: String, property: AnimatedProperty, path: List<Keyframe>): Project {
+                val plain = setTransform(acc, clipId) { it.copy(x = 0.5, y = 0.5, scale = r.reframeScale) }
+                val cleared = listOf(AnimatedProperty.X, AnimatedProperty.Y, AnimatedProperty.Scale).fold(plain) { q, prop -> setKeyframes(q, clipId, prop, emptyList()) }
+                return setKeyframes(cleared, clipId, property, path)
+            }
+            val wide = r.reframe.entries.fold(p) { acc, (clipId, path) -> frame(acc, clipId, AnimatedProperty.X, path) }
+            r.reframeY.entries.fold(wide) { acc, (clipId, path) -> frame(acc, clipId, AnimatedProperty.Y, path) }
         }
         ToolKind.Stabilize, ToolKind.RemoveBackground -> {
             val itemId = req.clipId

@@ -5,7 +5,7 @@ Subcommands print one JSON document on stdout; progress goes to stderr as "PROGR
 
   check                    which features work with the installed packages
   transcribe --audio F...  word timestamps with faster-whisper (16 kHz mono 16-bit WAV input)
-  track --video F ...      horizontal position of the main subject over time, with OpenCV
+  track --video F ...      where the main person is over time (YOLOX), or the best still view of a scene without one
   matte --video F ... -- ENCODER ARGS
                            the person cut out of each frame with Robust Video Matting (ONNX), composited over a
                            transparent, blurred or coloured background and piped into ffmpeg
@@ -40,13 +40,8 @@ def cmd_check(_args):
     except Exception as e:  # noqa: BLE001 - any import failure means "not available"
         doc["errors"]["whisper"] = str(e)
     try:
-        import os
-
         import cv2
         import numpy
-        cascade = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-        if not os.path.exists(cascade) or not hasattr(cv2, "HOGDescriptor"):
-            raise RuntimeError(f"OpenCV {cv2.__version__} lacks the face/person detectors (use opencv 4.x)")
         doc["opencv"] = True
         doc["versions"]["opencv"] = cv2.__version__
         doc["versions"]["numpy"] = numpy.__version__
@@ -149,13 +144,44 @@ def cmd_transcribe(args):
     emit({"results": results})
 
 
+def model_file(path, model_dir, folder, url, sha256):
+    """An ONNX model: the configured file, or the release one downloaded once into model_dir/folder and checked."""
+    import hashlib
+    import os
+    import urllib.request
+    if path:
+        return path
+    folder = os.path.join(model_dir or os.path.join(os.path.expanduser("~"), ".cache", "clapchat"), folder)
+    target = os.path.join(folder, url.rsplit("/", 1)[1])
+    if os.path.exists(target):
+        return target
+    os.makedirs(folder, exist_ok=True)
+    tmp = target + ".part"
+    urllib.request.urlretrieve(url, tmp)
+    with open(tmp, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    if digest != sha256:
+        os.remove(tmp)
+        raise SystemExit("A model did not download correctly")
+    os.replace(tmp, target)
+    return target
+
+
 # --- track ------------------------------------------------------------------------------------
+
+def crop_filter(box):
+    """The ffmpeg crop for [left, top, right, bottom] in fractions of the picture."""
+    if not box:
+        return ""
+    left, top, right, bottom = box
+    return f",crop=iw*{right - left:.6f}:ih*{bottom - top:.6f}:iw*{left:.6f}:ih*{top:.6f}"
+
 
 def frames(args, width, height):
     """Frames of the window, [args.fps] per second, as BGR arrays width x height, decoded by ffmpeg."""
     import numpy as np
     cmd = [args.ffmpeg, "-v", "error", "-ss", f"{args.start:.3f}", "-t", f"{args.end - args.start:.3f}", "-i", args.video,
-           "-an", "-vf", f"fps={args.fps},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+           "-an", "-vf", f"fps={args.fps}{crop_filter(args.crop)},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
     size = width * height * 3
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
         while True:
@@ -167,95 +193,160 @@ def frames(args, width, height):
             raise SystemExit("ffmpeg could not read the video")
 
 
-def spectral_residual(gray):
-    """Where the eye goes in a still frame (Hou & Zhang 2007): centroid of the saliency map, or None."""
+# YOLOX-tiny (Ge et al. 2021), Apache-2.0, https://github.com/Megvii-BaseDetection/YOLOX: people from any side and far away.
+YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx"
+YOLOX_SHA256 = "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7"
+YOLOX_SIDE = 416
+# A person counts as in the clip when seen in this share of it.
+MIN_PRESENCE = 0.15
+# A stretch without the person this long at either end of the clip is framed on the scene instead.
+SCENE_AFTER_S = 2.0
+
+
+def people_finder(session):
+    """A function from a BGR frame to its people, as (left, top, right, bottom, confidence) in fractions of the frame."""
     import cv2
     import numpy as np
-    small = cv2.resize(gray, (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
+    side = YOLOX_SIDE
+    cells, strides = [], []
+    for stride in (8, 16, 32):
+        y, x = np.mgrid[:side // stride, :side // stride]
+        cells.append(np.stack((x, y), 2).reshape(-1, 2))
+        strides.append(np.full((x.size, 1), stride))
+    cells, strides = np.concatenate(cells), np.concatenate(strides)
+    name = session.get_inputs()[0].name
+
+    def find(frame):
+        h, w = frame.shape[:2]
+        fit = side / max(w, h)
+        fw, fh = max(1, round(w * fit)), max(1, round(h * fit))
+        pad = np.full((side, side, 3), 114, np.uint8)
+        pad[:fh, :fw] = cv2.resize(frame, (fw, fh), interpolation=cv2.INTER_AREA if fit < 1 else cv2.INTER_LINEAR)
+        out = session.run(None, {name: pad.transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
+        conf = out[:, 4] * out[:, 5]  # objectness x the "person" class
+        keep = conf > 0.3
+        if not keep.any():
+            return []
+        conf = conf[keep]
+        size = np.exp(out[keep, 2:4]) * strides[keep]
+        corner = (out[keep, :2] + cells[keep]) * strides[keep] - size / 2
+        kept = cv2.dnn.NMSBoxes(np.hstack((corner, size)).tolist(), conf.tolist(), 0.3, 0.5)
+        people = []
+        for k in kept:
+            left, top = corner[k] / (fw, fh)
+            right, bottom = (corner[k] + size[k]) / (fw, fh)
+            left, top, right, bottom = max(0.0, left), max(0.0, top), min(1.0, right), min(1.0, bottom)
+            # The hands, arms and legs of whoever wears the camera come up from the bottom edge.
+            if bottom > 0.96 and top > 0.6:
+                continue
+            if right > left and bottom > top:
+                people.append((float(left), float(top), float(right), float(bottom), float(conf[k])))
+        return people
+
+    return find
+
+
+def main_person(found, fps):
+    """
+    The one person a clip is about: the chain of detections, one a frame at most, with the most confidence and size
+    and the least jumping, over the whole clip. Someone passing by never takes over for a moment. One box or None per frame.
+    """
+    import math
+    back = max(1, int(round(3 * fps)))
+    nodes = []  # frame, box, total, previous
+    by_frame = []
+    for i, people in enumerate(found):
+        row = []
+        for box in people:
+            x, y, h = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, box[3] - box[1]
+            best, prev = 0.0, None
+            for k in range(max(0, i - back), i):
+                gap = (i - k) / fps
+                for n in by_frame[k]:
+                    b = nodes[n][1]
+                    away = math.hypot(x - (b[0] + b[2]) / 2, y - (b[1] + b[3]) / 2)
+                    cost = 4 * max(0.0, away - 0.05 - 0.6 * gap) + 0.5 * abs(math.log(h / (b[3] - b[1]))) + 0.3 * (gap - 1 / fps)
+                    if nodes[n][2] - cost > best:
+                        best, prev = nodes[n][2] - cost, n
+            row.append(len(nodes))
+            nodes.append((i, box, best + box[4] * math.sqrt(h), prev))
+        by_frame.append(row)
+    path = [None] * len(found)
+    if not nodes:
+        return path
+    n = max(range(len(nodes)), key=lambda k: nodes[k][2])
+    while n is not None:
+        path[nodes[n][0]] = nodes[n][1]
+        n = nodes[n][3]
+    seen = [b for b in path if b is not None]
+    if len(seen) < max(3, MIN_PRESENCE * len(found)) or sum(b[4] for b in seen) / len(seen) < 0.5:
+        return [None] * len(found)
+    return path
+
+
+def interest(frame):
+    """Where the eye goes in a still frame (Hou & Zhang 2007), as a 64x64 map that sums to 1."""
+    import cv2
+    import numpy as np
+    small = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (64, 64), interpolation=cv2.INTER_AREA).astype(np.float32)
     f = np.fft.fft2(small)
     log_amp = np.log(np.abs(f) + 1e-6)
     residual = log_amp - cv2.blur(log_amp, (3, 3))
     sal = np.abs(np.fft.ifft2(np.exp(residual + 1j * np.angle(f)))) ** 2
     sal = cv2.GaussianBlur(sal.astype(np.float32), (9, 9), 2.5)
-    top = sal >= np.percentile(sal, 95)
-    weights = (sal * top).sum(axis=0)
-    if weights.sum() <= 0:
-        return None
-    return float((weights * (np.arange(64) + 0.5)).sum() / weights.sum() / 64)
+    # The transform wraps around, which lights up the borders; the bottom holds the skis and hands of whoever films.
+    sal[:3] = sal[-16:] = 0
+    sal[:, :3] = sal[:, -3:] = 0
+    return sal / max(float(sal.sum()), 1e-9)
+
+
+def best_view(maps, axis, window):
+    """The one place for a view of [window] of the picture that holds the most interest; the centre unless another is clearly better."""
+    import numpy as np
+    if not maps:
+        return 0.5
+    profile = np.mean(maps, axis=0).sum(axis=0 if axis == "x" else 1)
+    total = np.concatenate(([0.0], np.cumsum(profile)))
+    edges = np.arange(65) / 64
+
+    def held(at):
+        return float(np.interp(at + window / 2, edges, total) - np.interp(at - window / 2, edges, total))
+
+    room = max(0.0, 0.5 - window / 2)
+    at = max((0.5 + room * k / 16 for k in range(-16, 17)), key=lambda p: held(p) - 0.05 * abs(p - 0.5) / max(room, 1e-9))
+    return at if held(at) > 1.1 * held(0.5) else 0.5
 
 
 def cmd_track(args):
-    import os
-
-    import cv2
-    import numpy as np
-
-    width = 480
+    width = 416
     height = max(2, int(round(width * args.height / args.width / 2)) * 2)
-    faces = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml"))
-    profiles = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "haarcascade_profileface.xml"))
-    hog = cv2.HOGDescriptor()
-    hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-    motion = cv2.createBackgroundSubtractorMOG2(history=12, varThreshold=32, detectShadows=False)
-
+    if height > width:
+        width, height = max(2, int(round(416 * args.width / args.height / 2)) * 2), 416
+    find = people_finder(onnx_session(model_file(args.model, args.model_dir, "yolox", YOLOX_URL, YOLOX_SHA256), "cpu", args.threads))
     expected = max(1, int((args.end - args.start) * args.fps))
-    found = {"face": [], "person": [], "motion": [], "saliency": []}
-    last = {"face": None, "person": None}
-    n = 0
-    for i, frame in enumerate(frames(args, width, height)):
-        n = i + 1
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        eq = cv2.equalizeHist(gray)
-        min_face = max(16, height // 14)
+    found, maps = [], []
+    for frame in frames(args, width, height):
+        found.append(find(frame))
+        maps.append(interest(frame))
+        progress(min(0.99, len(found) / expected))
 
-        # Several faces: the biggest wins, with a bonus for staying near the last one.
-        boxes = list(faces.detectMultiScale(eq, 1.1, 5, minSize=(min_face, min_face)))
-        if not boxes:
-            boxes = list(profiles.detectMultiScale(eq, 1.1, 5, minSize=(min_face, min_face)))
-            boxes += [(width - x - w, y, w, h) for (x, y, w, h) in profiles.detectMultiScale(cv2.flip(eq, 1), 1.1, 5, minSize=(min_face, min_face))]
-        found["face"].append(best(boxes, width, last, "face"))
-
-        people, weights = hog.detectMultiScale(gray, winStride=(8, 8), padding=(8, 8), scale=1.05)
-        people = [b for b, wt in zip(people, np.ravel(weights) if len(people) else []) if wt > 0.5]
-        found["person"].append(best(people, width, last, "person"))
-
-        mask = motion.apply(cv2.GaussianBlur(gray, (5, 5), 0))
-        moving = mask > 0
-        share = moving.mean()
-        if i >= 2 and 0.001 < share < 0.4:
-            cols = moving.sum(axis=0).astype(np.float64)
-            found["motion"].append(float((cols * (np.arange(width) + 0.5)).sum() / cols.sum() / width))
-        else:
-            found["motion"].append(None)
-
-        found["saliency"].append(spectral_residual(gray))
-        progress(min(0.99, n / expected))
-
-    # One method for the whole clip, so the frame does not jump between what different detectors see.
-    method = "center"
-    for m in ("face", "person", "motion", "saliency"):
-        hits = sum(1 for u in found[m] if u is not None)
-        if n and hits / n >= (0.25 if m in ("face", "person") else 0.4):
-            method = m
-            break
-    samples = [{"t": round(i / args.fps, 3), "u": (None if method == "center" else found[method][i])} for i in range(n)]
+    n = len(found)
+    path = main_person(found, args.fps)
+    seen = [i for i, b in enumerate(path) if b is not None]
+    at = [None] * n
+    for i in seen:
+        left, top, right, bottom, _ = path[i]
+        # Upright, the head and chest matter more than the feet.
+        at[i] = (left + right) / 2 if args.axis == "x" else top + 0.4 * (bottom - top)
+    alone = [range(0, n)] if not seen else [range(0, seen[0]), range(seen[-1] + 1, n)]
+    for part in alone:
+        if len(part) and (not seen or len(part) >= SCENE_AFTER_S * args.fps):
+            view = best_view([maps[i] for i in part], args.axis, args.window)
+            for i in part:
+                at[i] = view
     progress(1.0)
-    emit({"method": method, "fps": args.fps, "samples": samples})
-
-
-def best(boxes, width, last, key):
-    if len(boxes) == 0:
-        return None
-    prev = last[key]
-
-    def score(b):
-        x, _, w, h = b
-        u = (x + w / 2) / width
-        return w * h * (1.0 - (0.5 * abs(u - prev) if prev is not None else 0.0))
-
-    x, _, w, _ = max(boxes, key=score)
-    last[key] = (x + w / 2) / width
-    return float(last[key])
+    emit({"method": "person" if seen else "scene", "fps": args.fps,
+          "samples": [{"at": None if a is None else round(a, 4), "seen": path[i] is not None} for i, a in enumerate(at)]})
 
 
 # --- matte ------------------------------------------------------------------------------------
@@ -265,30 +356,7 @@ RVM_URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0
 RVM_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 
 
-def rvm_model(path, model_dir):
-    """The model file: the configured one, or the release file downloaded once into model_dir and checked."""
-    import hashlib
-    import os
-    import urllib.request
-    if path:
-        return path
-    folder = os.path.join(model_dir or os.path.join(os.path.expanduser("~"), ".cache", "clapchat"), "rvm")
-    target = os.path.join(folder, "rvm_mobilenetv3_fp32.onnx")
-    if os.path.exists(target):
-        return target
-    os.makedirs(folder, exist_ok=True)
-    tmp = target + ".part"
-    urllib.request.urlretrieve(RVM_URL, tmp)
-    with open(tmp, "rb") as f:
-        digest = hashlib.sha256(f.read()).hexdigest()
-    if digest != RVM_SHA256:
-        os.remove(tmp)
-        raise SystemExit("The background removal model did not download correctly")
-    os.replace(tmp, target)
-    return target
-
-
-def rvm_session(model, device, threads):
+def onnx_session(model, device, threads):
     import onnxruntime as ort
     opts = ort.SessionOptions()
     if threads:
@@ -310,7 +378,7 @@ def cmd_matte(args):
     import cv2
     import numpy as np
     w, h = args.width, args.height
-    session = rvm_session(rvm_model(args.model, args.model_dir), args.device, args.threads)
+    session = onnx_session(model_file(args.model, args.model_dir, "rvm", RVM_URL, RVM_SHA256), args.device, args.threads)
     # The network works on a copy about 450 px across and refines the edges at full size (RVM's guidance: 0.25 at 1080p).
     ratio = np.array([min(1.0, 448.0 / max(w, h))], dtype=np.float32)
     rec = [np.zeros((1, 1, 1, 1), dtype=np.float32)] * 4
@@ -678,9 +746,15 @@ def main():
     k.add_argument("--video", required=True)
     k.add_argument("--start", type=float, required=True)
     k.add_argument("--end", type=float, required=True)
-    k.add_argument("--width", type=int, required=True, help="display width of the source")
-    k.add_argument("--height", type=int, required=True, help="display height of the source")
-    k.add_argument("--fps", type=float, default=4.0)
+    k.add_argument("--width", type=int, required=True, help="display width of the source, or of its crop")
+    k.add_argument("--height", type=int, required=True, help="display height of the source, or of its crop")
+    k.add_argument("--crop", type=float, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"), help="the part of the picture used, in fractions")
+    k.add_argument("--axis", choices=["x", "y"], default="x", help="the way the view can move")
+    k.add_argument("--window", type=float, required=True, help="share of the picture the view shows along the axis")
+    k.add_argument("--fps", type=float, default=8.0)
+    k.add_argument("--model")
+    k.add_argument("--model-dir")
+    k.add_argument("--threads", type=int, default=0)
     k.add_argument("--ffmpeg", default="ffmpeg")
     m = sub.add_parser("matte")
     m.add_argument("--video", required=True)

@@ -382,14 +382,14 @@ object ProjectDiff {
         if (!any) out += Change.Other(id, "keyframes")
     }
 
-    /** A reframe sets the scale and a horizontal path in one go: one change, not two. */
+    /** A reframe sets the scale and a path along one axis in one go: one change, not two. */
     private fun foldReframe(id: String, out: MutableList<Change>, from: Int, hints: DiffHints, keys: List<KeyframeTrack>) {
         val mine = out.subList(from, out.size)
-        val path = mine.firstOrNull { it is Change.KeyframesChanged && it.property == AnimatedProperty.X } ?: return
+        val path = mine.firstOrNull { it is Change.KeyframesChanged && (it.property == AnimatedProperty.X || it.property == AnimatedProperty.Y) } ?: return
         val scaled = mine.any { it is Change.Placed }
         val xKeys = keys.firstOrNull { it.property == AnimatedProperty.X }?.keyframes?.size ?: 0
         if (hints.tool != ToolKind.Reframe && !(scaled && xKeys >= 3)) return
-        mine.remove(path)
+        if (hints.tool == ToolKind.Reframe) mine.removeAll { it is Change.KeyframesChanged } else mine.remove(path)
         mine.removeAll { it is Change.Placed }
         mine += Change.Reframed(id)
     }

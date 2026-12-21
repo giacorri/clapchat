@@ -26,6 +26,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -303,38 +304,117 @@ class ToolsTest {
         assertTrue("English" in res.summary, res.summary)
     }
 
-    @Test fun CC_AI_05_reframeFollowsAMovingSubject() = withServer {
-        needAi()
-        val f = dir.resolve("blob.mp4")
-        // A bright disc crossing a dark 16:9 frame from left (x=40) to right (x=600) in 6 s.
-        ffmpeg("-f", "lavfi", "-i", "color=c=0x202020:size=640x360:rate=30:duration=6",
-            "-vf", "geq=lum='if(lt(hypot(X-(40+560*T/6),Y-180),30),235,32)':cb=128:cr=128",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", f.toString())
-        val src = upload(f, "a")
-        val p = api.save(project(src, format = AspectFormat.Portrait))
-        val clip = TimelineOps.clips(p)[0]
-        val res = run(p.id, ToolRequest(ToolKind.Reframe))
-        val keys = res.reframe.getValue(clip.id)
-        assertEquals(1.0, res.reframeScale)
-        // 640x360 covering 1080x1920 shows 3.16 frame widths: x may go 1.08 either side of the centre.
-        val r = 640.0 * (1920.0 / 360) / 1080
-        assertTrue(keys.all { abs(it.value - 0.5) <= (r - 1) / 2 + 1e-9 })
-        assertEquals(0L, keys.first().atUs)
-        assertEquals(clip.durationUs, keys.last().atUs)
-        assertTrue(keys.size >= 10, "${keys.size} keyframes")
-        assertTrue(keys.first().value > 0.5 + 0.5 * (r - 1) / 2, "start ${keys.first().value}")
-        assertTrue(keys.last().value < 0.5 - 0.5 * (r - 1) / 2, "end ${keys.last().value}")
-        assertTrue(keys.zipWithNext().all { (a, b) -> b.value <= a.value + 0.02 }, "the frame moves right with the disc: $keys")
-        val mid = keys.minBy { abs(it.atUs - 3_000_000) }
-        // At 3 s the disc is at the centre of the source: the frame is centred too.
-        assertTrue(abs(mid.value - 0.5) < 0.2, "middle ${mid.value}")
+    /**
+     * The portrait in the test resources (the man stands 0.08 right of its middle), [share] of the picture high, going from [from] to [to] (centre, in fractions of
+     * the picture) across a plain wall in [seconds], with a bright disc swinging the other way that must not be followed.
+     */
+    private fun walkingPerson(name: String, size: String, from: Double, to: Double, seconds: Int, share: Double = 0.5, axis: String = "x"): Path {
+        val still = dirFor(name).resolve("walker.jpg").also { Files.copy(assertNotNull(javaClass.getResourceAsStream("/person.jpg")), it, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        val f = still.resolveSibling(name)
+        val h = size.substringAfter('x').toInt()
+        val along = "($from+($to-$from)*t/$seconds)"
+        val place = if (axis == "x") "x='W*$along-w/2':y='H-h'" else "x='(W-w)/2':y='H*$along-h/2'"
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x8090A0:size=$size:rate=30:duration=$seconds", "-loop", "1", "-t", "$seconds", "-i", still.toString(),
+            "-f", "lavfi", "-i", "color=c=white:size=40x40:rate=30:duration=$seconds",
+            "-filter_complex", "[1]scale=-2:${(h * share).toInt()}[p];[0][2]overlay=x='(W-w)*(0.5-0.5*cos(6*t))':y=10[b];[b][p]overlay=$place",
+            "-frames:v", "${seconds * 30}", "-c:v", "libx264", "-pix_fmt", "yuv420p", f.toString())
+        return f
     }
 
-    @Test fun CC_AI_05_reframeNeedsAVerticalProject() = withServer {
+    private var made: Path? = null
+    private fun dirFor(name: String): Path = made ?: Files.createTempDirectory("clapchat-$name").also { made = it }
+    @kotlin.test.AfterTest fun dropMade() { made?.toFile()?.deleteRecursively() }
+
+    @Test fun CC_AI_05_aThreeFourClipInAVerticalProjectFollowsThePerson() = withServer {
         needAi()
-        val src = upload(testClip(dir, "in.mp4", 1), "a")
-        val p = api.save(project(src, format = AspectFormat.Landscape))
-        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reframe)) }.status)
+        val src = upload(walkingPerson("walk.mp4", "720x960", 0.2, 0.64, 5), "a")
+        val p = api.save(project(src))
+        val clip = TimelineOps.clips(p)[0]
+        val res = run(p.id, ToolRequest(ToolKind.Reframe, clip.id))
+        val keys = res.reframe.getValue(clip.id)
+        val limit = (4.0 / 3 - 1) / 2
+        assertTrue(keys.all { abs(it.value - 0.5) <= limit + 1e-9 })
+        assertTrue(keys.first().value > 0.5 + 0.6 * limit && keys.last().value < 0.5 - 0.6 * limit, "from left to right: $keys")
+        assertTrue(keys.zipWithNext().all { (a, b) -> b.value <= a.value + 0.005 }, "one way, whatever the disc does: $keys")
+        assertEquals("Follows the person in 1 clip", res.summary)
+        assertTrue(res.reframeY.isEmpty() && res.skipped.isEmpty())
+    }
+
+    @Test fun CC_AI_05_withNobodyInViewTheFrameHoldsStillWhateverMoves() = withServer {
+        needAi()
+        val f = dir.resolve("disc.mp4")
+        ffmpeg("-f", "lavfi", "-i", "color=c=0x8090A0:size=720x960:rate=30:duration=4", "-f", "lavfi", "-i", "color=c=white:size=60x60:rate=30:duration=4",
+            "-filter_complex", "[0][1]overlay=x='(W-w)*t/4':y=H/2", "-c:v", "libx264", "-pix_fmt", "yuv420p", f.toString())
+        val p = api.save(project(upload(f, "a")))
+        val res = run(p.id, ToolRequest(ToolKind.Reframe))
+        assertEquals(1, res.reframe.values.single().size, "one position, no movement")
+        assertContains(res.summary, "held still")
+    }
+
+    @Test fun CC_AI_05_aClipTallerThanTheFrameMovesUpAndDown() = withServer {
+        needAi()
+        val src = upload(walkingPerson("climb.mp4", "540x960", 0.3, 0.7, 4, share = 0.35, axis = "y"), "a")
+        val p = api.save(project(src, format = AspectFormat.Square))
+        val res = run(p.id, ToolRequest(ToolKind.Reframe))
+        val keys = res.reframeY.values.single()
+        assertTrue(res.reframe.isEmpty())
+        assertTrue(keys.first().value > keys.last().value + 0.2, "$keys")
+    }
+
+    @Test fun CC_AI_05_aClipThatFitsIsSkippedWithAMessageNotAnError() = withServer {
+        needAi()
+        val src = upload(testClip(dir, "in.mp4", 1, "576x1024"), "a")
+        val p = api.save(project(src))
+        val id = TimelineOps.clips(p)[0].id
+        val res = run(p.id, ToolRequest(ToolKind.Reframe, id))
+        assertEquals("Nothing to reframe: this clip already fits the 9:16 frame", res.summary)
+        assertEquals(mapOf(id to "already fits the 9:16 frame"), res.skipped)
+        assertEquals(p, TimelineOps.applyTool(p, ToolRequest(ToolKind.Reframe, id), res))
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reframe, clipIds = listOf("nope"))) }.status)
+    }
+
+    @Test fun CC_AI_05_theAgentReframesAListOfClipsOverMcpAsOneEdit() = withServer {
+        needAi()
+        val wide = upload(walkingPerson("side.mp4", "720x960", 0.75, 0.75, 2), "a")
+        val fits = upload(testClip(dir, "in.mp4", 1, "576x1024"), "b")
+        val p = api.save(project(wide, wide, fits))
+        val ids = TimelineOps.clips(p).map { it.id }
+        suspend fun call(args: String): kotlinx.serialization.json.JsonObject {
+            val msg = Json.parseToJsonElement("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reframe_clips","arguments":{"projectId":"p"$args}}}""").jsonObject
+            return assertNotNull(services.mcp.handle(msg))["result"]!!.jsonObject
+        }
+        val out = call(""","clipIds":["${ids[0]}","${ids[2]}"]""")
+        assertEquals("false", out["isError"]!!.jsonPrimitive.content, out.toString())
+        val said = Json.parseToJsonElement(out["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content).jsonObject
+        assertEquals(listOf(ids[0]), said["reframed"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("already fits the 9:16 frame", said["skipped"]!!.jsonObject[ids[2]]!!.jsonPrimitive.content)
+        val after = api.project("p")
+        assertEquals(p.revision + 1, after.revision, "one edit")
+        val x = TimelineOps.clips(after).map { c -> TimelineOps.transformAt(c.transform, c.keyframes, 0).x }
+        assertTrue(x[0] < 0.4, "the person on the right comes to the middle: $x")
+        assertEquals(listOf(0.5, 0.5), x.drop(1), "the clips not asked for stay")
+        assertEquals("true", call("")["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun CC_AI_05_clipsEditedWhileTheyAreLookedAtAreLeftAlone() = withServer {
+        needAi()
+        val wide = upload(walkingPerson("side.mp4", "720x960", 0.75, 0.75, 2), "a")
+        val p = api.save(project(wide, wide, wide))
+        val (kept, trimmed, deleted) = TimelineOps.clips(p).map { it.id }
+        val msg = Json.parseToJsonElement("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reframe_clips","arguments":{"projectId":"p","clipIds":["$kept","$trimmed","$deleted"]}}}""").jsonObject
+        val out = kotlinx.coroutines.coroutineScope {
+            // Undispatched: the tool has read the project before the edit below lands.
+            val call = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { services.mcp.handle(msg) }
+            services.store.updateProject("p") { TimelineOps.delete(TimelineOps.trimClip(it, trimmed, 500_000, 1_500_000), deleted) }
+            assertNotNull(call.await())["result"]!!.jsonObject
+        }
+        val said = Json.parseToJsonElement(out["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content).jsonObject
+        assertEquals(listOf(kept), said["reframed"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(setOf(trimmed, deleted), said["skipped"]!!.jsonObject.keys)
+        val after = TimelineOps.clips(api.project("p"))
+        assertEquals(listOf(kept, trimmed), after.map { it.id })
+        assertTrue(after[0].keyframes.isNotEmpty() && after[1].keyframes.isEmpty())
+        assertEquals(500_000, after[1].sourceInUs, "the edit made meanwhile stays")
     }
 
     // --- service ---------------------------------------------------------------------------------

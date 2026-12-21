@@ -226,6 +226,15 @@ class TimelineOpsTest {
         assertEquals(1080 to 1920, AspectFormat.Portrait.size(1080))
         assertEquals(1920 to 1080, AspectFormat.Landscape.size(1080))
         assertEquals(1080 to 1080, AspectFormat.Square.size(1080))
+        assertEquals(1080 to 1440, AspectFormat.ThreeFour.size(1080))
+    }
+
+    @Test fun CC_CANVAS_01_schemaEightDocumentsKeepTheirFormatAndThreeFourRoundTrips() {
+        val v8 = ProjectJson.encode(withTwo()).replace("\"schema\":${Project.SCHEMA}", "\"schema\":8")
+        assertEquals(AspectFormat.Portrait, ProjectJson.decode(v8).format)
+        val p = TimelineOps.setFormat(withTwo(), AspectFormat.ThreeFour)
+        assertTrue("\"format\":\"3:4\"" in ProjectJson.encode(p))
+        assertEquals(p, ProjectJson.decode(ProjectJson.encode(p)))
     }
 
     @Test fun CC_AI_11_insertClipPutsAStretchOfAFileAtItsPlace() {

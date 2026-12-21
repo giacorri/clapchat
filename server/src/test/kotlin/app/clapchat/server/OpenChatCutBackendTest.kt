@@ -6,6 +6,7 @@ import app.clapchat.server.backend.RenderAsset
 import app.clapchat.server.backend.RenderRequest
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
@@ -106,6 +107,12 @@ class OpenChatCutBackendTest {
         val types = fake.adds.map { it["type"]?.jsonPrimitive?.contentOrNull }
         assertEquals(2, types.count { it == "video" }, "$types")
         assertTrue(types.none { it == "text" || it == "image" }, "$types")
+    }
+
+    @Test fun CC_CANVAS_01_aThreeFourProjectRendersOnAThreeFourCanvas() = runBlocking {
+        val a = phoneClip("c1")
+        backend.render(request(TimelineOps.setFormat(project(a), AspectFormat.ThreeFour), a)) { }
+        assertEquals(listOf("3:4"), fake.ratios)
     }
 
     @Test fun CC_OVER_03_eachTextReachesOpenChatCutWithItsOwnFontOutlineAndBox() = runBlocking {
@@ -286,6 +293,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     var endlessRender = false
     val cancelledRenders = java.util.Collections.synchronizedList(mutableListOf<String>())
     val adds = mutableListOf<JsonObject>()
+    val ratios = mutableListOf<String>()
     val updates = mutableListOf<JsonObject>()
     var imports = 0; private set
     var discards = 0; private set
@@ -357,7 +365,8 @@ class FakeOpenChatCut(private val mediaDir: Path) {
                     put("assets", buildJsonArray { (committed + drafted).forEach { add(buildJsonObject { put("id", it.id); put("name", it.name); put("durationInFrames", it.frames); put("offline", false) }) } })
                 })
             }
-            "clear_timeline", "set_aspect_ratio" -> buildJsonObject { put("ok", true) }
+            "clear_timeline" -> buildJsonObject { put("ok", true) }
+            "set_aspect_ratio" -> { ratios += a["ratio"]!!.jsonPrimitive.content; buildJsonObject { put("ok", true) } }
             "edit_track" -> buildJsonObject {
                 if (a["action"]?.jsonPrimitive?.content == "create") {
                     val type = Json.parseToJsonElement(a["json"]!!.jsonPrimitive.content).jsonObject["trackType"]!!.jsonPrimitive.content

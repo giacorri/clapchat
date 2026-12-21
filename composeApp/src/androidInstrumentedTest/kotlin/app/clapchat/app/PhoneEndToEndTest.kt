@@ -1,5 +1,9 @@
 package app.clapchat.app
 
+import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.api.ToolRequest
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
@@ -69,6 +73,59 @@ class PhoneEndToEndTest {
             galleryUri = saved.uri
             val size = target.contentResolver.openFileDescriptor(Uri.parse(saved.uri), "r")!!.use { it.statSize }
             assertTrue(size > 10_000, "the saved video is $size bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
+            app.deleteProject(project.id)
+            file.delete()
+            scenario.close()
+        }
+    }
+
+    /** Reframe asked from the phone comes back as one undoable edit, and a 3:4 project exports at 3:4. */
+    @Test fun CC_AI_05_CC_CANVAS_01_reframeAndThreeFourFromThePhone() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+        val file = File(target.cacheDir, "e2e-clip.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("e2e-clip.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+        val media = LocalMedia(Uri.fromFile(file).toString(), "e2e-clip.mp4", "video/mp4", file.length(), MediaKind.Video, 3_000_000, 320, 568, true)
+        val project = app.newProject("Reframe ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        try {
+            editor.addMedia(listOf(media), null)
+            val assetId = editor.project.assets.single().id
+            waitFor(120_000, "upload") { platform.uploads.value[assetId]?.done == true }
+            val clipId = TimelineOps.clips(editor.project).single().id
+            fun reframe(): String {
+                editor.clearNotice()
+                editor.runTool(ToolRequest(ToolKind.Reframe, clipId = clipId))
+                waitFor(120_000, "reframe") { editor.state.value.let { it.tool == null && it.notice != null } }
+                return editor.state.value.notice!!
+            }
+            // The clip is 9:16: in a 9:16 project there is nothing to do, in a 3:4 one it can move up and down.
+            assertEquals("Nothing to reframe: this clip already fits the 9:16 frame", reframe())
+            editor.edit { TimelineOps.setFormat(it, AspectFormat.ThreeFour) }
+            reframe()
+            assertEquals(listOf(AnimatedProperty.Y), TimelineOps.clips(editor.project).single().keyframes.map { it.property })
+            editor.undo()
+            assertTrue(TimelineOps.clips(editor.project).single().keyframes.isEmpty(), "undo takes the framing away")
+            editor.redo()
+
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val r = android.media.MediaMetadataRetriever()
+            r.setDataSource(target, Uri.parse(saved.uri))
+            val size = listOf(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).map { r.extractMetadata(it) }
+            r.release()
+            assertEquals(listOf("1080", "1440"), size)
         } finally {
             editor.close()
             galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }

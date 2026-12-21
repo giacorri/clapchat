@@ -122,9 +122,9 @@ faster-whisper and OpenCV, which also holds a picked subject still), `ToolMath` 
 `POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects`, `list_media` and point
 edits (`split_at`, `insert_clip`, `replace_clip`, `move_clip`, `trim_clip`, `set_clip_length`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
 `update_text`, `list_stickers`, `add_sticker`, `update_sticker`, `add_effect`, `update_effect`, `delete_item`,
-`set_format`, `extract_audio`, `stabilize_clip`, `remove_background`; the last two wait for the server's job and then
-apply its file). Edits bump the revision exactly like the app's saves; one that names an item that is gone is an
-error, not a silent no-op. This is the
+`set_format`, `extract_audio`, `stabilize_clip`, `remove_background`, `reframe_clips`; the last three wait for the
+server's job and then apply its result). Edits bump the revision exactly like the app's saves; one that names an item
+that is gone is an error, not a silent no-op. This is the
 API the in-app agent chat (0.2) will use.
 
 ## API

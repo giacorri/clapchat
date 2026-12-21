@@ -177,6 +177,13 @@ class EditorFeaturesTest {
         assertEquals(AspectFormat.Square, project.format)
     }
 
+    @Test fun CC_CANVAS_01_formatPanelSwitchesTheProjectToThreeFour() = with(editor()) {
+        tool("Format")
+        rule.onNodeWithText("Portrait").performClick()
+        keep()
+        assertEquals(AspectFormat.ThreeFour, project.format)
+    }
+
     @Test fun CC_CANVAS_01_cancellingThePanelPutsTheFormatBack() = with(editor()) {
         tool("Format")
         rule.onNodeWithText("Wide").performClick()

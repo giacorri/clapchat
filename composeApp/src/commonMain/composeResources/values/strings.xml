@@ -108,6 +108,7 @@
     <string name="transition_length">Length</string>
     <string name="format_title">Format</string>
     <string name="format_portrait">Vertical</string>
+    <string name="format_three_four">Portrait</string>
     <string name="format_landscape">Wide</string>
     <string name="format_square">Square</string>
     <string name="default_text">Your text</string>

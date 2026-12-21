@@ -283,11 +283,12 @@ private fun TransitionSheet(model: EditorModel, c: Clip) {
 @Composable
 private fun FormatSheet(current: AspectFormat, onPick: (AspectFormat) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        listOf(AspectFormat.Portrait to Res.string.format_portrait, AspectFormat.Landscape to Res.string.format_landscape, AspectFormat.Square to Res.string.format_square)
+        listOf(AspectFormat.Portrait to Res.string.format_portrait, AspectFormat.ThreeFour to Res.string.format_three_four,
+            AspectFormat.Square to Res.string.format_square, AspectFormat.Landscape to Res.string.format_landscape)
             .forEach { (f, label) ->
                 val selected = f == current
-                PressScale({ onPick(f) }) { m ->
-                    Column(m.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                PressScale({ onPick(f) }, Modifier.weight(1f)) { m ->
+                    Column(m.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val w by animateFloatAsState(if (f.ratioWidth >= f.ratioHeight) 64f else 64f * f.ratioWidth / f.ratioHeight, Motion.bouncy(), label = "fw")
                         val h by animateFloatAsState(if (f.ratioHeight >= f.ratioWidth) 64f else 64f * f.ratioHeight / f.ratioWidth, Motion.bouncy(), label = "fh")
                         Box(Modifier.size(72.dp), contentAlignment = Alignment.Center) {

@@ -4,7 +4,7 @@
 Pair with a server (QR or URL + token) · projects list · import from gallery with background upload ·
 vertical preview from server proxies · timeline: reorder, trim, split, delete, duplicate · speed, volume,
 mute · one text layer · one music track · transitions between clips (cut, crossfade, slide, zoom) ·
-9:16 / 16:9 / 1:1 · undo/redo · server export 1080p, download to gallery.
+9:16 / 3:4 / 1:1 / 16:9 · undo/redo · server export 1080p, download to gallery.
 
 ## Core: talk to the agent that edits for you
 A first-class part of the app, not an add-on: a chat (typed or spoken) with an AI agent that edits the

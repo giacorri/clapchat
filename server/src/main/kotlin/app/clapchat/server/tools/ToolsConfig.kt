@@ -39,6 +39,8 @@ data class ToolsConfig(
     val fixMaxSeconds: Double = 60.0,
     /** Robust Video Matting ONNX model for Remove background; null downloads rvm_mobilenetv3_fp32.onnx into the models folder. */
     val matteModel: String? = null,
+    /** YOLOX-tiny ONNX file for Reframe; null downloads it once, like the matting model. */
+    val personModel: String? = null,
     /** "auto" (the platform's accelerator when onnxruntime has one, else the CPU) or "cpu" for Remove background. */
     val matteDevice: String = "auto",
     /** A stabilized or background-free file no clip has used for this long is deleted; the same fix is then made again. */
@@ -68,6 +70,7 @@ data class ToolsConfig(
                 stabilizeFfmpeg = get("STABILIZE_FFMPEG"),
                 fixMaxSeconds = get("FIX_MAX_SECONDS")?.toDouble() ?: d.fixMaxSeconds,
                 matteModel = get("MATTE_MODEL"),
+                personModel = get("PERSON_MODEL"),
                 matteDevice = get("MATTE_DEVICE") ?: d.matteDevice,
                 fixKeepHours = get("FIX_KEEP_HOURS")?.toDouble() ?: d.fixKeepHours,
             )

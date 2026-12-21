@@ -235,6 +235,8 @@ data class ToolRequest(
     val tool: ToolKind,
     /** The clip to work on (or the overlay, for picture fixes); null for whole-project tools (captions over every clip). */
     val clipId: String? = null,
+    /** Several clips in one go, for [ToolKind.Reframe]; empty means [clipId], or every clip when that is null too. */
+    val clipIds: List<String> = emptyList(),
     /** Timeline time for freeze frames. */
     val atUs: Long? = null,
     /** Slow-motion factor (2 or 4), or silence threshold in dB for [ToolKind.CutSilences]. */
@@ -280,6 +282,10 @@ data class ToolResult(
     val captions: List<Caption> = emptyList(),
     /** Horizontal path of the frame per clip id, item-local times (automatic reframe). */
     val reframe: Map<String, List<Keyframe>> = emptyMap(),
+    /** The same for clips taller than the frame, which can only move up and down. */
+    val reframeY: Map<String, List<Keyframe>> = emptyMap(),
+    /** Clips asked for but left as they were, with the reason in plain words. */
+    val skipped: Map<String, String> = emptyMap(),
     /** Scale that makes the reframed clip fill the frame (1 = fill as is). */
     val reframeScale: Double = 1.0,
     /** One line for the user, e.g. "Removed 14 s of silence in 9 places". */

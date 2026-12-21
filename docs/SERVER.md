@@ -44,6 +44,7 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `CLAPCHAT_STABILIZE_FFMPEG` | `CLAPCHAT_FFMPEG` | An ffmpeg built with `libvidstab`, when the main one lacks it (Homebrew: `ffmpeg-full`) |
 | `CLAPCHAT_FIX_MAX_SECONDS` | `60` | Longest clip window that can be stabilized or cut out (a transparent cut-out: at most 30 s) |
 | `CLAPCHAT_MATTE_MODEL` | downloaded | Robust Video Matting ONNX file for Remove background; by default fetched once into `<models>/rvm` and checked by SHA-256 |
+| `CLAPCHAT_PERSON_MODEL` | downloaded | YOLOX-tiny ONNX file for Reframe; by default fetched once into `<models>/yolox` and checked by SHA-256 |
 | `CLAPCHAT_MATTE_DEVICE` | `auto` | `auto` (CUDA, then Core ML, then CPU, whichever onnxruntime offers), `cuda`, `coreml` or `cpu` |
 | `CLAPCHAT_FIX_KEEP_HOURS` | `24` | How long a stabilized or cut-out file no clip uses is kept before it is deleted |
 | `OPENCHATCUT_URL` | `http://openchatcut:5199` | OpenChatCut as seen from the server |
@@ -82,7 +83,8 @@ assets in the media folder, with proxies like uploads, and the same request made
 - **ffmpeg only, always available**: reverse, flips, freeze frame, clean sound (`afftdn`, plus `arnndn` with
   `CLAPCHAT_RNNOISE_MODEL`), slow motion (`minterpolate`, or RIFE with `CLAPCHAT_RIFE_BIN`), cut silences.
 - **Python helper** (`server/tools/clapchat_ai.py`): captions and filler words with faster-whisper, reframe with
-  OpenCV (faces, then people, then motion, then visual saliency). The server runs `clapchat_ai.py check` at startup
+  [YOLOX-tiny](https://github.com/Megvii-BaseDetection/YOLOX) (Apache-2.0 ONNX, 20 MB, downloaded once into
+  `<models>/yolox`) through onnxruntime, on the clip's preview copy: the main person, else the best still view. The server runs `clapchat_ai.py check` at startup
   and lists in `/api/v1/info` only the tools that work. The Docker image ships it ready; outside Docker run
   `server/tools/setup-venv.sh` and point `CLAPCHAT_PYTHON` at `server/tools/.venv/bin/python`.
 - **Picture fixes** (Stabilize, Remove background): one file per source, window and look, always made from the

@@ -14,10 +14,11 @@ import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolResult
 import app.clapchat.shared.api.ToolState
-import app.clapchat.shared.model.AspectFormat
+import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AssetOrigin
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Crop
 import app.clapchat.shared.model.Keyframe
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
@@ -51,6 +52,7 @@ import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -116,7 +118,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         return ToolKind.entries.filter {
             when (it) {
                 ToolKind.Captions -> s?.whisper == true
-                ToolKind.Reframe -> s?.opencv == true
+                ToolKind.Reframe -> s?.matte == true
                 ToolKind.Stabilize -> vidstab == true
                 ToolKind.RemoveBackground -> s?.matte == true
                 else -> true
@@ -133,7 +135,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         if (needsWhisper || req.tool == ToolKind.Reframe) {
             val s = withTimeoutOrNull(120_000) { aiCheck() }
             if (needsWhisper && s?.whisper != true) throw unavailable("Speech recognition is not installed on the server (faster-whisper). See docs/SERVER.md.")
-            if (req.tool == ToolKind.Reframe && s?.opencv != true) throw unavailable("Subject tracking is not installed on the server (OpenCV). See docs/SERVER.md.")
+            if (req.tool == ToolKind.Reframe && s?.matte != true) throw unavailable("Subject tracking is not installed on the server (OpenCV and onnxruntime). See docs/SERVER.md.")
         }
         if (req.tool in PictureFixes.TOOLS) {
             val fix = req.fix?.normalized() ?: throw badRequest("Say which fix to make")
@@ -206,8 +208,9 @@ class ToolService(private val config: Config, private val store: Store, private 
             ToolKind.CutSilences -> many({ it.record.asset.hasAudio && it.lenUs > 0 }, "No clip with sound to work on")
             ToolKind.Captions -> many({ it.record.asset.hasAudio && !it.clip.muted && it.lenUs > 0 }, "No clip with sound to caption")
             ToolKind.Reframe -> {
-                if (project.format == AspectFormat.Landscape) throw badRequest("Reframe is for vertical and square projects. Change the format first.")
-                many({ it.record.asset.kind == MediaKind.Video && it.record.asset.width > it.record.asset.height }, "Reframe works on horizontal video clips")
+                val ids = req.clipIds.ifEmpty { listOfNotNull(req.clipId) }
+                val wanted = if (ids.isEmpty()) clips else ids.distinct().map { id -> clips.firstOrNull { it.id == id } ?: throw badRequest("No clip with id $id on the timeline") }
+                wanted.map { target(it) }.ifEmpty { throw badRequest("Add a clip first") }
             }
         }
     }
@@ -417,20 +420,55 @@ class ToolService(private val config: Config, private val store: Store, private 
         return ToolResult(captions = captions, summary = "${captions.size} captions${name?.let { " in $it" } ?: ""}")
     }
 
+    /** The size of the part of the picture a clip shows. */
+    private fun shown(t: Target): Pair<Double, Double> = (t.clip.crop ?: Crop()).let { t.record.asset.width * it.width to t.record.asset.height * it.height }
+
+    /** Why Reframe leaves a clip as it is; null when it can work on it. */
+    private fun keepsFraming(t: Target, project: Project): String? {
+        val a = t.record.asset
+        val (outW, outH) = project.format.size(1080)
+        return when {
+            a.kind != MediaKind.Video -> "a photo, not a video"
+            a.width <= 0 || a.height <= 0 -> "its size is unknown"
+            t.clip.blurFill > 0 -> "shows its whole picture over a blurred background"
+            t.clip.transform.rotation != 0.0 || t.clip.keyframes.any { it.property == AnimatedProperty.Rotation } -> "is turned"
+            shown(t).let { (w, h) -> ToolMath.room(w, h, outW, outH).axis } == null -> "already fits the ${project.format.label} frame"
+            else -> null
+        }
+    }
+
     private suspend fun reframe(project: Project, targets: List<Target>, r: Reporter): ToolResult {
         val (outW, outH) = project.format.size(1080)
-        val paths = LinkedHashMap<String, List<Keyframe>>()
-        targets.forEachIndexed { i, t ->
-            val a = t.record.asset
-            val track = ai.track(store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, a.width, a.height, TRACK_FPS,
-                r.step(i.toDouble() / targets.size, (i + 1.0) / targets.size, "Following the subject"))
-            val keys = ToolMath.reframe(track.samples.map { it.u }, track.fps, a.width, a.height, outW, outH, t.clip.speed, t.clip.durationUs)
-            if (keys.isNotEmpty()) paths[t.clip.id] = keys
+        val skipped = LinkedHashMap<String, String>()
+        val todo = targets.filter { t -> keepsFraming(t, project)?.also { skipped[t.clip.id] = it } == null }
+        val wide = LinkedHashMap<String, List<Keyframe>>()
+        val tall = LinkedHashMap<String, List<Keyframe>>()
+        var people = 0
+        todo.forEachIndexed { i, t ->
+            val (w, h) = shown(t)
+            val room = ToolMath.room(w, h, outW, outH)
+            // The preview copy has the same timing, is larger than what the detector looks at, and decodes many times faster.
+            val proxy = store.assetCache(t.record.asset.id).resolve("proxy.mp4")
+            val track = ai.track(if (proxy.exists()) proxy else store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, w.roundToInt(), h.roundToInt(), t.clip.crop,
+                room.axis!!, 1 / room.zoom, TRACK_FPS, r.step(i.toDouble() / todo.size, (i + 1.0) / todo.size, "Following the person"))
+            val keys = ToolMath.reframe(track.samples, track.fps, room.zoom, t.clip.speed, t.clip.durationUs)
+            if (keys.isEmpty()) { skipped[t.clip.id] = "has no picture to follow"; return@forEachIndexed }
+            (if (room.axis == "x") wide else tall)[t.clip.id] = keys
+            if (track.method == "person") people++
             log.info("Reframe clip {}: {} samples by {}, {} keyframes", t.clip.id, track.samples.size, track.method, keys.size)
         }
-        if (paths.isEmpty()) throw ToolException("These clips already fill the frame")
-        return ToolResult(reframe = paths, reframeScale = 1.0,
-            summary = "Follows the subject in ${paths.size} ${if (paths.size == 1) "clip" else "clips"}")
+        val done = wide.size + tall.size
+        fun clips(n: Int) = "$n ${if (n == 1) "clip" else "clips"}"
+        val summary = when {
+            done == 0 && targets.size == 1 -> "Nothing to reframe: this clip ${skipped.values.single().let { if (it.startsWith("a photo")) "is $it" else it }}"
+            done == 0 -> "Nothing to reframe in these ${clips(targets.size)}"
+            else -> listOfNotNull(
+                people.takeIf { it > 0 }?.let { "Follows the person in ${clips(it)}" },
+                (done - people).takeIf { it > 0 }?.let { if (people > 0) "holds still in $it with nobody in view" else "Nobody in view: ${clips(it)} held still on the best view" },
+                skipped.size.takeIf { it > 0 }?.let { "$it left as they were" },
+            ).joinToString(", ")
+        }
+        return ToolResult(reframe = wide, reframeY = tall, skipped = skipped, reframeScale = 1.0, summary = summary)
     }
 
     private suspend fun fix(project: Project, req: ToolRequest, work: Path, r: Reporter): ToolResult {
@@ -562,7 +600,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         const val DEFAULT_SILENCE_DB = -32.0
         const val MIN_SILENCE_S = 0.4
         const val SILENCE_PAD_S = 0.12
-        const val TRACK_FPS = 4.0
+        const val TRACK_FPS = 8.0
         /** A transparent cut-out is ProRes 4444, about 19 MB a second at 1080p: kept shorter than other fixes. */
         const val CLEAR_MAX_SECONDS = 30.0
         /** Longest side of a cut-out; larger sources are cut out at this size. */

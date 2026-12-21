@@ -1,7 +1,7 @@
 # Python side of the server tools (clapchat_ai.py): speech recognition and subject tracking.
 faster-whisper==1.2.1
-# 4.x: OpenCV 5 dropped the Haar face and HOG person detectors the tracker uses.
 opencv-python-headless==4.14.0.94
 numpy==2.5.5
-# Remove background runs the Robust Video Matting ONNX model (GPL-3.0, downloaded on first use).
+# Remove background runs the Robust Video Matting ONNX model (GPL-3.0), Reframe the YOLOX-tiny one (Apache-2.0); both
+# are downloaded on first use.
 onnxruntime==1.32.0

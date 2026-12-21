@@ -124,6 +124,28 @@ class ServerTest {
         assertEquals(HttpStatusCode.OK, client.get("/health").status)
     }
 
+    /** Phones store a photo lying down with a turn in its EXIF; the picture is as tall as it is shown. */
+    @Test fun CC_CANVAS_01_aTurnedPhotoHasTheSizeItIsShownAt() {
+        val dir = Files.createTempDirectory("clapchat-exif")
+        try {
+            val flat = dir.resolve("flat.jpg")
+            ProcessBuilder("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:size=400x300", "-frames:v", "1", flat.toString()).inheritIO().start().waitFor()
+            val jpeg = flat.readBytes()
+            // Orientation 6: a quarter turn clockwise, as an APP1 segment right after the start marker.
+            val tiff = byteArrayOf(0x49, 0x49, 0x2A, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0)
+            val body = "Exif".toByteArray() + byteArrayOf(0, 0) + tiff
+            val turned = dir.resolve("turned.jpg")
+            turned.writeBytes(jpeg.copyOfRange(0, 2) + byteArrayOf(0xFF.toByte(), 0xE1.toByte(), 0, (body.size + 2).toByte()) + body + jpeg.copyOfRange(2, jpeg.size))
+            val media = Media(Config(dataDir = dir, backend = "none"))
+            runBlocking {
+                assertEquals(400 to 300, media.probe(flat).let { it.width to it.height })
+                assertEquals(300 to 400, media.probe(turned).let { it.width to it.height })
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     /** Media3 opens a proxy stream per playlist item and drops it on every seek; that is not a server error. */
     @Test fun clientClosingAProxyStreamMidwayIsNotAServerError() {
         val dir = Files.createTempDirectory("clapchat-abort")

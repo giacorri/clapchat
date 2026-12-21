@@ -8,6 +8,7 @@ import app.clapchat.shared.model.Item
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TransitionKind
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -40,6 +41,7 @@ import app.clapchat.shared.model.Subject
 import app.clapchat.shared.model.Crop
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.api.ToolResult
 import app.clapchat.shared.api.ToolState
 import kotlinx.serialization.json.buildJsonArray
 
@@ -106,6 +108,21 @@ class TimelineMcp(
             val color = a["color"]?.jsonPrimitive?.contentOrNull
             if (color != null && !PictureFixes.isColor(color)) throw IllegalArgumentException("color must be #RRGGBB")
             fix(a, caller, "remove_background", ToolKind.RemoveBackground) { it.copy(backdrop = backdrop, color = color ?: it.color) }
+        },
+        Tool("reframe_clips", "Frame video clips on the main person in them, for clips wider or taller than the project's format (a 3:4 or 16:9 clip in a 9:16 project): " +
+            "the view follows the person slowly, and holds still on the best view when nobody is there. Replaces the clips' position and zoom; one edit the user can undo. " +
+            "A clip takes a few seconds, so send long lists in groups of about 20. Clips that already fit, photos and turned clips are left as they are. " +
+            "Returns what was done, the clips skipped and why, and the updated timeline.",
+            listOf(project, Param("clipIds", "array", "Clip ids; one or more"))) { a, caller ->
+            val ids = (a["clipIds"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty().distinct()
+            if (ids.isEmpty()) throw IllegalArgumentException("Missing 'clipIds': a list of clip ids from read_timeline")
+            val (result, timeline) = runTool(a, caller, "reframe_clips", ToolRequest(ToolKind.Reframe, clipIds = ids), "reframe clips", ::stillFramed)
+            buildJsonObject {
+                put("summary", result.summary)
+                putJsonArray("reframed") { (result.reframe.keys + result.reframeY.keys).forEach { add(JsonPrimitive(it)) } }
+                putJsonObject("skipped") { result.skipped.forEach { (id, why) -> put(id, why) } }
+                put("timeline", timeline)
+            }
         },
         edit("delete_item", "Delete a clip, text layer, sticker, effect, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
             TimelineOps.delete(p, a.item(p).id)
@@ -290,21 +307,45 @@ class TimelineMcp(
 
     /** Runs a picture fix on the server, waits for it and applies it like the app does: one edit, undoable in the app. */
     private suspend fun fix(a: JsonObject, caller: Caller, name: String, tool: ToolKind, change: (PictureFix) -> PictureFix): JsonElement {
-        val service = jobs ?: throw IllegalArgumentException("This server runs no tools")
         val p = load(a, caller)
         val itemId = a.str("clipId")
         if (TimelineOps.item(p, itemId).let { it !is Clip && it !is app.clapchat.shared.model.OverlayItem }) throw IllegalArgumentException("No clip or overlay with id $itemId")
-        if (tool !in service.available()) throw IllegalArgumentException("This server cannot ${if (tool == ToolKind.Stabilize) "stabilize" else "remove backgrounds"} (see docs/SERVER.md)")
         val req = ToolRequest(tool, clipId = itemId, fix = change(PictureFixes.fixOf(p, itemId)).normalized())
+        return runTool(a, caller, name, req, if (tool == ToolKind.Stabilize) "stabilize" else "remove backgrounds").second
+    }
+
+    /**
+     * Runs a server tool, waits for it and applies its result as one edit, undoable in the app. [what] names it when this
+     * server lacks it; [fit] drops from the result what no longer suits the project, which others may edit meanwhile.
+     */
+    private suspend fun runTool(a: JsonObject, caller: Caller, name: String, req: ToolRequest, what: String,
+        fit: (before: Project, now: Project, ToolResult) -> ToolResult = { _, _, r -> r }): Pair<ToolResult, JsonElement> {
+        val service = jobs ?: throw IllegalArgumentException("This server runs no tools")
+        val p = load(a, caller)
+        if (req.tool !in service.available()) throw IllegalArgumentException("This server cannot $what (see docs/SERVER.md)")
         var job = try { service.start(p, req) } catch (e: ApiFailure) { throw IllegalArgumentException(e.error.message) }
         val end = System.currentTimeMillis() + FIX_WAIT_MS
         while (job.state != ToolState.Done && job.state != ToolState.Failed) {
-            if (System.currentTimeMillis() > end) { service.cancel(job.id); throw IllegalArgumentException("The fix took too long and was stopped") }
+            if (System.currentTimeMillis() > end) { service.cancel(job.id); throw IllegalArgumentException("It took too long and was stopped") }
             kotlinx.coroutines.delay(500)
             job = store.tool(job.id) ?: throw IllegalArgumentException("The job disappeared")
         }
-        val result = job.result ?: throw IllegalArgumentException(job.error?.message ?: "The fix failed")
-        return change(a, caller, name) { TimelineOps.applyTool(it, req, result) }
+        val result = job.result ?: throw IllegalArgumentException(job.error?.message ?: "The tool failed")
+        var applied = result
+        val timeline = change(a, caller, name) { now -> applied = fit(p, now, result); TimelineOps.applyTool(now, req, applied) }
+        return applied to timeline
+    }
+
+    /** Keeps the framing of the clips that still show what was looked at: a path made for other footage would aim at nothing. */
+    private fun stillFramed(before: Project, now: Project, r: ToolResult): ToolResult {
+        fun shown(p: Project, id: String) = TimelineOps.clips(p).firstOrNull { it.id == id }?.let { listOf(p.format, it.assetId, it.sourceInUs, it.sourceOutUs, it.speed, it.crop) }
+        val changed = (r.reframe.keys + r.reframeY.keys).filter { shown(now, it) != shown(before, it) }
+        if (changed.isEmpty()) return r
+        return r.copy(
+            reframe = r.reframe - changed.toSet(), reframeY = r.reframeY - changed.toSet(),
+            skipped = r.skipped + changed.associateWith { if (shown(now, it) == null) "was deleted meanwhile" else "was changed meanwhile; call reframe_clips again" },
+            summary = "${r.summary}; ${changed.size} of these changed meanwhile and left alone",
+        )
     }
 
     /** The one project a chat turn may touch; null for outside clients, which see every project. */
@@ -341,6 +382,7 @@ class TimelineMcp(
                                     t.params.forEach { p ->
                                         putJsonObject(p.name) {
                                             put("type", p.type); put("description", p.description)
+                                            if (p.type == "array") putJsonObject("items") { put("type", "string") }
                                             p.enum?.let { e -> putJsonArray("enum") { e.forEach { add(JsonPrimitive(it)) } } }
                                         }
                                     }

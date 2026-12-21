@@ -241,6 +241,9 @@ class FeaturesTest {
             ToolResult(reframe = mapOf(clip.id to listOf(Keyframe(0, 0.3), Keyframe(1_000_000, 0.7))), reframeScale = 1.0))
         val kf = TimelineOps.clips(reframed).first().keyframes.single { it.property == AnimatedProperty.X }
         assertEquals(2, kf.keyframes.size)
+        // Reframed again for a square frame: the old sideways path goes, or the frame's edges would show.
+        val tall = TimelineOps.applyTool(reframed, ToolRequest(ToolKind.Reframe, clipIds = listOf(clip.id)), ToolResult(reframeY = mapOf(clip.id to listOf(Keyframe(0, 0.4)))))
+        assertEquals(listOf(AnimatedProperty.Y), TimelineOps.clips(tall).first().keyframes.map { it.property })
 
         // An empty result changes nothing.
         assertEquals(p, TimelineOps.applyTool(p, ToolRequest(ToolKind.CutSilences), ToolResult()))
