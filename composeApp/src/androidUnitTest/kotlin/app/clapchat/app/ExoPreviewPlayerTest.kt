@@ -252,6 +252,71 @@ class ExoPreviewPlayerTest {
         after.destroy()
     }
 
+    /**
+     * A hardware decoder lives in another process and keeps asking the app for picture buffers. Once Android freezes the
+     * hidden app those calls fail, and a Qualcomm Codec2 decoder then fills the preview with green and black blocks
+     * (seen on a Redmi Note 10 Pro, Android 16). So no decoder may outlive the screen being shown.
+     */
+    @Test fun aHiddenEditorHoldsNoDecoderAndComesBackPausedAtTheSamePicture() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        runTest {
+            withPlayer { player ->
+                player.followLifecycle(activity.get().lifecycle)
+                player.setTimeline(project, ::source)
+                player.seekTo(2_750_000)
+                player.play()
+                video.changeState(Player.STATE_READY)
+                assertTrue(player.isPlaying.value)
+
+                activity.pause().stop()
+                assertEquals(1, video.stops)
+                assertEquals(1, music.stops)
+                assertEquals(Player.STATE_IDLE, video.player.playbackState)
+                assertFalse(player.isPlaying.value)
+
+                // An edit synced while hidden loads the new clips but no decoder.
+                val prepared = video.prepares.size
+                player.setTimeline(project.copy(tracks = listOf(project.tracks.single().copy(items = project.tracks.single().items.reversed()))), ::source)
+                player.play()
+                assertEquals(prepared, video.prepares.size)
+                assertFalse(video.player.playWhenReady)
+
+                activity.start().resume()
+                assertEquals(Prepare(1, 750, false), video.prepares.last())
+                assertEquals(2_750_000L, player.positionUs.value)
+                assertFalse(player.isPlaying.value)
+            }
+        }
+        activity.pause().stop().destroy()
+    }
+
+    @Test fun aRotationWhilePlayingPlaysOnButLeavingTheAppDoesNot() {
+        for (rotating in listOf(true, false)) {
+            val before = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+            val saved = Bundle()
+            runTest {
+                withPlayer(FakeExoPlayer()) { player ->
+                    player.usePlaybackStateRegistry(before.get().savedStateRegistry)
+                    player.setTimeline(project, ::source)
+                    player.play()
+                    player.onBackground(rotating)
+                    before.pause().stop().saveInstanceState(saved)
+                }
+            }
+            before.destroy()
+            val after = Robolectric.buildActivity(ComponentActivity::class.java).create(saved)
+            val recreated = FakeExoPlayer()
+            runTest {
+                withPlayer(recreated) { player ->
+                    player.usePlaybackStateRegistry(after.get().savedStateRegistry)
+                    player.setTimeline(project, ::source)
+                    assertEquals(rotating, recreated.prepares.single().playWhenReady, "rotating=$rotating")
+                }
+            }
+            after.destroy()
+        }
+    }
+
     private data class Prepare(val index: Int, val positionMs: Long, val playWhenReady: Boolean)
 
     private class FakeExoPlayer {
@@ -267,6 +332,7 @@ class ExoPreviewPlayerTest {
         var parameters = PlaybackParameters.DEFAULT
         var volume = 1f
         val prepares = mutableListOf<Prepare>()
+        var stops = 0
         private var items = 0
         val seeks = mutableListOf<Pair<Int, Long>>()
 
@@ -275,7 +341,7 @@ class ExoPreviewPlayerTest {
                 "addListener" -> listener = args[0] as Player.Listener
                 "setRepeatMode", "release", "setTrackSelectionParameters" -> Unit
                 "getTrackSelectionParameters" -> androidx.media3.common.TrackSelectionParameters.DEFAULT
-                "stop" -> changeState(Player.STATE_IDLE)
+                "stop" -> { stops++; changeState(Player.STATE_IDLE) }
                 "setMediaSources" -> {
                     items = (args[0] as List<*>).size
                     index = 0

@@ -27,6 +27,8 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -122,6 +124,18 @@ class ExoPreviewPlayer internal constructor(
     private var retryDelayMs = FIRST_RETRY_MS
     private var playbackRegistry: SavedStateRegistry? = null
     private var playbackStateKey: String? = null
+    private var lifecycle: Lifecycle? = null
+    private val lifecycleObserver = LifecycleEventObserver { source, event ->
+        when (event) {
+            Lifecycle.Event.ON_STOP -> onBackground(rotating = (source as? android.app.Activity)?.isChangingConfigurations == true)
+            Lifecycle.Event.ON_START -> onForeground()
+            else -> Unit
+        }
+    }
+    /** Stopped while the screen is hidden; the decoders come back when it shows again. */
+    private var inBackground = false
+    /** Stopped for a rotation while playing: the recreated editor plays on. */
+    private var playOnRecreate = false
 
     init {
         video.repeatMode = Player.REPEAT_MODE_OFF
@@ -245,7 +259,7 @@ class ExoPreviewPlayer internal constructor(
             })
             if (entries.isEmpty()) resetRetry()
             seekTo(keep)
-            video.prepare()
+            if (!inBackground) video.prepare()
         } else {
             // Same clips: refresh starts (speed changes them) and the per-clip parameters.
             entries = resolved.map { it.first to it.second }
@@ -261,7 +275,7 @@ class ExoPreviewPlayer internal constructor(
             if (m != null && mSource != null) {
                 music.setMediaSource(sourceFactory().createMediaSource(MediaItem.Builder().setUri(mSource.uri)
                     .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(m.sourceInUs / 1000).setEndPositionMs(m.sourceOutUs / 1000).build()).build()))
-                music.prepare()
+                if (!inBackground) music.prepare()
                 syncMusic(video.isPlaying)
             } else music.clearMediaItems()
         }
@@ -323,6 +337,7 @@ class ExoPreviewPlayer internal constructor(
      * it has drifted audibly.
      */
     private fun syncSounds(play: Boolean, reseek: Boolean = false, checkDrift: Boolean = true) {
+        if (inBackground) return
         val at = _position.value
         for (slot in sounds.values) {
             val s = slot.item
@@ -382,16 +397,51 @@ class ExoPreviewPlayer internal constructor(
         registry.registerSavedStateProvider(key) {
             Bundle().apply {
                 putLong("positionUs", pendingSeekUs ?: timelinePosition())
-                putBoolean("playWhenReady", video.playWhenReady)
+                putBoolean("playWhenReady", video.playWhenReady || playOnRecreate)
             }
         }
     }
 
     override fun play() {
-        if (entries.isEmpty()) return
+        if (entries.isEmpty() || inBackground) return
         video.playWhenReady = true
         _stopped.value = false
         if (video.playbackState == Player.STATE_IDLE && !_reconnecting.value) video.prepare()
+        prepareMusicIfIdle()
+    }
+
+    /**
+     * Follows [lifecycle]: every player lets go of its decoders while the screen is hidden. A hardware decoder runs in
+     * another process and keeps asking this one for picture buffers; once Android freezes the app in the background
+     * those calls fail, and on some Codec2 decoders (Qualcomm on Android 16) the output queue never recovers: the
+     * preview shows green and black blocks until the editor is reopened, or the system kills the app.
+     */
+    fun followLifecycle(lifecycle: Lifecycle) {
+        this.lifecycle?.removeObserver(lifecycleObserver)
+        this.lifecycle = lifecycle
+        lifecycle.addObserver(lifecycleObserver)
+    }
+
+    internal fun onBackground(rotating: Boolean = false) {
+        if (inBackground) return
+        playOnRecreate = rotating && video.playWhenReady
+        pause()
+        resetRetry()
+        inBackground = true
+        // stop() releases the codecs and keeps the playlist and position; prepare() picks up from there.
+        video.stop()
+        music.stop()
+        sounds.values.forEach { it.player.stop(); it.prepared = false }
+    }
+
+    internal fun onForeground() {
+        if (!inBackground) return
+        inBackground = false
+        playOnRecreate = false
+        if (entries.isNotEmpty()) {
+            seekTo(pendingSeekUs ?: _position.value)
+            video.prepare()
+        }
         prepareMusicIfIdle()
     }
 
@@ -452,6 +502,8 @@ class ExoPreviewPlayer internal constructor(
     }
 
     override fun release() {
+        lifecycle?.removeObserver(lifecycleObserver)
+        lifecycle = null
         playbackStateKey?.let { playbackRegistry?.unregisterSavedStateProvider(it) }
         scope.cancel()
         video.release()
