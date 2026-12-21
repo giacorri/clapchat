@@ -26,7 +26,15 @@ import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.Word
 import app.clapchat.shared.model.newId
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.OverlayItem
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
+import app.clapchat.shared.model.StabilizeLevel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -61,6 +69,13 @@ class ToolService(private val config: Config, private val store: Store, private 
     private val checked = CompletableDeferred<AiCheck>()
 
     @Volatile private var aiStatus: AiCheck? = null
+    private val stabilizeFfmpeg = cfg.stabilizeFfmpeg ?: config.ffmpeg
+    private val vidstabChecked = CompletableDeferred<Boolean>()
+    @Volatile private var vidstab: Boolean? = null
+    /** The job being worked on now, to stop it on request. */
+    private var running: Pair<String, Job>? = null
+    private val runningLock = Any()
+    private val unusedFile: Path = config.dataDir.resolve("unused-fixes.json")
 
     init {
         store.tools().filter { it.state == ToolState.Queued || it.state == ToolState.Running }.forEach {
@@ -68,7 +83,27 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
         workRoot.toFile().deleteRecursively()
         scope.launch { ai.check().also { aiStatus = it; checked.complete(it) } }
-        scope.launch { for (id in queue) run(id) }
+        scope.launch {
+            video.hasVidstab(stabilizeFfmpeg).also {
+                vidstab = it; vidstabChecked.complete(it)
+                if (!it) log.info("Stabilize is off: {} has no vid.stab (set CLAPCHAT_STABILIZE_FFMPEG, see docs/SERVER.md)", stabilizeFfmpeg)
+            }
+        }
+        scope.launch {
+            for (id in queue) {
+                val job = scope.launch { run(id) }
+                synchronized(runningLock) { running = id to job }
+                job.join()
+                synchronized(runningLock) { running = null }
+                runCatching { sweepFixes() }.onFailure { log.warn("Could not clear unused fixed files", it) }
+            }
+        }
+        scope.launch {
+            while (true) {
+                delay(SWEEP_EVERY_MS)
+                runCatching { sweepFixes() }.onFailure { log.warn("Could not clear unused fixed files", it) }
+            }
+        }
     }
 
     /** Result of the Python helper's startup check, waiting for it if it is still running. */
@@ -81,6 +116,8 @@ class ToolService(private val config: Config, private val store: Store, private 
             when (it) {
                 ToolKind.Captions -> s?.whisper == true
                 ToolKind.Reframe -> s?.opencv == true
+                ToolKind.Stabilize -> vidstab == true
+                ToolKind.RemoveBackground -> s?.matte == true
                 else -> true
             }
         }
@@ -93,6 +130,13 @@ class ToolService(private val config: Config, private val store: Store, private 
             val s = withTimeoutOrNull(120_000) { aiCheck() }
             if (needsWhisper && s?.whisper != true) throw unavailable("Speech recognition is not installed on the server (faster-whisper). See docs/SERVER.md.")
             if (req.tool == ToolKind.Reframe && s?.opencv != true) throw unavailable("Subject tracking is not installed on the server (OpenCV). See docs/SERVER.md.")
+        }
+        if (req.tool in PictureFixes.TOOLS) {
+            val fix = req.fix?.normalized() ?: throw badRequest("Say which fix to make")
+            if (fix.stabilize != StabilizeLevel.Off && withTimeoutOrNull(30_000) { vidstabChecked.await() } != true)
+                throw unavailable("Stabilize needs an ffmpeg with vid.stab on the server. See docs/SERVER.md.")
+            if (fix.backdrop != Backdrop.Original && withTimeoutOrNull(120_000) { aiCheck() }?.matte != true)
+                throw unavailable("Background removal is not installed on the server (onnxruntime). See docs/SERVER.md.")
         }
         plan(project, req)
         val job = ToolJob(id = newId(), projectId = project.id, request = req, state = ToolState.Queued, message = "Waiting to start", createdAt = System.currentTimeMillis())
@@ -128,6 +172,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
 
         return when (req.tool) {
+            ToolKind.Stabilize, ToolKind.RemoveBackground -> { planFix(project, req); emptyList() }
             ToolKind.Reverse -> listOf(videoOnly(one(), "Reverse")).onEach {
                 if (it.origin?.tool != ToolKind.Reverse && it.lenUs > cfg.reverseMaxSeconds * 1e6)
                     throw badRequest("Reverse works on up to ${cfg.reverseMaxSeconds.toInt()} s. Trim or split the clip first.")
@@ -160,6 +205,26 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
     }
 
+    /** What a picture fix works on: the item's own file, its window there and the part of the file to make. */
+    private class FixPlan(val itemId: String, val original: AssetRecord, val inUs: Long, val outUs: Long, val fix: PictureFix) {
+        val work: Pair<Long, Long> = PictureFixes.workWindow(inUs, outUs, original.asset.durationUs)
+    }
+
+    private fun planFix(project: Project, req: ToolRequest): FixPlan {
+        val id = req.clipId ?: throw badRequest("Pick a clip first")
+        val item = TimelineOps.item(project, id)
+        if (item !is Clip && item !is OverlayItem) throw badRequest("That clip is no longer on the timeline")
+        val src = PictureFixes.source(project, id) ?: throw badRequest("The media of this clip is not on the server")
+        val r = store.asset(src.asset.id) ?: throw badRequest("The media of this clip is not on the server")
+        if (r.asset.state != AssetState.Ready) throw ApiFailure(409, ApiError(ErrorCodes.ASSETS_NOT_READY, "This clip is still uploading or processing. Try again when it is ready."))
+        val fix = req.fix?.normalized() ?: throw badRequest("Say which fix to make")
+        val what = if (req.tool == ToolKind.Stabilize) "Stabilize" else "Remove background"
+        if (r.asset.kind != MediaKind.Video) throw badRequest("$what works on video clips, not photos")
+        val max = if (fix.backdrop == Backdrop.Clear) min(cfg.fixMaxSeconds, CLEAR_MAX_SECONDS) else cfg.fixMaxSeconds
+        if (!fix.isNone && src.outUs - src.inUs > max * 1e6) throw badRequest("$what works on up to ${max.toInt()} s. Trim or split the clip first.")
+        return FixPlan(id, r, src.inUs, src.outUs, fix)
+    }
+
     // --- running --------------------------------------------------------------------------------
 
     private inner class Reporter(job: ToolJob) {
@@ -180,8 +245,19 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
     }
 
+    /** Stops a queued or running job; a finished one is returned as it is. */
+    fun cancel(id: String): ToolJob? {
+        val job = store.tool(id) ?: return null
+        log.info("Tool {} {}: stop asked while {}", job.request.tool, id, job.state.name.lowercase())
+        if (job.state == ToolState.Done || job.state == ToolState.Failed) return job
+        val stopped = job.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.TOOL_CANCELLED, "Stopped"))
+        store.saveTool(stopped)
+        synchronized(runningLock) { running?.takeIf { it.first == id }?.second?.cancel() }
+        return stopped
+    }
+
     private suspend fun run(id: String) {
-        val queued = store.tool(id) ?: return
+        val queued = store.tool(id)?.takeIf { it.state == ToolState.Queued } ?: return
         val r = Reporter(queued.copy(state = ToolState.Running, message = "Starting"))
         store.saveTool(r.job)
         val work = workRoot.resolve(id).createDirectories()
@@ -198,9 +274,13 @@ class ToolService(private val config: Config, private val store: Store, private 
                 ToolKind.CutSilences -> cutSilences(targets, queued.request, work, r)
                 ToolKind.Captions -> captions(targets, queued.request, work, r)
                 ToolKind.Reframe -> reframe(project, targets, r)
+                ToolKind.Stabilize, ToolKind.RemoveBackground -> fix(project, queued.request, work, r)
             }
             log.info("Tool {} {} done in {} ms: {}", queued.request.tool, id, System.currentTimeMillis() - started, result.summary)
             r.job.copy(state = ToolState.Done, progress = 1.0, message = result.summary, result = result)
+        } catch (e: CancellationException) {
+            log.info("Tool {} {} stopped", queued.request.tool, id)
+            r.job.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.TOOL_CANCELLED, "Stopped"))
         } catch (e: ToolException) {
             log.warn("Tool {} {} failed: {}", queued.request.tool, id, e.message)
             r.job.copy(state = ToolState.Failed, error = ApiError(e.code, e.message ?: "The tool failed"))
@@ -341,6 +421,75 @@ class ToolService(private val config: Config, private val store: Store, private 
             summary = "Follows the subject in ${paths.size} ${if (paths.size == 1) "clip" else "clips"}")
     }
 
+    private suspend fun fix(project: Project, req: ToolRequest, work: Path, r: Reporter): ToolResult {
+        val plan = planFix(project, req)
+        val fix = plan.fix
+        val orig = plan.original
+        if (fix.isNone) return ToolResult(asset = ref(orig), sourceInUs = plan.inUs, sourceOutUs = plan.outUs, summary = "Back to the original")
+        val (workIn, workOut) = plan.work
+        val lenS = (workOut - workIn) / 1e6
+        val info = video.info(store.original(orig))
+        val both = fix.stabilize != StabilizeLevel.Off && fix.backdrop != Backdrop.Original
+        var input = store.original(orig)
+        var inputStartS = workIn / 1e6
+        var made: AssetRef? = null
+        if (fix.stabilize != StabilizeLevel.Off) {
+            val origin = AssetOrigin(orig.asset.id, ToolKind.Stabilize, workIn, workOut, fix = PictureFix(stabilize = fix.stabilize))
+            made = derive(orig, origin, "stabilized", "mp4", work, r) { out ->
+                video.stabilize(stabilizeFfmpeg, input, info, orig.asset.hasAudio, inputStartS, lenS, fix.stabilize, work, out,
+                    r.step(0.0, if (both) 0.45 else 0.88, "Steadying the picture"))
+            }
+            input = store.original(store.asset(made.id) ?: throw ToolException("The stabilized file disappeared"))
+            inputStartS = 0.0
+        }
+        if (fix.backdrop != Backdrop.Original) {
+            val clear = fix.backdrop == Backdrop.Clear
+            val origin = AssetOrigin(orig.asset.id, ToolKind.RemoveBackground, workIn, workOut, fix = fix)
+            made = derive(orig, origin, "cut out", if (clear) "mov" else "mp4", work, r) { out ->
+                val (w, h) = ToolMath.evenFit(orig.asset.width, orig.asset.height, MATTE_LONG_SIDE)
+                val sound = if (orig.asset.hasAudio) listOf("-ss", "%.6f".format(Locale.ROOT, inputStartS), "-t", "%.6f".format(Locale.ROOT, lenS),
+                    "-i", input.toString(), "-map", "0:v", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k") else listOf("-map", "0:v")
+                // ProRes 4444 keeps the transparency, and the export renderer takes a transparent .mov as such.
+                val codec = if (clear) listOf("-c:v", "prores_ks", "-profile:v", "4", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0")
+                else video.videoCodec() + listOf("-movflags", "+faststart")
+                val stats = ai.matte(input, inputStartS, inputStartS + lenS, w, h, info.fpsText, fix.backdrop.name.lowercase(), fix.color, sound + codec + listOf(out.toString()),
+                    r.step(if (both) 0.45 else 0.0, 0.88, "Cutting out the person"))
+                log.info("Matte of {}: {} frames at {} ms each on {}", orig.asset.id, stats.frames, stats.msPerFrame, stats.provider)
+            }
+        }
+        val summary = when {
+            both -> "Stabilized, background removed"
+            fix.stabilize != StabilizeLevel.Off -> "Stabilized: ${fix.stabilize.name}"
+            else -> "Background removed"
+        }
+        return ToolResult(asset = made, sourceInUs = plan.inUs - workIn, sourceOutUs = plan.outUs - workIn, summary = summary)
+    }
+
+    /**
+     * Fixed files no clip or overlay plays any more: noted the first time they are seen unused, deleted once that has lasted
+     * [ToolsConfig.fixKeepHours]. Until then picking the same fix again reuses the file, and undo finds it.
+     */
+    internal fun sweepFixes(now: Long = System.currentTimeMillis()) {
+        val used = store.projects().flatMap { p -> p.tracks.flatMap { it.items } }.mapNotNullTo(HashSet()) {
+            when (it) { is Clip -> it.assetId; is OverlayItem -> it.assetId; else -> null }
+        }
+        val marks = runCatching { kotlinx.serialization.json.Json.decodeFromString<Map<String, Long>>(Files.readString(unusedFile)) }.getOrDefault(emptyMap()).toMutableMap()
+        val busy = store.tools().filter { it.state == ToolState.Running || it.state == ToolState.Queued }.isNotEmpty()
+        val fixes = store.assets().filter { it.origin?.tool in PictureFixes.TOOLS }
+        marks.keys.retainAll(fixes.map { it.asset.id }.toSet())
+        for (a in fixes) {
+            val id = a.asset.id
+            if (id in used) { marks.remove(id); continue }
+            val since = marks.getOrPut(id) { now }
+            if (!busy && now - since >= cfg.fixKeepHours * 3_600_000) {
+                log.info("Deleting {} ({}), unused since {}", id, a.asset.name, java.time.Instant.ofEpochMilli(since))
+                store.deleteAsset(id)
+                marks.remove(id)
+            }
+        }
+        Files.writeString(unusedFile, kotlinx.serialization.json.Json.encodeToString(marks))
+    }
+
     // --- derived assets -------------------------------------------------------------------------
 
     /**
@@ -377,5 +526,10 @@ class ToolService(private val config: Config, private val store: Store, private 
         const val MIN_SILENCE_S = 0.4
         const val SILENCE_PAD_S = 0.12
         const val TRACK_FPS = 4.0
+        /** A transparent cut-out is ProRes 4444, about 19 MB a second at 1080p: kept shorter than other fixes. */
+        const val CLEAR_MAX_SECONDS = 30.0
+        /** Longest side of a cut-out; larger sources are cut out at this size. */
+        const val MATTE_LONG_SIDE = 1920
+        const val SWEEP_EVERY_MS = 3_600_000L
     }
 }

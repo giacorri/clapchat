@@ -14,6 +14,8 @@ import app.clapchat.shared.api.ToolState
 import app.clapchat.shared.api.LibraryItem
 import app.clapchat.shared.api.LibraryKind
 import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AssetRef
@@ -39,6 +41,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -80,7 +84,7 @@ data class AgentChip(val turn: Int, val label: String, val keptYours: Boolean = 
  */
 data class AgentReplay(val seq: Int, val turn: Int, val before: Project, val after: Project, val fromChat: Boolean = false)
 
-data class ToolUi(val kind: ToolKind, val progress: Double, val message: String)
+data class ToolUi(val kind: ToolKind, val progress: Double, val message: String, val itemId: String? = null, val fix: app.clapchat.shared.model.PictureFix? = null)
 
 /**
  * The editor that is open, kept for the whole process rather than one activity. Rotation and other
@@ -168,13 +172,14 @@ class EditorModel(
     /** The latest agent batch to replay; the screen plays it over the state, which is never late (§2.4). */
     val replays: StateFlow<AgentReplay?> = _replays
     private var replaySeq = 0
-    private fun nextSeq() = synchronized(turnSnapshots) { ++replaySeq }
+    private fun nextSeq() = synchronized(snapshotLock) { ++replaySeq }
     /**
      * The last [KEPT_TURNS] turns' snapshots for [replay]: the project before and after, and the server
      * revisions the turn brought in, `(fromRevision, toRevision]`, to find a chat turn's edits among them.
      */
     private class TurnSnapshot(val before: Project, val after: Project, val fromRevision: Long, val toRevision: Long)
     private val turnSnapshots = LinkedHashMap<Int, TurnSnapshot>()
+    private val snapshotLock = SynchronizedObject()
 
     /** An open tool panel: the project when it opened, and that project with only the panel's own edits. */
     private var panelStart: Project? = null
@@ -283,7 +288,7 @@ class EditorModel(
      * kept (only the last [KEPT_TURNS] are).
      */
     fun replay(turnId: Int? = null): Boolean {
-        val (id, snap) = synchronized(turnSnapshots) {
+        val (id, snap) = synchronized(snapshotLock) {
             val id = turnId ?: turnSnapshots.keys.lastOrNull() ?: return false
             id to (turnSnapshots[id] ?: return false)
         }
@@ -298,7 +303,7 @@ class EditorModel(
      * keeps (or never saw) says so in a notice.
      */
     fun replayChatTurn(chatTurnId: String) {
-        val oldest = synchronized(turnSnapshots) { turnSnapshots.values.minOfOrNull { it.fromRevision } }
+        val oldest = synchronized(snapshotLock) { turnSnapshots.values.minOfOrNull { it.fromRevision } }
         if (oldest == null) { _state.update { it.copy(notice = TURN_NOT_KEPT) }; return }
         val c = app.client() ?: return
         scope.launch {
@@ -309,7 +314,7 @@ class EditorModel(
             } catch (e: Exception) {
                 _state.update { it.copy(notice = e.plain()) }; return@launch
             }
-            val hit = synchronized(turnSnapshots) {
+            val hit = synchronized(snapshotLock) {
                 turnSnapshots.entries.filter { (_, s) -> revisions.any { it > s.fromRevision && it <= s.toRevision } }
             }
             if (hit.isEmpty()) { _state.update { it.copy(notice = TURN_NOT_KEPT) }; return@launch }
@@ -545,7 +550,7 @@ class EditorModel(
             turn = t
             editedSinceTurn = false
             val label = ProjectDiff.summary(t.before, next) ?: "Other changes"
-            synchronized(turnSnapshots) {
+            synchronized(snapshotLock) {
                 val from = turnSnapshots.remove(t.id)?.fromRevision ?: current.revision
                 turnSnapshots[t.id] = TurnSnapshot(t.before, next, from, server.revision)
                 while (turnSnapshots.size > KEPT_TURNS) turnSnapshots.remove(turnSnapshots.keys.first())
@@ -663,8 +668,8 @@ class EditorModel(
     fun runTool(req: ToolRequest) {
         val c = app.client() ?: return
         if (_state.value.tool != null) return
-        scope.launch {
-            fun show(progress: Double, message: String) = _state.update { it.copy(tool = ToolUi(req.tool, progress, message)) }
+        toolRun = scope.launch {
+            fun show(progress: Double, message: String) = _state.update { it.copy(tool = ToolUi(req.tool, progress, message, req.clipId, req.fix)) }
             try {
                 while (true) {
                     if (dirty) { show(0.0, "Saving your changes"); saveNow(); delay(600); continue }
@@ -674,12 +679,14 @@ class EditorModel(
                     break
                 }
                 var job = startToolWhenReady(c, req) { show(0.0, it) }
+                toolJobId = job.id
                 while (job.state != ToolState.Done && job.state != ToolState.Failed) {
                     show(job.progress, job.message.ifBlank { "Working" })
                     delay(1000)
                     job = runCatching { c.tool(job.id) }.getOrElse { job }
                 }
                 val result = job.result
+                if (job.error?.code == ErrorCodes.TOOL_CANCELLED) return@launch
                 if (job.state == ToolState.Failed || result == null) {
                     _state.update { it.copy(notice = job.error?.message ?: "The tool failed.") }
                     return@launch
@@ -688,12 +695,45 @@ class EditorModel(
                 edit { TimelineOps.applyTool(it, req, result) }
                 history.seal()
                 if (result.summary.isNotBlank()) _state.update { it.copy(notice = result.summary) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(notice = e.plain()) }
             } finally {
+                toolJobId = null
                 _state.update { it.copy(tool = null) }
             }
         }
+    }
+
+    private var toolRun: Job? = null
+    /** The colour a new coloured background takes: the last one picked. */
+    var lastBackdropColor: String = PictureFixes.COLORS.first()
+    /** The server's job of the tool at work, so it can be stopped there too. */
+    private var toolJobId: String? = null
+
+    /** Stops the tool at work on the phone and on the server, which deletes what it had made; the project is not touched. */
+    fun cancelTool() {
+        toolRun?.cancel()
+        toolRun = null
+        _state.update { it.copy(tool = null) }
+        val id = toolJobId ?: return
+        toolJobId = null
+        val c = app.client() ?: return
+        scope.launch { runCatching { c.cancelTool(id) } }
+    }
+
+    /**
+     * Puts [fix] on a clip or overlay: its own file at once when nothing is left to fix, else a job on the server that
+     * makes the fixed file (or finds it made already) and swaps it in as one undoable edit. A fix already at work is
+     * stopped first: the last choice wins.
+     */
+    fun picture(itemId: String, tool: ToolKind, fix: PictureFix) {
+        if (_state.value.tool != null) cancelTool()
+        val wanted = fix.normalized()
+        if (PictureFixes.fixOf(project, itemId) == wanted) return
+        if (wanted.isNone) { edit { PictureFixes.original(it, itemId) }; return }
+        runTool(ToolRequest(tool, clipId = itemId, fix = wanted))
     }
 
     private suspend fun startToolWhenReady(c: app.clapchat.shared.api.ClapchatClient, req: ToolRequest, waiting: (String) -> Unit): ToolJob {

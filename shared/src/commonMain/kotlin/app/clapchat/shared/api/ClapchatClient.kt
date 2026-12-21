@@ -140,6 +140,9 @@ class ClapchatClient(
 
     suspend fun tool(id: String): ToolJob = http.get(ApiPaths.tool(id).drop(1)) { bearerAuth(token) }.ok()
 
+    /** Stops a queued or running tool job; it ends failed with [ErrorCodes.TOOL_CANCELLED] and its files are deleted. */
+    suspend fun cancelTool(id: String): ToolJob = http.delete(ApiPaths.tool(id).drop(1)) { bearerAuth(token) }.ok()
+
     /** True when [ApiPaths] `/health` answers within the client's timeouts. */
     suspend fun health(): Boolean = runCatching { http.get("health").status.isSuccess() }.getOrDefault(false)
 

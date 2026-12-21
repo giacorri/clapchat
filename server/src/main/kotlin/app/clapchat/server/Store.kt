@@ -107,8 +107,9 @@ class Store(private val config: Config) {
         true
     }
 
+    /** Deletes an asset's files and records; the caller makes sure no project plays it. */
     @OptIn(ExperimentalPathApi::class)
-    private fun deleteAsset(assetId: String) {
+    fun deleteAsset(assetId: String) {
         val id = safe(assetId) ?: return
         asset(id)?.let { original(it).deleteIfExists() }
         audioCopy(id).deleteIfExists()

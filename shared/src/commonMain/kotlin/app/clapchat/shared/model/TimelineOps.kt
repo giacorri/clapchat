@@ -711,6 +711,18 @@ object TimelineOps {
         }
     }
 
+    /** The overlay plays [asset] over [sourceInUs, sourceOutUs] from where it starts now. */
+    fun replaceOverlayMedia(p: Project, overlayId: String, asset: AssetRef, sourceInUs: Long, sourceOutUs: Long): Project {
+        val withAsset = p.copy(assets = (p.assets.filterNot { it.id == asset.id } + asset))
+        return mapItems(withAsset) { item ->
+            if (item !is OverlayItem || item.id != overlayId) item else {
+                val maxOut = if (asset.kind == MediaKind.Image) Limits.IMAGE_MAX_US else max(asset.durationUs, Limits.MIN_CLIP_US)
+                val inUs = sourceInUs.coerceIn(0, max(0, maxOut - Limits.MIN_CLIP_US))
+                item.copy(assetId = asset.id, sourceInUs = inUs, sourceOutUs = sourceOutUs.coerceIn(inUs + Limits.MIN_CLIP_US, maxOut))
+            }
+        }
+    }
+
     /** Splits the main track at [atUs] and inserts a still of [image] there, [durationUs] long. */
     fun insertFreeze(p: Project, atUs: Long, image: AssetRef, durationUs: Long = FREEZE_DEFAULT_US, id: () -> String = ::newId): Project {
         val (clip, offset) = clipAt(p, atUs) ?: return p
@@ -807,6 +819,10 @@ object TimelineOps {
         ToolKind.Reframe -> r.reframe.entries.fold(p) { acc, (clipId, path) ->
             val scaled = setTransform(acc, clipId) { it.copy(scale = r.reframeScale) }
             setKeyframes(scaled, clipId, AnimatedProperty.X, path)
+        }
+        ToolKind.Stabilize, ToolKind.RemoveBackground -> {
+            val itemId = req.clipId
+            if (itemId == null || r.asset == null) p else PictureFixes.apply(p, itemId, r.asset)
         }
     }
 

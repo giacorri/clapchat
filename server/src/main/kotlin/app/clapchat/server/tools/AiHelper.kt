@@ -14,6 +14,8 @@ data class AiCheck(
     val ok: Boolean = false,
     val whisper: Boolean = false,
     val opencv: Boolean = false,
+    /** onnxruntime is there for Remove background. */
+    val matte: Boolean = false,
     val versions: Map<String, String> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
 )
@@ -32,6 +34,9 @@ data class Track(val method: String, val fps: Double, val samples: List<TrackSam
 
 @Serializable
 data class TrackSample(val t: Double, val u: Double? = null)
+
+@Serializable
+data class MatteStats(val frames: Int, val provider: String, val msPerFrame: Double)
 
 /** The Python side (server/tools/clapchat_ai.py): speech recognition and subject tracking. */
 class AiHelper(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, workDir: Path) {
@@ -73,6 +78,23 @@ class AiHelper(private val config: ToolsConfig, private val proc: Proc, private 
             "--width", width.toString(), "--height", height.toString(), "--fps", fps.toString(), "--ffmpeg", ffmpeg)
         val out = proc.run(cmd, failure = "Following the subject failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
         return json.decodeFromString(Track.serializer(), out.stdout.lines().last { it.isNotBlank() })
+    }
+
+    /**
+     * The person cut out of [startS, endS] of [video] at [width] x [height], over [backdrop] ("clear", "blur" or "color"),
+     * written by ffmpeg with [encoder] (output arguments, the raw frames come in as input 0).
+     */
+    suspend fun matte(video: Path, startS: Double, endS: Double, width: Int, height: Int, fpsText: String, backdrop: String, color: String?,
+                      encoder: List<String>, progress: (Double) -> Unit): MatteStats {
+        val cmd = listOf(config.python, script, "matte", "--video", video.absolutePathString(),
+            "--start", "%.6f".format(java.util.Locale.ROOT, startS), "--end", "%.6f".format(java.util.Locale.ROOT, endS),
+            "--width", width.toString(), "--height", height.toString(), "--fps", fpsText, "--backdrop", backdrop,
+            "--device", config.matteDevice, "--threads", config.threads.toString(), "--ffmpeg", ffmpeg) +
+            (color?.let { listOf("--color", it) } ?: emptyList()) +
+            (config.matteModel?.let { listOf("--model", it) } ?: emptyList()) +
+            (config.modelsDir?.let { listOf("--model-dir", it) } ?: emptyList()) + listOf("--") + encoder
+        val out = proc.run(cmd, failure = "Removing the background failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
+        return json.decodeFromString(MatteStats.serializer(), out.stdout.lines().last { it.isNotBlank() })
     }
 
     private fun parseProgress(line: String) = line.takeIf { it.startsWith("PROGRESS ") }?.removePrefix("PROGRESS ")?.toDoubleOrNull()

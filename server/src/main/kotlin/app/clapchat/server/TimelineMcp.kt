@@ -30,6 +30,13 @@ import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.ProjectJson
 import app.clapchat.shared.model.StickerMotion
 import app.clapchat.shared.model.VideoFx
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
+import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.api.ToolState
 import kotlinx.serialization.json.buildJsonArray
 
 /**
@@ -37,7 +44,12 @@ import kotlinx.serialization.json.buildJsonArray
  * it. Edits go through the same [TimelineOps] the app uses and bump the project revision; the app picks
  * them up and can undo them like its own.
  */
-class TimelineMcp(private val store: Store, private val changes: ChangeLog? = null, private val stickers: Stickers? = null) {
+class TimelineMcp(
+    private val store: Store,
+    private val changes: ChangeLog? = null,
+    private val stickers: Stickers? = null,
+    private val jobs: app.clapchat.server.tools.ToolService? = null,
+) {
 
     /**
      * Who is calling: the chat turn from the [app.clapchat.shared.api.ApiPaths.TURN] header (the in-app
@@ -70,6 +82,21 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
             listOf(Param("clipId", "string", "Clip id; a video with sound that is not muted"))) { p, a ->
             require(TimelineOps.canExtractAudio(p, a.str("clipId"))) { "That clip has no sound to take out (a photo, a silent or muted clip, or an unknown id)." }
             TimelineOps.extractAudio(p, a.str("clipId"))
+        },
+        Tool("stabilize_clip", "Steady a shaky video clip or overlay (the server makes a stabilized copy, which can take a minute; 'off' puts its own file back). " +
+            "A removed background is kept. Returns the updated timeline.",
+            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("level", "string", "How firmly to hold the camera still", enum = LEVEL_NAMES.keys.toList()))) { a, caller ->
+            val level = LEVEL_NAMES[a.str("level")] ?: throw IllegalArgumentException("Unknown level")
+            fix(a, caller, "stabilize_clip", ToolKind.Stabilize) { it.copy(stabilize = level) }
+        },
+        Tool("remove_background", "Cut the person out of a video clip or overlay, over a transparent ('clear': what is under it shows, black on the main track), " +
+            "blurred or coloured background; 'off' puts the background back. Takes a minute or two. Stabilization is kept. Returns the updated timeline.",
+            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("background", "string", "What goes behind the person", enum = BACKDROP_NAMES.keys.toList()),
+                Param("color", "string", "#RRGGBB for 'color'", false))) { a, caller ->
+            val backdrop = BACKDROP_NAMES[a.str("background")] ?: throw IllegalArgumentException("Unknown background")
+            val color = a["color"]?.jsonPrimitive?.contentOrNull
+            if (color != null && !PictureFixes.isColor(color)) throw IllegalArgumentException("color must be #RRGGBB")
+            fix(a, caller, "remove_background", ToolKind.RemoveBackground) { it.copy(backdrop = backdrop, color = color ?: it.color) }
         },
         edit("delete_item", "Delete a clip, text layer, sticker, effect, music or sound by id.", listOf(Param("itemId", "string", "Id from read_timeline"))) { p, a ->
             TimelineOps.delete(p, a.str("itemId"))
@@ -192,6 +219,25 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
         )
     }
 
+    /** Runs a picture fix on the server, waits for it and applies it like the app does: one edit, undoable in the app. */
+    private suspend fun fix(a: JsonObject, caller: Caller, name: String, tool: ToolKind, change: (PictureFix) -> PictureFix): JsonElement {
+        val service = jobs ?: throw IllegalArgumentException("This server runs no tools")
+        val p = load(a, caller)
+        val itemId = a.str("clipId")
+        if (TimelineOps.item(p, itemId).let { it !is Clip && it !is app.clapchat.shared.model.OverlayItem }) throw IllegalArgumentException("No clip or overlay with id $itemId")
+        if (tool !in service.available()) throw IllegalArgumentException("This server cannot ${if (tool == ToolKind.Stabilize) "stabilize" else "remove backgrounds"} (see docs/SERVER.md)")
+        val req = ToolRequest(tool, clipId = itemId, fix = change(PictureFixes.fixOf(p, itemId)).normalized())
+        var job = try { service.start(p, req) } catch (e: ApiFailure) { throw IllegalArgumentException(e.error.message) }
+        val end = System.currentTimeMillis() + FIX_WAIT_MS
+        while (job.state != ToolState.Done && job.state != ToolState.Failed) {
+            if (System.currentTimeMillis() > end) { service.cancel(job.id); throw IllegalArgumentException("The fix took too long and was stopped") }
+            kotlinx.coroutines.delay(500)
+            job = store.tool(job.id) ?: throw IllegalArgumentException("The job disappeared")
+        }
+        val result = job.result ?: throw IllegalArgumentException(job.error?.message ?: "The fix failed")
+        return change(a, caller, name) { TimelineOps.applyTool(it, req, result) }
+    }
+
     /** The one project a chat turn may touch; null for outside clients, which see every project. */
     private fun scope(caller: Caller): String? = caller.turnId?.let { changes?.chatTurnProject(it) }
 
@@ -268,6 +314,10 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
                     put("startSeconds", sec(t)); put("durationSeconds", sec(c.durationUs))
                     put("sourceInSeconds", sec(c.sourceInUs)); put("sourceOutSeconds", sec(c.sourceOutUs))
                     put("speed", c.speed); put("volume", c.volume); put("muted", c.muted)
+                    PictureFixes.fixOf(p, c.id).let { f ->
+                        put("stabilize", LEVEL_NAMES.entries.first { it.value == f.stabilize }.key)
+                        put("background", BACKDROP_NAMES.entries.first { it.value == f.backdrop }.key + (f.color?.let { " $it" } ?: ""))
+                    }
                     put("transitionToNext", c.transitionOut?.let { tr -> buildJsonObject { put("kind", tr.kind.name.lowercase()); put("seconds", sec(tr.durationUs)) } } ?: JsonNull)
                 })
                 t += c.durationUs
@@ -318,6 +368,10 @@ class TimelineMcp(private val store: Store, private val changes: ChangeLog? = nu
         /** The names agents use: the document's own. */
         val FX_NAMES = VideoFx.entries.associateBy { ProjectJson.json.encodeToString(VideoFx.serializer(), it).trim('"') }
         val MOTION_NAMES = StickerMotion.entries.associateBy { ProjectJson.json.encodeToString(StickerMotion.serializer(), it).trim('"') }
+        val LEVEL_NAMES = StabilizeLevel.entries.associateBy { ProjectJson.json.encodeToString(StabilizeLevel.serializer(), it).trim('"') }
+        /** Off is the document's "original": the background kept. */
+        val BACKDROP_NAMES = Backdrop.entries.associateBy { if (it == Backdrop.Original) "off" else ProjectJson.json.encodeToString(Backdrop.serializer(), it).trim('"') }
+        const val FIX_WAIT_MS = 15 * 60_000L
     }
 
     private fun sec(us: Long) = (us / 1000.0).roundToLong() / 1000.0

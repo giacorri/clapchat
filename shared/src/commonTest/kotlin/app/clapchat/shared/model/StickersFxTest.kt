@@ -76,7 +76,7 @@ class StickersFxTest {
         val text = ProjectJson.encode(p)
         assertTrue("\"type\":\"sticker\"" in text && "\"type\":\"fx\"" in text && "\"kind\":\"glitch\"" in text)
         assertEquals(p, ProjectJson.decode(text))
-        assertEquals(6, ProjectJson.decode(text).schema)
+        assertEquals(Project.SCHEMA, ProjectJson.decode(text).schema)
     }
 
     @Test fun CC_OVER_06_anEffectSitsOnItsOwnRowAndTakesTheLastIntensity() {

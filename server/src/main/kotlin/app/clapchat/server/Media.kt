@@ -47,7 +47,10 @@ class Media(private val config: Config) {
             // frame, and the container then reports the longer track, which no renderer can show.
             else -> {
                 val picture = video.str("duration")?.toDoubleOrNull()?.takeIf { it > 0 }
-                Probe(MediaKind.Video, ((if (picture != null && duration > 0) minOf(picture, duration) else picture ?: duration) * 1e6).toLong(), w, h, audio)
+                // A transparent video (a cut-out person): ProRes 4444 or similar, or VP9 marked with alpha_mode.
+                val alpha = video.str("pix_fmt").orEmpty().let { it.startsWith("yuva") || it.startsWith("gbrap") || it.startsWith("rgba") || it.startsWith("argb") || it.startsWith("bgra") } ||
+                    video["tags"]?.jsonObject?.str("alpha_mode") == "1"
+                Probe(MediaKind.Video, ((if (picture != null && duration > 0) minOf(picture, duration) else picture ?: duration) * 1e6).toLong(), w, h, audio, alpha = alpha)
             }
         }
     }
@@ -77,7 +80,7 @@ class Media(private val config: Config) {
         else
             listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0")
         val cmd = listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", "$scale,format=yuv420p", "-r", "30") + video +
+            "-vf", "${flatten(probe)}$scale,format=yuv420p", "-r", "30") + video +
             listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", tmp.toString())
         run(cmd, 3600)
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
@@ -86,7 +89,8 @@ class Media(private val config: Config) {
     suspend fun makeThumbnail(source: Path, probe: Probe, target: Path) = withContext(Dispatchers.IO) {
         if (probe.kind == MediaKind.Audio) return@withContext
         if (probe.alpha) {
-            // A sticker is drawn over the video from its thumbnail, big enough to fill a phone's preview.
+            // A sticker, or an overlay with its background removed, is drawn over the video from its thumbnail, big enough
+            // to fill a phone's preview.
             run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-frames:v", "1",
                 "-vf", "scale='min(512,iw)':'min(512,ih)':force_original_aspect_ratio=decrease,format=rgba", target.resolveSibling(ALPHA_THUMBNAIL).toString()), 120)
             return@withContext
@@ -150,7 +154,7 @@ class Media(private val config: Config) {
         if (probe.kind != MediaKind.Video || probe.durationUs <= 0) return@withContext
         val fps = frames / (probe.durationUs / 1e6)
         run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-vf",
-            "fps=%.6f,scale=-2:$height,tile=${frames}x1".format(fps), "-frames:v", "1", "-q:v", "6", target.toString()), 600)
+            flatten(probe) + "fps=%.6f,scale=-2:$height,tile=${frames}x1".format(fps), "-frames:v", "1", "-q:v", "6", target.toString()), 600)
     }
 
     private fun displaySize(s: JsonObject): Pair<Int, Int> {
@@ -160,6 +164,9 @@ class Media(private val config: Config) {
             ?: s["tags"]?.jsonObject?.get("rotate")?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
         return if (Math.floorMod(rotation, 180) == 90) h to w else w to h
     }
+
+    /** A transparent video plays over black in the preview, as on the bottom of the export: its colour times its alpha. */
+    private fun flatten(probe: Probe) = if (probe.kind == MediaKind.Video && probe.alpha) "format=yuva444p,premultiply=inplace=1," else ""
 
     private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull
 

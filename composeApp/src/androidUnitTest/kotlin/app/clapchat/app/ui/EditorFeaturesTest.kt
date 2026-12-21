@@ -48,6 +48,12 @@ import app.clapchat.shared.model.TextFonts
 import app.clapchat.shared.model.TextPreset
 import app.clapchat.shared.model.TextStyle
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.model.AssetOrigin
+import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StickerItem
 import app.clapchat.shared.model.StickerMotion
 import app.clapchat.shared.model.StickerMotions
@@ -710,6 +716,82 @@ class EditorFeaturesTest {
             awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-slow" }
             assertEquals(4.0, server.toolRequests.single().factor)
             assertEquals(16 * SECOND, clips()[0].durationUs)
+        }
+    }
+
+    /** A fixed file for the first clip, cut from its 4 s source with the handles around it, as the server makes it. */
+    private fun fixedFile(req: ToolRequest, id: String) = ToolResult(
+        asset = AssetRef(id, "$id.mp4", MediaKind.Video, 4 * SECOND + PictureFixes.HANDLE_US, 1920, 1080, true,
+            origin = AssetOrigin("a", req.tool, 0, 4 * SECOND + PictureFixes.HANDLE_US, fix = req.fix)),
+        sourceInUs = 0, sourceOutUs = 4 * SECOND)
+
+    @Test fun CC_AI_07_stabilizeShowsItsProgressKeepsTheEditorFreeAndOffPutsTheClipBack() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize))
+        server.toolResult = { req, _ -> fixedFile(req, "a-steady") }
+        server.holdTools = true
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Stabilize")
+            rule.onNodeWithText("Medium").performClick()
+            idle()
+            // The server works: real progress in the panel and on the clip, Stop beside it, and the rest still edits.
+            rule.onNodeWithText("Working · 40%").performScrollTo().assertIsDisplayed()
+            assertEquals(StabilizeLevel.Medium, server.toolRequests.single().fix?.stabilize)
+            rule.onNodeWithContentDescription("Keep changes").performClick()
+            tool("Duplicate")
+            awaitProject { p -> TimelineOps.clips(p).size == 4 }
+            rule.onNodeWithTag(TestTags.TOOL_STOP).assertIsDisplayed()
+            server.finishTools()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-steady" }
+            assertEquals(4 * SECOND, clips()[0].durationUs)
+            tool("Stabilize")
+            rule.onNodeWithText("Medium").assertIsSelected()
+            // Off needs no server: the clip is back on its own file at once.
+            rule.onNodeWithText("Off").performClick()
+            assertEquals("a", clips()[0].assetId)
+            assertEquals(1, server.toolRequests.size)
+        }
+    }
+
+    @Test fun CC_AI_07_stopEndsTheServerWorkAndLeavesTheClipAsItWas() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize))
+        server.toolResult = { req, _ -> fixedFile(req, "a-steady") }
+        server.holdTools = true
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Stabilize")
+            rule.onNodeWithText("Strong").performClick()
+            idle()
+            rule.onNodeWithText("Stop").performScrollTo().performClick()
+            idle()
+            assertEquals(listOf("t1"), server.cancelledTools)
+            // Nothing was edited: the clip never left its own file.
+            rule.onNodeWithText("Off").assertIsSelected()
+        }
+    }
+
+    @Test fun CC_AI_02_removeBackgroundOnAColourAndHoldToSeeTheOriginal() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize, ToolKind.RemoveBackground))
+        server.toolResult = { req, _ -> fixedFile(req, "a-cut") }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Remove BG")
+            rule.onNodeWithText("Colour").performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-cut" }
+            assertEquals(PictureFix(backdrop = Backdrop.Color, color = PictureFixes.COLORS.first()), server.toolRequests.last().fix)
+            // Another colour is a new file from the same original; the last colour is remembered.
+            rule.onNodeWithTag("backdrop-#22C55E").performClick()
+            awaitProject { server.toolRequests.size == 2 }
+            assertEquals("#22C55E", server.toolRequests.last().fix?.color)
+            // Held, the preview plays the clip's own file; the project itself never changes.
+            rule.onNodeWithTag(TestTags.COMPARE).performScrollTo().performTouchInput { down(center) }
+            rule.onNodeWithText("Original").assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.COMPARE).performTouchInput { up() }
+            rule.onNodeWithText("Hold to compare").assertIsDisplayed()
+            assertEquals("a-cut", clips()[0].assetId)
         }
     }
 

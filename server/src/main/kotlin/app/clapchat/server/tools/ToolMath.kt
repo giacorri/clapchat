@@ -12,6 +12,13 @@ import kotlin.math.roundToLong
 
 /** The pure parts of the tools: no processes, no files, so they are easy to test. */
 object ToolMath {
+    /** [w] x [h] scaled down (never up) so the longer side is at most [longSide], both even as video encoders need. */
+    fun evenFit(w: Int, h: Int, longSide: Int): Pair<Int, Int> {
+        val k = minOf(1.0, longSide.toDouble() / maxOf(w, h, 1))
+        fun even(v: Double) = maxOf(2, (v / 2).toInt() * 2)
+        return even(w * k) to even(h * k)
+    }
+
     /** Silences reported by ffmpeg's silencedetect, as (start, end) seconds; an open one ends at [length]. */
     fun parseSilences(stderr: String, length: Double): List<Pair<Double, Double>> {
         val out = ArrayList<Pair<Double, Double>>()

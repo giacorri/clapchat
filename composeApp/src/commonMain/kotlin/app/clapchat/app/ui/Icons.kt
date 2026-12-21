@@ -147,6 +147,8 @@ object Icons {
     /** A waveform with its quiet middle dropped. */
     val Silence = icon("silence", "M4 10v4M7.5 7v10M16.5 7v10M20 10v4", "M10.5 12h.01M12 12h.01M13.5 12h.01")
     val Overlay = icon("overlay", rr(3f, 4f, 18f, 16f, 2.5f), "S" + rr(11.5f, 11f, 6.5f, 5.5f, 1.5f), rr(11.5f, 11f, 6.5f, 5.5f, 1.5f))
+    /** Shoulders of the person in the background icons, open at the bottom of the frame. */
+    private const val PERSON_BODY = "M6.8 20a5.2 5.2 0 0 1 10.4 0"
     private const val CLOUD = "M7.5 18.5a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18.3 10.6 4 4 0 0 1 17.5 18.5z"
     val Cloud = icon("cloud", "S$CLOUD", CLOUD)
 
@@ -295,6 +297,23 @@ object Icons {
     private const val PEEL = "M20.5 13.5H16a2.5 2.5 0 0 0-2.5 2.5v4.5"
     val Sticker = icon("sticker", STICKER, "S${PEEL}z", PEEL, "M8.5 8.3v.6M13.5 8.3v.6", "M8 12a3.6 3.6 0 0 0 4.2 1.2")
     /** A magic wand with its spark. */
+    /** A frame held still between two shakes, steady cross in the middle. */
+    val Stabilize = icon("stabilize", "S" + rr(6f, 5f, 12f, 14f, 2.5f), rr(6f, 5f, 12f, 14f, 2.5f), "M12 10v4M10 12h4",
+        "M3.5 8.5l-1.2 1.75 1.2 1.75-1.2 1.75 1.2 1.75", "M20.5 8.5l1.2 1.75-1.2 1.75 1.2 1.75-1.2 1.75")
+    /** A person inside the corners of a cut. */
+    val RemoveBackground = icon("remove-bg", "S" + PERSON_BODY + "z", circle(12f, 9.5f, 2.6f), PERSON_BODY,
+        "M3 7.5V5a2 2 0 0 1 2-2h2.5M16.5 3H19a2 2 0 0 1 2 2v2.5M21 16.5V19a2 2 0 0 1-2 2h-2.5M7.5 21H5a2 2 0 0 1-2-2v-2.5")
+    /** Half of a picture as it was, half as it is. */
+    val Compare = icon("compare", "S" + "M12 4H6a2.5 2.5 0 0 0-2.5 2.5v11A2.5 2.5 0 0 0 6 20h6z", rr(3.5f, 4f, 17f, 16f, 2.5f), "M12 2.5v19")
+    // How the picture moves at each Stabilize level: from a hard shake to a straight, held line.
+    val ShakeHard = icon("shake-hard", "M2.5 12l2.4-5 3 10 3-10 3 10 3-10 2.4 5")
+    val ShakeLight = icon("shake-light", "M2.5 12l3-3.2 3 6.4 3-6.4 3 6.4 3-6.4 3 3.2")
+    val ShakeSoft = icon("shake-soft", "M2.5 12c2.2-2.4 4.1-2.4 6.3 0s4.1 2.4 6.3 0 4.1-2.4 6.4 0")
+    val ShakeNone = icon("shake-none", "M2.5 12h19", "F" + circle(12f, 12f, 1.8f))
+    /** The picture's own background, for the Off choice of Remove background. */
+    val BackdropOriginal = icon("backdrop-original", rr(3f, 4f, 18f, 16f, 2.5f), "M3.5 17l5-5 4 4 2.5-2.5 5.5 5.5", circle(16f, 8.5f, 1.6f))
+    /** A person in solid white, standing in front of each drawn backdrop. */
+    val Person = icon("person", "F" + circle(12f, 9.5f, 4.4f), "FM3 24a9 9 0 0 1 18 0z")
     val Effects = icon("effects", "M4 20L13.5 10.5", "S" + twinkle(16.5f, 7.5f, 4.5f), twinkle(16.5f, 7.5f, 4.5f),
         "M6.5 4v3M5 5.5h3M19.5 15.5v3M18 17h3")
     val Recent = icon("recent", "S" + circle(12f, 12f, 8.5f), circle(12f, 12f, 8.5f), "M12 7.5V12l3 2")

@@ -13,6 +13,10 @@ object TestTags {
     const val STICKER_SEARCH = "sticker-search"
     const val FX_INTENSITY = "fx-intensity"
     const val STICKER_OPACITY = "sticker-opacity"
+    /** Hold to see the clip's own file in the Stabilize and Remove background panels. */
+    const val COMPARE = "compare"
+    /** Stops the server tool at work, from the line under the preview. */
+    const val TOOL_STOP = "tool-stop"
     fun sticker(id: String) = "sticker-$id"
     fun stickerFamily(id: String) = "sticker-family-$id"
     fun effect(kind: String) = "effect-$kind"

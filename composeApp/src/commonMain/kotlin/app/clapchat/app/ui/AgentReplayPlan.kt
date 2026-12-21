@@ -344,12 +344,12 @@ object ReplayPlanner {
         for (b in beats) for (c in b.changes) {
             val motif = motifOf(c)
             for (id in c.newIds + c.oldIds + layerIds(c)) {
-                if (motif in durationKinds) timing.putIfAbsent(id, b.timing(id))
-                laneTiming.putIfAbsent(id, b.timing(id))
+                if (motif in durationKinds) timing.getOrPut(id) { b.timing(id) }
+                laneTiming.getOrPut(id) { b.timing(id) }
             }
         }
         // A tile whose length changed without a length change of its own (a family's rounding) moves with its first beat.
-        for (b in beats) for (id in b.itemIds) timing.putIfAbsent(id, b.timing(id))
+        for (b in beats) for (id in b.itemIds) timing.getOrPut(id) { b.timing(id) }
         val slots = track(old, new) { key -> timing[key] ?: timing[key.removePrefix("from:")] ?: (0 to max(1, totalMs)) }
         val lanes = lanes(old, new) { id -> laneTiming[id] ?: (0 to max(1, totalMs)) }
 

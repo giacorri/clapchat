@@ -6,6 +6,13 @@ import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.api.ExportRequest
+import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.api.ToolState
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
+import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.Easing
@@ -57,6 +64,7 @@ class EndToEndTest {
         val config = env.copy(dataDir = data)
         val services = Services(config, "e2e")
         val work = Files.createTempDirectory("clapchat-e2e-src")
+        val mediaBefore = Files.list(config.mediaDir).use { it.toList().toSet() }
         try {
             // A real server on a free port: a render takes longer than the test harness's time limit.
             val server = embeddedServer(Netty, port = 0) { clapchat(services) }.start(wait = false)
@@ -68,8 +76,8 @@ class EndToEndTest {
             server.stop(500, 1000)
         } finally {
             work.toFile().deleteRecursively()
-            // Originals live in the shared media folder: remove the ones this test made.
-            Files.list(config.mediaDir).use { s -> s.filter { it.fileName.toString().startsWith("e2e-") }.forEach(Files::delete) }
+            // Originals and the files tools made live in the shared media folder: remove the ones this test added.
+            Files.list(config.mediaDir).use { s -> s.filter { it !in mediaBefore }.forEach(Files::delete) }
             // The backend project it created is printed so the run can clean it up.
             Files.list(data.resolve("backend")).use { s -> s.forEach { println("backend link: ${it.fileName} ${Files.readString(it)}") } }
             data.toFile().deleteRecursively()
@@ -135,6 +143,83 @@ class EndToEndTest {
             "-f", "lavfi", "-i", "sine=frequency=330:duration=$seconds",
             "-filter_complex", "[0][1]overlay=x=W/2:y=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
         return f
+    }
+
+    /** The frame at [seconds], scaled down to [w]×[h], as rgb24. */
+    private fun frame(f: Path, seconds: Double, w: Int, h: Int): ByteArray {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "%.3f".format(seconds), "-i", f.toString(), "-frames:v", "1",
+            "-vf", "scale=$w:$h:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        return p.inputStream.readBytes().also { p.waitFor(30, TimeUnit.SECONDS); check(it.size == w * h * 3) { "no frame at $seconds s" } }
+    }
+
+    /**
+     * A person cut out with nothing behind them, as an overlay over a magenta clip: where their background was, the
+     * magenta clip must show through. With an opaque overlay every pixel of its rectangle would be the portrait's.
+     */
+    @Test fun CC_AI_02_aCutOutPersonExportsOverTheClipBelow() = withBackend {
+        val magenta = upload(halves(work, "magenta.mp4", "magenta", "magenta", 3, "1080x1920"))
+        val portrait = work.resolve("person.mp4")
+        ffmpeg("-loop", "1", "-i", java.io.File(javaClass.getResource("/person.jpg")!!.toURI()).path, "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+            "-filter_complex", "[0]scale=720:900,zoompan=z='1+0.002*on':d=1:s=720x900:fps=30[v]", "-map", "[v]", "-map", "1",
+            "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", portrait.toString())
+        val person = upload(portrait)
+
+        var p = Project(id = "e2ecut${System.currentTimeMillis()}", name = "Cut out", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(magenta))
+        p = TimelineOps.addOverlay(p, person, 0)
+        // Full size in the middle rather than the small corner a new overlay starts in.
+        p = TimelineOps.updateOverlay(p, TimelineOps.overlays(p).single().id) { it.copy(transform = Transform()) }
+        val o = TimelineOps.overlays(p).single()
+        p = api.save(p)
+        val req = ToolRequest(ToolKind.RemoveBackground, clipId = o.id, fix = PictureFix(backdrop = Backdrop.Clear))
+        var job = api.startTool(p.id, req)
+        while (job.state != ToolState.Done && job.state != ToolState.Failed) { delay(1000); job = api.tool(job.id) }
+        assertEquals(ToolState.Done, job.state, job.error?.message)
+        p = api.save(TimelineOps.applyTool(p, req, job.result!!))
+        assertEquals(Backdrop.Clear, PictureFixes.fixOf(p, o.id).backdrop)
+
+        val out = export(p, "cut-out")
+        val (w, h) = 108 to 192
+        val px = frame(out, 1.5, w, h)
+        fun isMagenta(i: Int) = (px[3 * i].toInt() and 0xFF) > 170 && (px[3 * i + 1].toInt() and 0xFF) < 90 && (px[3 * i + 2].toInt() and 0xFF) > 170
+        val cut = (0 until w * h).filter { !isMagenta(it) }
+        assertTrue(cut.size > w * h / 20, "the person is missing: ${cut.size} pixels")
+        val xs = cut.map { it % w }; val ys = cut.map { it / w }
+        val (x0, x1, y0, y1) = listOf(xs.min(), xs.max(), ys.min(), ys.max())
+        val box = (x1 - x0 + 1) * (y1 - y0 + 1)
+        println("cut-out box ${x0}..$x1 x ${y0}..$y1, filled ${cut.size} of $box")
+        // A head and shoulders fill well under all of their box; an opaque rectangle fills all of it.
+        assertTrue(cut.size < box * 0.8, "the background is not transparent: ${cut.size} of $box")
+        // Above the shoulders, beside the head, the clip below shows.
+        assertTrue(isMagenta((y0 + 2) * w + x0 + 1) && isMagenta((y0 + 2) * w + x1 - 1), "the top corners of the overlay are not see-through")
+    }
+
+    /**
+     * The same shaky clip twice in a row, the second one stabilized: in the export the second half must move far less
+     * from frame to frame than the first. Measured on the middle of the picture, away from any bars.
+     */
+    @Test fun CC_AI_07_aStabilizedClipExportsSteady() = withBackend {
+        val shaky = upload(shakyClip(work, "shaky.mp4", 3))
+        var p = Project(id = "e2estab${System.currentTimeMillis()}", name = "Stabilize", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(shaky, shaky))
+        TimelineOps.clips(p).forEach { p = TimelineOps.trimClip(p, it.id, 500_000, 2_500_000) }
+        val second = TimelineOps.clips(p)[1]
+        p = api.save(p)
+        val req = ToolRequest(ToolKind.Stabilize, clipId = second.id, fix = PictureFix(stabilize = StabilizeLevel.Strong))
+        var job = api.startTool(p.id, req)
+        while (job.state != ToolState.Done && job.state != ToolState.Failed) { delay(1000); job = api.tool(job.id) }
+        assertEquals(ToolState.Done, job.state, job.error?.message)
+        p = api.save(TimelineOps.applyTool(p, req, job.result!!))
+
+        val out = export(p, "stabilized")
+        probe(out)
+        val (w, h) = 80 to 100
+        fun shake(from: Double) = shiftPerFrame(grayFrames(out, w, h, before = "crop=iw*0.6:ih*0.4", from = from, seconds = 1.6), w, h)
+        val before = shake(0.2)
+        val after = shake(2.2)
+        println("shake in the export: $before px a frame as shot, $after stabilized")
+        assertTrue(before > 2, "the first clip shakes in the export ($before px a frame)")
+        assertTrue(after < before * 0.25, "the stabilized clip still shakes: $before px a frame as shot, $after stabilized")
     }
 
     @Test fun threeClipsToVertical1080p() = withBackend {

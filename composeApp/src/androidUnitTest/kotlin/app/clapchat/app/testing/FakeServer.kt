@@ -46,6 +46,11 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
     val toolRequests = mutableListOf<ToolRequest>()
     /** What a tool returns for a request; unset tools fail. */
     var toolResult: (ToolRequest, Project) -> ToolResult? = { _, _ -> null }
+    /** Tools stay at work, at 40%, until [finishTools]: for progress, Stop and editing while the server works. */
+    var holdTools = false
+    /** Tool jobs the app stopped. */
+    val cancelledTools = mutableListOf<String>()
+    fun finishTools() { holdTools = false }
     /** The bytes every export "renders". */
     val exportBytes = ByteArray(64 * 1024) { (it % 251).toByte() }
 
@@ -177,6 +182,11 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
                 val tr = ProjectJson.json.decodeFromString<ToolRequest>(body(req))
                 toolRequests += tr
                 val result = projects[pid]?.let { toolResult(tr, it) }
+                if (holdTools) {
+                    val job = ToolJob("t${toolJobs.size + 1}", pid, tr, ToolState.Running, 0.4, message = "Working", result = result, createdAt = 0)
+                    toolJobs[job.id] = job
+                    return@run json(job)
+                }
                 val job = ToolJob("t${toolJobs.size + 1}", pid, tr, if (result != null) ToolState.Done else ToolState.Failed, 1.0, result = result, createdAt = 0,
                     error = if (result == null) app.clapchat.shared.api.ApiError("tool_failed", "No result in this test") else null)
                 toolJobs[job.id] = job
@@ -217,7 +227,19 @@ class FakeServer(val tools: List<ToolKind> = emptyList()) {
                 exports[id] = job
                 json(job)
             }
-            path.startsWith(ApiPaths.TOOLS + "/") -> json(toolJobs.getValue(path.removePrefix(ApiPaths.TOOLS + "/")))
+            path.startsWith(ApiPaths.TOOLS + "/") && m == HttpMethod.Delete -> {
+                val id = path.removePrefix(ApiPaths.TOOLS + "/")
+                cancelledTools += id
+                val job = toolJobs.getValue(id).copy(state = ToolState.Failed, error = app.clapchat.shared.api.ApiError(app.clapchat.shared.api.ErrorCodes.TOOL_CANCELLED, "Stopped"))
+                toolJobs[id] = job
+                json(job)
+            }
+            path.startsWith(ApiPaths.TOOLS + "/") -> {
+                val id = path.removePrefix(ApiPaths.TOOLS + "/")
+                val job = toolJobs.getValue(id)
+                if (job.state == ToolState.Running && !holdTools) toolJobs[id] = job.copy(state = ToolState.Done, progress = 1.0)
+                json(toolJobs.getValue(id))
+            }
             else -> respondError(HttpStatusCode.NotFound)
         }
     }

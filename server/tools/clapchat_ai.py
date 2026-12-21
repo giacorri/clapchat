@@ -6,6 +6,9 @@ Subcommands print one JSON document on stdout; progress goes to stderr as "PROGR
   check                    which features work with the installed packages
   transcribe --audio F...  word timestamps with faster-whisper (16 kHz mono 16-bit WAV input)
   track --video F ...      horizontal position of the main subject over time, with OpenCV
+  matte --video F ... -- ENCODER ARGS
+                           the person cut out of each frame with Robust Video Matting (ONNX), composited over a
+                           transparent, blurred or coloured background and piped into ffmpeg
 """
 import argparse
 import json
@@ -47,6 +50,14 @@ def cmd_check(_args):
         doc["versions"]["numpy"] = numpy.__version__
     except Exception as e:  # noqa: BLE001
         doc["errors"]["opencv"] = str(e)
+    doc["matte"] = False
+    try:
+        import onnxruntime
+        doc["versions"]["onnxruntime"] = onnxruntime.__version__
+        doc["matte_providers"] = onnxruntime.get_available_providers()
+        doc["matte"] = doc["opencv"]
+    except Exception as e:  # noqa: BLE001
+        doc["errors"]["matte"] = str(e)
     doc["ok"] = doc["whisper"] and doc["opencv"]
     emit(doc)
 
@@ -245,6 +256,118 @@ def best(boxes, width, last, key):
     return float(last[key])
 
 
+# --- matte ------------------------------------------------------------------------------------
+
+# Robust Video Matting (Lin et al. 2021), MobileNetV3 variant: GPL-3.0, https://github.com/PeterL1n/RobustVideoMatting
+RVM_URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
+RVM_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
+
+
+def rvm_model(path, model_dir):
+    """The model file: the configured one, or the release file downloaded once into model_dir and checked."""
+    import hashlib
+    import os
+    import urllib.request
+    if path:
+        return path
+    folder = os.path.join(model_dir or os.path.join(os.path.expanduser("~"), ".cache", "clapchat"), "rvm")
+    target = os.path.join(folder, "rvm_mobilenetv3_fp32.onnx")
+    if os.path.exists(target):
+        return target
+    os.makedirs(folder, exist_ok=True)
+    tmp = target + ".part"
+    urllib.request.urlretrieve(RVM_URL, tmp)
+    with open(tmp, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()
+    if digest != RVM_SHA256:
+        os.remove(tmp)
+        raise SystemExit("The background removal model did not download correctly")
+    os.replace(tmp, target)
+    return target
+
+
+def rvm_session(model, device, threads):
+    import onnxruntime as ort
+    opts = ort.SessionOptions()
+    if threads:
+        opts.intra_op_num_threads = threads
+    available = ort.get_available_providers()
+    preferred = [] if device == "cpu" else [p for p in ("CUDAExecutionProvider", "CoreMLExecutionProvider") if p in available]
+    for providers in ([*preferred, "CPUExecutionProvider"], ["CPUExecutionProvider"]):
+        try:
+            return ort.InferenceSession(model, sess_options=opts, providers=providers)
+        except Exception:  # noqa: BLE001 - an accelerator that cannot load the model: try the CPU
+            if providers == ["CPUExecutionProvider"]:
+                raise
+    raise SystemExit("unreachable")
+
+
+def cmd_matte(args):
+    import time
+
+    import cv2
+    import numpy as np
+    w, h = args.width, args.height
+    session = rvm_session(rvm_model(args.model, args.model_dir), args.device, args.threads)
+    # The network works on a copy about 450 px across and refines the edges at full size (RVM's guidance: 0.25 at 1080p).
+    ratio = np.array([min(1.0, 448.0 / max(w, h))], dtype=np.float32)
+    rec = [np.zeros((1, 1, 1, 1), dtype=np.float32)] * 4
+    clear = args.backdrop == "clear"
+    if args.backdrop == "color":
+        c = args.color.lstrip("#")
+        backdrop = np.array([int(c[i:i + 2], 16) for i in (0, 2, 4)], dtype=np.float32).reshape(1, 1, 3) / 255.0
+    decode = [args.ffmpeg, "-v", "error", "-ss", f"{args.start:.6f}", "-t", f"{args.end - args.start:.6f}", "-i", args.video,
+              "-an", "-vf", f"fps={args.fps},scale={w}:{h},format=rgb24", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    encode = [args.ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba" if clear else "rgb24", "-s", f"{w}x{h}",
+              "-r", args.fps, "-i", "-", *args.encoder]
+    expected = max(1, round((args.end - args.start) * eval_rate(args.fps)))
+    size = w * h * 3
+    n = 0
+    spent = 0.0
+    with subprocess.Popen(decode, stdout=subprocess.PIPE) as src, subprocess.Popen(encode, stdin=subprocess.PIPE) as out:
+        while True:
+            buf = src.stdout.read(size)
+            if len(buf) < size:
+                break
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3)
+            started = time.monotonic()
+            x = (frame.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
+            fgr, pha, *rec = session.run(None, {"src": x, "r1i": rec[0], "r2i": rec[1], "r3i": rec[2], "r4i": rec[3], "downsample_ratio": ratio})
+            fgr = fgr[0].transpose(1, 2, 0)
+            a = pha[0, 0][..., None]
+            if clear:
+                # Straight alpha; the colour under fully clear pixels is zeroed so it compresses and never leaks.
+                rgb = np.where(a > 1.0 / 255.0, fgr, 0.0)
+                pixels = np.concatenate([rgb, a], axis=2)
+            else:
+                if args.backdrop == "blur":
+                    sigma = max(w, h) * 0.02
+                    behind = cv2.GaussianBlur(frame, (0, 0), sigma).astype(np.float32) / 255.0 * 0.78
+                else:
+                    behind = backdrop
+                pixels = fgr * a + behind * (1.0 - a)
+            spent += time.monotonic() - started
+            out.stdin.write((np.clip(pixels, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8).tobytes())
+            n += 1
+            if n % 5 == 0:
+                progress(n / expected)
+        out.stdin.close()
+        if out.wait() != 0:
+            raise SystemExit("ffmpeg could not write the result")
+        if src.wait() != 0:
+            raise SystemExit("ffmpeg could not read the video")
+    if n == 0:
+        raise SystemExit("No picture found in this clip")
+    emit({"frames": n, "provider": session.get_providers()[0], "msPerFrame": round(1000.0 * spent / n, 1)})
+
+
+def eval_rate(text):
+    if "/" in text:
+        a, b = text.split("/", 1)
+        return float(a) / float(b) if float(b) else 30.0
+    return float(text)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="clapchat_ai")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -266,8 +389,25 @@ def main():
     k.add_argument("--height", type=int, required=True, help="display height of the source")
     k.add_argument("--fps", type=float, default=4.0)
     k.add_argument("--ffmpeg", default="ffmpeg")
+    m = sub.add_parser("matte")
+    m.add_argument("--video", required=True)
+    m.add_argument("--start", type=float, required=True)
+    m.add_argument("--end", type=float, required=True)
+    m.add_argument("--width", type=int, required=True, help="width of the result, even")
+    m.add_argument("--height", type=int, required=True, help="height of the result, even")
+    m.add_argument("--fps", required=True, help="frame rate as ffmpeg writes it, e.g. 30000/1001")
+    m.add_argument("--backdrop", choices=["clear", "blur", "color"], required=True)
+    m.add_argument("--color", default="#000000")
+    m.add_argument("--model")
+    m.add_argument("--model-dir")
+    m.add_argument("--device", default="auto")
+    m.add_argument("--threads", type=int, default=0)
+    m.add_argument("--ffmpeg", default="ffmpeg")
+    m.add_argument("encoder", nargs=argparse.REMAINDER, help="after --: ffmpeg output arguments for the result")
     args = parser.parse_args()
-    {"check": cmd_check, "transcribe": cmd_transcribe, "track": cmd_track}[args.cmd](args)
+    if args.cmd == "matte":
+        args.encoder = args.encoder[1:] if args.encoder[:1] == ["--"] else args.encoder
+    {"check": cmd_check, "transcribe": cmd_transcribe, "track": cmd_track, "matte": cmd_matte}[args.cmd](args)
 
 
 if __name__ == "__main__":

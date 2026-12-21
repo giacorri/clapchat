@@ -16,6 +16,10 @@ import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
+import app.clapchat.shared.model.StabilizeLevel
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -33,6 +37,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.readBytes
 import kotlin.math.abs
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
@@ -46,7 +51,7 @@ import kotlin.test.assertTrue
 class ToolsTest {
     private val token = "tools-token"
 
-    private class Env(val api: ClapchatClient, val dir: Path, val services: Services)
+    private class Env(val api: ClapchatClient, val dir: Path, val services: Services, val url: String)
 
     private fun withServer(block: suspend Env.() -> Unit) {
         val dir = Files.createTempDirectory("clapchat-tools")
@@ -62,7 +67,7 @@ class ToolsTest {
             runBlocking {
                 val port = server.engine.resolvedConnectors().first().port
                 val api = ClapchatClient("http://127.0.0.1:$port", token) { cfg -> HttpClient(CIO) { cfg(this) } }
-                Env(api, dir, services).block()
+                Env(api, dir, services, "http://127.0.0.1:$port").block()
                 api.close()
             }
         } finally {
@@ -371,6 +376,170 @@ class ToolsTest {
 
     private fun testFile(dir: Path, name: String) = dir.resolve(name)
 
+    // --- picture fixes: stabilize, remove background ---------------------------------------------
+
+    /** The public-domain portrait in the test resources, slowly zooming for [seconds], with sound. */
+    private fun personClip(dir: Path, name: String, seconds: Int): Path {
+        val still = dir.resolve("person.jpg").also { Files.copy(assertNotNull(javaClass.getResourceAsStream("/person.jpg")), it, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+        val f = dir.resolve(name)
+        ffmpeg("-loop", "1", "-i", still.toString(), "-f", "lavfi", "-i", "sine=frequency=440:duration=$seconds",
+            "-vf", "scale=360:450,zoompan=z='1.0+0.0015*on':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=360x450:fps=30,format=yuv420p",
+            "-t", "$seconds", "-c:v", "libx264", "-c:a", "aac", "-shortest", f.toString())
+        return f
+    }
+
+    /** Mean distance in pixels the test clip moves from one frame to the next. */
+    private fun shakePx(f: Path): Double =
+        // The clip is 4x the 80x100 analysis size.
+        shiftPerFrame(grayFrames(f, 80, 100), 80, 100) * 4
+
+    /** One frame as RGBA bytes, w x h. */
+    private fun rgba(f: Path, seconds: Double, w: Int, h: Int): ByteArray =
+        output("ffmpeg", "-v", "error", "-ss", "$seconds", "-i", f.toString(), "-frames:v", "1", "-vf", "scale=$w:$h,format=rgba", "-f", "rawvideo", "-")
+
+    @Test fun CC_AI_07_stabilizeTakesTheShakeOutKeepsTheSoundAndOffPutsTheClipBack() = withServer {
+        val src = upload(shakyClip(dir, "shaky.mp4", 3), "a")
+        var p = project(src, format = AspectFormat.Landscape)
+        val clip = TimelineOps.clips(p)[0]
+        p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, 2_500_000))
+        assertTrue(ToolKind.Stabilize in services.tools.available(), "this test needs an ffmpeg with vid.stab")
+
+        val req = ToolRequest(ToolKind.Stabilize, clip.id, fix = PictureFix(stabilize = StabilizeLevel.Medium))
+        val res = run(p.id, req)
+        val made = assertNotNull(res.asset)
+        assertEquals(PictureFix(stabilize = StabilizeLevel.Medium), made.origin?.fix)
+        assertEquals(ToolKind.Stabilize, made.origin?.tool)
+        // Half a second of handle on each side, cut at the file's own start and end.
+        assertEquals(0L, made.origin?.sourceInUs); assertEquals(3_000_000L, made.origin?.sourceOutUs)
+        assertEquals(500_000L, res.sourceInUs); assertEquals(2_500_000L, res.sourceOutUs)
+        assertTrue(made.hasAudio)
+        assertTrue(abs(durationS(file(made), "a:0") - 3.0) < 0.1)
+
+        val before = shakePx(testFile(dir, "shaky.mp4"))
+        val after = shakePx(file(made))
+        assertTrue(before > 8, "the test clip shakes ($before px a frame)")
+        assertTrue(after < before * 0.2, "shake $before px a frame before, $after after")
+
+        val applied = api.save(TimelineOps.applyTool(p, req, res))
+        val c = TimelineOps.clips(applied)[0]
+        assertEquals(made.id, c.assetId)
+        assertEquals(500_000L, c.sourceInUs); assertEquals(2_500_000L, c.sourceOutUs)
+        assertEquals(StabilizeLevel.Medium, PictureFixes.fixOf(applied, c.id).stabilize)
+
+        // The same fix again is the same file; Off is the clip's own file at the same place.
+        assertEquals(made.id, run(p.id, req).asset?.id)
+        val off = ToolRequest(ToolKind.Stabilize, clip.id, fix = PictureFix())
+        val back = TimelineOps.applyTool(applied, off, run(applied.id, off))
+        assertEquals(src.id, TimelineOps.clips(back)[0].assetId)
+        assertEquals(500_000L, TimelineOps.clips(back)[0].sourceInUs); assertEquals(2_500_000L, TimelineOps.clips(back)[0].sourceOutUs)
+    }
+
+    @Test fun CC_AI_07_CC_AI_02_theAgentStabilizesAndRemovesTheBackgroundOverMcp() = withServer {
+        needAi()
+        val src = upload(personClip(dir, "person.mp4", 2), "a")
+        val p = api.save(project(src))
+        val clipId = TimelineOps.clips(p)[0].id
+        val http = java.net.http.HttpClient.newHttpClient()
+        fun call(name: String, args: String): kotlinx.serialization.json.JsonObject {
+            val body = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"$name","arguments":{"projectId":"p","clipId":"$clipId"$args}}}"""
+            val req = java.net.http.HttpRequest.newBuilder(java.net.URI("$url/mcp")).header("Authorization", "Bearer $token").header("Content-Type", "application/json")
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build()
+            val reply = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString()).body()
+            return assertNotNull(Json.parseToJsonElement(reply).jsonObject["result"], reply).jsonObject
+        }
+        val stab = call("stabilize_clip", ""","level":"light"""")
+        assertEquals("false", stab["isError"]!!.jsonPrimitive.content, stab.toString())
+        val cut = call("remove_background", ""","background":"blur"""")
+        assertEquals("false", cut["isError"]!!.jsonPrimitive.content, cut.toString())
+        val text = cut["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertContains(text, """"stabilize":"light""""); assertContains(text, """"background":"blur"""")
+        val after = api.project("p")
+        assertEquals(PictureFix(StabilizeLevel.Light, Backdrop.Blur), PictureFixes.fixOf(after, clipId))
+        assertEquals("true", call("stabilize_clip", ""","level":"wobbly"""")["isError"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun CC_AI_07_aFixStopsWhenCancelledAndLeavesNoFile() = withServer {
+        val src = upload(shakyClip(dir, "long.mp4", 20), "a")
+        val p = api.save(project(src, format = AspectFormat.Landscape))
+        val assetsBefore = services.store.assets().size
+        val job = api.startTool(p.id, ToolRequest(ToolKind.Stabilize, TimelineOps.clips(p)[0].id, fix = PictureFix(stabilize = StabilizeLevel.Strong)))
+        var j = api.tool(job.id)
+        while (j.state == ToolState.Queued) { delay(50); j = api.tool(job.id) }
+        assertEquals(ToolState.Failed, api.cancelTool(job.id).state)
+        delay(1500)
+        val stopped = api.tool(job.id)
+        assertEquals(ToolState.Failed, stopped.state)
+        assertEquals(ErrorCodes.TOOL_CANCELLED, stopped.error?.code)
+        assertEquals(assetsBefore, services.store.assets().size)
+        assertTrue(Files.list(dir.resolve("work")).use { it.count() } == 0L, "the job's work folder is gone")
+    }
+
+    @Test fun CC_AI_02_aCutOutStopsAtOnceWhenCancelled() = withServer {
+        needAi()
+        val src = upload(personClip(dir, "long-person.mp4", 20), "a")
+        val p = api.save(project(src))
+        val job = api.startTool(p.id, ToolRequest(ToolKind.RemoveBackground, TimelineOps.clips(p)[0].id, fix = PictureFix(backdrop = Backdrop.Blur)))
+        var j = api.tool(job.id)
+        // Stopped mid-way, while the helper is cutting frames and has written nothing to its output yet.
+        while (j.progress < 0.1 && j.state != ToolState.Done) { delay(100); j = api.tool(job.id) }
+        assertEquals(ToolState.Failed, api.cancelTool(job.id).state)
+        val stoppedAt = System.currentTimeMillis()
+        while (Files.list(dir.resolve("work")).use { it.count() } > 0L && System.currentTimeMillis() - stoppedAt < 5_000) delay(100)
+        assertTrue(Files.list(dir.resolve("work")).use { it.count() } == 0L, "the cut-out kept working after the stop")
+        assertEquals(ErrorCodes.TOOL_CANCELLED, api.tool(job.id).error?.code)
+    }
+
+    @Test fun CC_AI_02_removeBackgroundCutsThePersonOutOverClearOrColour() = withServer {
+        needAi()
+        val src = upload(personClip(dir, "person.mp4", 2), "a")
+        val p = api.save(project(src))
+        val clipId = TimelineOps.clips(p)[0].id
+        assertTrue(ToolKind.RemoveBackground in services.tools.available())
+
+        // Clear: a transparent .mov the export takes as such; outside the person nothing, on the person everything.
+        val clear = assertNotNull(run(p.id, ToolRequest(ToolKind.RemoveBackground, clipId, fix = PictureFix(backdrop = Backdrop.Clear))).asset)
+        val file = file(clear)
+        assertTrue(file.toString().endsWith(".mov"))
+        assertContains(String(output("ffprobe", "-v", "error", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", file.toString())), "yuva444p")
+        val w = 36; val h = 45
+        val frame = rgba(file, 1.0, w, h)
+        fun alpha(x: Int, y: Int) = frame[(y * w + x) * 4 + 3].toInt() and 0xFF
+        assertTrue(alpha(1, 1) < 10 && alpha(w - 2, 2) < 10, "the corners are background: ${alpha(1, 1)}, ${alpha(w - 2, 2)}")
+        assertTrue(alpha(w * 6 / 10, h * 6 / 10) > 245, "the chest is the person: ${alpha(w * 6 / 10, h * 6 / 10)}")
+        assertTrue(clear.hasAudio)
+        // The preview plays it over black, as the bottom of the export does.
+        val proxy = services.store.assetCache(clear.id).resolve("proxy.mp4")
+        assertTrue(rgba(proxy, 1.0, w, h).let { (it[4].toInt() and 0xFF) < 16 })
+
+        // Stabilized and over a colour: both fixes in one file made from the clip's own one.
+        val fix = PictureFix(stabilize = StabilizeLevel.Light, backdrop = Backdrop.Color, color = "#22C55E")
+        val both = assertNotNull(run(p.id, ToolRequest(ToolKind.RemoveBackground, clipId, fix = fix)).asset)
+        assertEquals(src.id, both.origin?.sourceAssetId)
+        assertEquals(fix, both.origin?.fix)
+        val green = rgba(file(both), 1.0, w, h)
+        val (r, g, b) = Triple(green[4].toInt() and 0xFF, green[5].toInt() and 0xFF, green[6].toInt() and 0xFF)
+        assertTrue(abs(r - 0x22) < 24 && abs(g - 0xC5) < 24 && abs(b - 0x5E) < 24, "corner colour $r,$g,$b")
+    }
+
+    @Test fun CC_AI_07_fixedFilesNoClipUsesAreDeletedAfterAWhile() = withServer {
+        val src = upload(shakyClip(dir, "shaky.mp4", 2), "a")
+        val p = api.save(project(src, format = AspectFormat.Landscape))
+        val clipId = TimelineOps.clips(p)[0].id
+        val light = ToolRequest(ToolKind.Stabilize, clipId, fix = PictureFix(stabilize = StabilizeLevel.Light))
+        val strong = ToolRequest(ToolKind.Stabilize, clipId, fix = PictureFix(stabilize = StabilizeLevel.Strong))
+        val a = assertNotNull(run(p.id, light).asset)
+        val used = api.save(TimelineOps.applyTool(p, light, run(p.id, light)))
+        val b = assertNotNull(run(used.id, strong).asset)
+        val bFile = file(b)
+        val now = System.currentTimeMillis()
+        services.tools.sweepFixes(now)
+        assertNotNull(services.store.asset(b.id), "a file not used yet is kept: the app has not applied it")
+        services.tools.sweepFixes(now + 25 * 3_600_000L)
+        assertNotNull(services.store.asset(a.id), "the clip plays it")
+        assertEquals(null, services.store.asset(b.id))
+        assertTrue(!bFile.exists())
+    }
+
     /**
      * [text] spoken after 1 s of silence, over a plain picture: by espeak-ng, or by ffmpeg's own flite
      * voice when espeak-ng is not installed (ffmpeg builds with libflite, as Ubuntu's does).
@@ -403,11 +572,6 @@ class ToolsTest {
     }
 
     /** Every frame as a w x h grayscale picture. */
-    private fun grayFrames(f: Path, w: Int = 16, h: Int = 16): List<ByteArray> {
-        val raw = output("ffmpeg", "-v", "error", "-i", f.toString(), "-vf", "scale=$w:$h:flags=area,format=gray", "-f", "rawvideo", "-")
-        return raw.toList().chunked(w * h).map { it.toByteArray() }
-    }
-
     private fun mirror(frame: ByteArray, horizontal: Boolean, w: Int = 16, h: Int = 16) = ByteArray(frame.size) { i ->
         val x = i % w; val y = i / w
         if (horizontal) frame[y * w + (w - 1 - x)] else frame[(h - 1 - y) * w + x]

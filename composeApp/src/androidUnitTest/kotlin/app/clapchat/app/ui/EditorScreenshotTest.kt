@@ -43,11 +43,11 @@ class EditorScreenshotTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     private val allTools = listOf(ToolKind.Reverse, ToolKind.Freeze, ToolKind.SlowMotion, ToolKind.Denoise, ToolKind.Reframe,
-        ToolKind.Captions, ToolKind.CutSilences, ToolKind.FlipH, ToolKind.FlipV)
+        ToolKind.Captions, ToolKind.CutSilences, ToolKind.FlipH, ToolKind.FlipV, ToolKind.Stabilize, ToolKind.RemoveBackground)
 
-    private fun editor(paired: Boolean = false): EditorRobot {
+    private fun editor(paired: Boolean = false, setUp: (FakeServer) -> Unit = {}): EditorRobot {
         val project = Fixtures.threeClips()
-        val server = if (paired) FakeServer(allTools).also { it.projects[project.id] = project } else null
+        val server = if (paired) FakeServer(allTools).also { it.projects[project.id] = project; setUp(it) } else null
         val robot = EditorRobot(rule, FakePlatform(server), project.id)
         if (paired) robot.connect()
         robot.open(project)
@@ -105,6 +105,34 @@ class EditorScreenshotTest {
     @Test fun panelCrop() = clipPanel("Crop", "panel_crop", paired = true)
     @Test fun panelTransition() = clipPanel("Transition", "panel_transition")
     @Test fun panelSlowMotion() = clipPanel("Slow-mo", "panel_slowmo", paired = true)
+    @Test fun panelStabilize() = clipPanel("Stabilize", "panel_stabilize", paired = true)
+
+    /** Medium picked while the server works: the ring on its tile, real progress and Stop, the thin bar on the clip. */
+    @Test fun panelStabilizeWorking() {
+        val robot = editor(paired = true) { it.holdTools = true; it.toolResult = { _, _ -> null } }
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Stabilize")
+        rule.onNodeWithText("Medium").performClick()
+        robot.idle()
+        shot("panel_stabilize_working")
+    }
+
+    /** A colour behind the person: the four backdrops drawn, the swatches, the compare button once it is done. */
+    @Test fun panelRemoveBackground() {
+        val robot = editor(paired = true) { s ->
+            s.toolResult = { req, _ ->
+                app.clapchat.shared.api.ToolResult(
+                    asset = app.clapchat.shared.model.AssetRef("a-cut", "a-cut.mov", app.clapchat.shared.model.MediaKind.Video, 4 * SECOND, 1920, 1080, true,
+                        origin = app.clapchat.shared.model.AssetOrigin("a", req.tool, 0, 4 * SECOND, fix = req.fix)),
+                    sourceInUs = 0, sourceOutUs = 4 * SECOND)
+            }
+        }
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Remove BG")
+        rule.onNodeWithText("Colour").performClick()
+        robot.awaitProject { p -> app.clapchat.shared.model.TimelineOps.clips(p)[0].assetId == "a-cut" }
+        shot("panel_remove_bg")
+    }
 
     /**
      * The first clip selected with three keyframes, the playhead walked onto the last by the arrows: the diamonds

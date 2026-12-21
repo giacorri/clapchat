@@ -33,6 +33,16 @@ data class ToolsConfig(
     val slowMotionMaxSeconds: Double = 15.0,
     /** A tool step taking longer than this fails. */
     val timeoutSeconds: Long = 3600,
+    /** An ffmpeg built with vid.stab for Stabilize; null uses the server's own ffmpeg. Stabilize is offered only when one has it. */
+    val stabilizeFfmpeg: String? = null,
+    /** Longest source window that can be stabilized or have its background removed, in seconds. */
+    val fixMaxSeconds: Double = 60.0,
+    /** Robust Video Matting ONNX model for Remove background; null downloads rvm_mobilenetv3_fp32.onnx into the models folder. */
+    val matteModel: String? = null,
+    /** "auto" (the platform's accelerator when onnxruntime has one, else the CPU) or "cpu" for Remove background. */
+    val matteDevice: String = "auto",
+    /** A stabilized or background-free file no clip has used for this long is deleted; the same fix is then made again. */
+    val fixKeepHours: Double = 24.0,
 ) {
     companion object {
         fun fromEnv(env: Map<String, String>): ToolsConfig {
@@ -55,6 +65,11 @@ data class ToolsConfig(
                 reverseMaxSeconds = get("REVERSE_MAX_SECONDS")?.toDouble() ?: d.reverseMaxSeconds,
                 slowMotionMaxSeconds = get("SLOWMO_MAX_SECONDS")?.toDouble() ?: d.slowMotionMaxSeconds,
                 timeoutSeconds = get("TOOLS_TIMEOUT_SECONDS")?.toLong() ?: d.timeoutSeconds,
+                stabilizeFfmpeg = get("STABILIZE_FFMPEG"),
+                fixMaxSeconds = get("FIX_MAX_SECONDS")?.toDouble() ?: d.fixMaxSeconds,
+                matteModel = get("MATTE_MODEL"),
+                matteDevice = get("MATTE_DEVICE") ?: d.matteDevice,
+                fixKeepHours = get("FIX_KEEP_HOURS")?.toDouble() ?: d.fixKeepHours,
             )
         }
     }

@@ -41,6 +41,11 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `CLAPCHAT_RIFE_MODEL` | `rife-v4.6` next to the binary | RIFE model folder |
 | `CLAPCHAT_RIFE_GPU` | auto | Vulkan GPU id for RIFE (`-1` for CPU) |
 | `CLAPCHAT_RNNOISE_MODEL` | — | RNNoise model (`.rnnn`): adds ffmpeg's `arnndn` speech denoiser to Clean sound |
+| `CLAPCHAT_STABILIZE_FFMPEG` | `CLAPCHAT_FFMPEG` | An ffmpeg built with `libvidstab`, when the main one lacks it (Homebrew: `ffmpeg-full`) |
+| `CLAPCHAT_FIX_MAX_SECONDS` | `60` | Longest clip window that can be stabilized or cut out (a transparent cut-out: at most 30 s) |
+| `CLAPCHAT_MATTE_MODEL` | downloaded | Robust Video Matting ONNX file for Remove background; by default fetched once into `<models>/rvm` and checked by SHA-256 |
+| `CLAPCHAT_MATTE_DEVICE` | `auto` | `auto` (CUDA, then Core ML, then CPU, whichever onnxruntime offers), `cuda`, `coreml` or `cpu` |
+| `CLAPCHAT_FIX_KEEP_HOURS` | `24` | How long a stabilized or cut-out file no clip uses is kept before it is deleted |
 | `OPENCHATCUT_URL` | `http://openchatcut:5199` | OpenChatCut as seen from the server |
 | `OPENCHATCUT_MCP_PATH` | `/api/external-mcp/mcp` | External MCP path |
 | `OPENCHATCUT_MCP_TOKEN` | — | External MCP token configured in OpenChatCut |
@@ -68,8 +73,8 @@ CA installed **and** a build whose network security config trusts user CAs; plai
 network and a VPN (WireGuard, Tailscale) is the simpler and equally private default.
 
 ## Server tools
-The app's Reverse, Flip, Freeze frame, Clean sound, Slow motion, Cut silences, Captions and Reframe run on the
-server (`server/.../tools/`). Each request becomes a job (`POST /api/v1/projects/{id}/tools`, then
+The app's Reverse, Flip, Freeze frame, Clean sound, Slow motion, Cut silences, Captions, Reframe, Stabilize and
+Remove background run on the server (`server/.../tools/`). Each request becomes a job (`POST /api/v1/projects/{id}/tools`, then
 `GET /api/v1/tools/{job}`); the server reads the project but never changes it: the app applies the result as one
 undoable edit. Jobs run one at a time at low priority and are kept in `<data>/tools`; files they make are new
 assets in the media folder, with proxies like uploads, and the same request made again reuses them.
@@ -80,6 +85,15 @@ assets in the media folder, with proxies like uploads, and the same request made
   OpenCV (faces, then people, then motion, then visual saliency). The server runs `clapchat_ai.py check` at startup
   and lists in `/api/v1/info` only the tools that work. The Docker image ships it ready; outside Docker run
   `server/tools/setup-venv.sh` and point `CLAPCHAT_PYTHON` at `server/tools/.venv/bin/python`.
+- **Picture fixes** (Stabilize, Remove background): one file per source, window and look, always made from the
+  clip's own file, so a second fix never stacks on the first and Off is the original again. Stabilize is ffmpeg
+  `vidstabdetect` + `vidstabtransform` (needs an ffmpeg with `libvidstab`: Debian's has it, Homebrew's `ffmpeg` does
+  not, so point `CLAPCHAT_STABILIZE_FFMPEG` at `ffmpeg-full`). Remove background runs
+  [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (MobileNetV3, fp32 ONNX, 15 MB, **GPL-3.0**,
+  compatible with this project's AGPL-3.0) through onnxruntime. "Nothing behind" is a ProRes 4444 `.mov` with alpha
+  (about 19 MB per second at 1080p, hence the 30 s limit) that OpenChatCut imports as a transparent clip; blur and
+  colour are ordinary MP4s. A fix job can be stopped (`DELETE /api/v1/tools/{job}`): its process and partial file go.
+  Fixed files no clip uses are deleted after `CLAPCHAT_FIX_KEEP_HOURS`, checked after each job and every hour.
 - The first caption job downloads the Whisper model (`small`: about 480 MB) into `CLAPCHAT_MODELS_DIR`.
 - **NVIDIA GPU**: `CLAPCHAT_TOOLS_ENCODER=nvenc` encodes on the GPU. `CLAPCHAT_WHISPER_DEVICE=cuda` with
   `CLAPCHAT_WHISPER_COMPUTE_TYPE=float16` runs speech recognition on it; that needs the NVIDIA container runtime and

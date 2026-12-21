@@ -76,6 +76,8 @@ the export's test project to `fx-preview/`, to compare with the export's own fra
   helper's packages (`server/tools/setup-venv.sh` makes `server/tools/.venv`, which the tests pick up; or set
   `CLAPCHAT_PYTHON`) and `espeak-ng` for test speech (or `CLAPCHAT_TEST_ESPEAK`). They use the `tiny` Whisper model,
   downloaded once into the Hugging Face cache.
+  Stabilize needs an ffmpeg with `libvidstab` (measured: a shaken portrait's frame-to-frame shift drops below a fifth
+  of what it was); Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours.
 
 ## End-to-end export (real backend)
 `EndToEndTest` renders through OpenChatCut and checks the files with ffprobe and ffmpeg. It is skipped
@@ -90,7 +92,13 @@ unless `CLAPCHAT_E2E=1`.
 - `CC_OVER_02_CC_OVER_06_stickersAndEffectsRenderWhereThePreviewShowsThem`: a sticker's pop measured by its width
   in the frame, a flash by its brightness over time, and the shake by where a bar lands, each against the shared
   model's own numbers.
-- `CLAPCHAT_E2E_OUTPUT=<dir>` keeps the rendered files (and the font frames) to look at.
+- `CC_AI_02_aCutOutPersonExportsOverTheClipBelow`: a portrait cut out with nothing behind it (Remove background, run
+  by the server's own job) as an overlay over a magenta clip; in the exported frame the magenta must show around the
+  head, where an opaque overlay would cover it. Needs the Python helper (`CLAPCHAT_PYTHON`).
+- `CC_AI_07_aStabilizedClipExportsSteady`: the same shaky clip twice, the second stabilized (Strong); in the export the
+  second half must move from frame to frame under a quarter of the first. Needs an ffmpeg with vid.stab on this side.
+- `CLAPCHAT_E2E_OUTPUT=<dir>` keeps the rendered files (and the font frames) to look at. Each run deletes what it added
+  to the shared media folder, the files tools made included.
 
 ```sh
 CLAPCHAT_E2E=1 \

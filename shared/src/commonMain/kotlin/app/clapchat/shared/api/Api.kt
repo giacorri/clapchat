@@ -225,7 +225,7 @@ data class ExportJob(
 @Serializable
 data class ToolRequest(
     val tool: ToolKind,
-    /** The clip to work on; null for whole-project tools (captions over every clip). */
+    /** The clip to work on (or the overlay, for picture fixes); null for whole-project tools (captions over every clip). */
     val clipId: String? = null,
     /** Timeline time for freeze frames. */
     val atUs: Long? = null,
@@ -236,6 +236,8 @@ data class ToolRequest(
     val captionPreset: CaptionPreset = CaptionPreset.Classic,
     /** Also cut filler words ("ehm", "uh") when cutting silences. */
     val fillers: Boolean = false,
+    /** The whole picture fix wanted on the item for [ToolKind.Stabilize] and [ToolKind.RemoveBackground] (see [app.clapchat.shared.model.PictureFixes]). */
+    val fix: app.clapchat.shared.model.PictureFix? = null,
 )
 
 @Serializable
@@ -298,6 +300,8 @@ object ErrorCodes {
     /** An export stopped on request: a failed job with this code, so older apps still read it. */
     const val EXPORT_CANCELLED = "export_cancelled"
     const val TOOL_UNAVAILABLE = "tool_unavailable"
+    /** A tool job stopped on request (`DELETE` on the job). */
+    const val TOOL_CANCELLED = "tool_cancelled"
     const val TOOL_FAILED = "tool_failed"
     /** No agent brain is set up or logged in on the server; the message says how to set one up. */
     const val AGENT_UNAVAILABLE = "agent_unavailable"

@@ -1,0 +1,237 @@
+package app.clapchat.app.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import app.clapchat.app.EditorModel
+import app.clapchat.app.ToolUi
+import app.clapchat.app.generated.Res
+import app.clapchat.app.generated.*
+import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.PictureFix
+import app.clapchat.shared.model.PictureFixes
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.ToolKind
+import org.jetbrains.compose.resources.stringResource
+import kotlin.math.roundToInt
+
+/**
+ * Stabilize: four levels, each drawn as the way the picture moves at it. Picking one starts the server's work at once; the
+ * picked tile fills with a ring while it works and the editor stays free, then the clip plays its steadied file.
+ */
+@Composable
+fun StabilizePanel(model: EditorModel, project: Project, itemId: String, onCompare: (Boolean) -> Unit) {
+    val state by model.state.collectAsState()
+    val fix = PictureFixes.fixOf(project, itemId)
+    val work = state.tool?.takeIf { it.itemId == itemId && it.kind in PictureFixes.TOOLS }
+    val pending = work?.fix?.stabilize?.takeIf { work.kind == ToolKind.Stabilize }
+    Text(stringResource(Res.string.stabilize_body), style = Type.caption)
+    Spacer(Modifier.height(12.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        listOf(
+            Triple(StabilizeLevel.Off, Icons.ShakeHard, Res.string.stabilize_off),
+            Triple(StabilizeLevel.Light, Icons.ShakeLight, Res.string.stabilize_light),
+            Triple(StabilizeLevel.Medium, Icons.ShakeSoft, Res.string.stabilize_medium),
+            Triple(StabilizeLevel.Strong, Icons.ShakeNone, Res.string.stabilize_strong),
+        ).forEach { (level, icon, label) ->
+            FixTile(icon, stringResource(label), selected = (pending ?: fix.stabilize) == level, progress = work?.progress?.takeIf { pending == level }) {
+                model.picture(itemId, ToolKind.Stabilize, fix.copy(stabilize = level))
+            }
+        }
+    }
+    FixFooter(model, work, enabled = !fix.isNone, onCompare)
+}
+
+/**
+ * Remove background: what goes behind the person, each choice drawn with a person in front of it; a colour opens its
+ * swatches. Same progress and compare as [StabilizePanel]; a stabilization on the clip is kept.
+ */
+@Composable
+fun RemoveBackgroundPanel(model: EditorModel, project: Project, itemId: String, onCompare: (Boolean) -> Unit) {
+    val state by model.state.collectAsState()
+    val fix = PictureFixes.fixOf(project, itemId)
+    val work = state.tool?.takeIf { it.itemId == itemId && it.kind in PictureFixes.TOOLS }
+    val pendingFix = work?.fix?.takeIf { work.kind == ToolKind.RemoveBackground }
+    val shown = pendingFix ?: fix
+    Text(stringResource(Res.string.remove_bg_body), style = Type.caption)
+    Spacer(Modifier.height(12.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        val swatch = hexColor(shown.color ?: model.lastBackdropColor)
+        listOf(
+            Triple(Backdrop.Original, Res.string.remove_bg_off, null),
+            Triple(Backdrop.Clear, Res.string.remove_bg_clear, @Composable { m: Modifier -> BackdropLook(m) { checker() } }),
+            Triple(Backdrop.Blur, Res.string.remove_bg_blur, @Composable { m: Modifier -> BackdropLook(m) { blurLook() } }),
+            Triple(Backdrop.Color, Res.string.remove_bg_color, @Composable { m: Modifier -> BackdropLook(m, person = onColor(swatch)) { drawRect(swatch) } }),
+        ).forEach { (backdrop, label, look) ->
+            FixTile(Icons.BackdropOriginal, stringResource(label), selected = shown.backdrop == backdrop, progress = work?.progress?.takeIf { pendingFix?.backdrop == backdrop }, look = look) {
+                model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = backdrop, color = if (backdrop == Backdrop.Color) model.lastBackdropColor else null))
+            }
+        }
+    }
+    AnimatedVisibility(shown.backdrop == Backdrop.Color, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PictureFixes.COLORS.forEach { hex ->
+                val picked = shown.color.equals(hex, ignoreCase = true)
+                Box(
+                    Modifier.size(40.dp).semantics { selected = picked; role = Role.RadioButton }.testTag("backdrop-$hex")
+                        .clip(CircleShape).border(if (picked) 3.dp else 1.dp, if (picked) Palette.accent else Palette.border, CircleShape)
+                        .padding(5.dp).clip(CircleShape).background(hexColor(hex))
+                        .pointerInput(hex) { detectTapGestures { model.lastBackdropColor = hex; model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = Backdrop.Color, color = hex)) } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (picked) Icon(Icons.Check, null, tint = onColor(hexColor(hex)), modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+    FixFooter(model, work, enabled = !fix.isNone, onCompare)
+}
+
+/** The server at work (message, real progress, Stop) or, once fixed, the button to hold for the original. */
+@Composable
+private fun FixFooter(model: EditorModel, work: ToolUi?, enabled: Boolean, onCompare: (Boolean) -> Unit) {
+    Spacer(Modifier.height(16.dp))
+    if (work != null) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("${work.message} · ${(work.progress * 100).roundToInt()}%", style = Type.caption.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+                val shown by animateFloatAsState(work.progress.toFloat().coerceIn(0.02f, 1f), tween(900), label = "fixProgress")
+                Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(Palette.border)) {
+                    Box(Modifier.fillMaxWidth(shown).height(4.dp).clip(CircleShape).background(Palette.accent))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            SecondaryButton(stringResource(Res.string.fix_stop), { model.cancelTool() }, icon = Icons.Close)
+        }
+    } else {
+        CompareButton(enabled, onCompare)
+    }
+}
+
+/** Held down, the preview plays the clip's own file; let go, the fixed one again. */
+@Composable
+private fun CompareButton(enabled: Boolean, onCompare: (Boolean) -> Unit) {
+    var held by remember { mutableStateOf(false) }
+    val bg by animateColorAsState(if (held) Palette.accent else Palette.control, label = "compare")
+    val fg = if (held) Palette.onAccent else if (enabled) Palette.text else Palette.textSecondary
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(TestTags.COMPARE).clip(RoundedCornerShape(14.dp)).background(bg)
+            .pointerInput(enabled) {
+                if (enabled) detectTapGestures(onPress = {
+                    held = true; onCompare(true)
+                    try { tryAwaitRelease() } finally { held = false; onCompare(false) }
+                })
+            }.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Compare, null, tint = fg, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(if (held) Res.string.fix_original else Res.string.fix_compare), style = Type.label, color = fg)
+    }
+}
+
+/** A choice drawn big: its picture in a rounded tile, the word under it; a ring around the picture while the server works on it. */
+@Composable
+private fun FixTile(icon: ImageVector, label: String, selected: Boolean, progress: Double?, look: (@Composable (Modifier) -> Unit)? = null, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Palette.accent else Palette.control, label = "tile")
+    val fg = if (selected) Palette.onAccent else Palette.text
+    PressScale(onClick, Modifier.semantics { this.selected = selected }) { m ->
+        Column(m.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
+                if (look != null) {
+                    // The backdrop itself, the person in front; picked, it takes the accent's frame.
+                    val ring = if (selected) Palette.accent else Palette.border
+                    look(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).border(if (selected) 3.dp else 1.dp, ring, RoundedCornerShape(16.dp)))
+                } else {
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(bg), contentAlignment = Alignment.Center) {
+                        Icon(icon, null, tint = fg, modifier = Modifier.size(28.dp))
+                    }
+                }
+                if (progress != null) {
+                    val shown by animateFloatAsState(progress.toFloat().coerceIn(0.03f, 1f), tween(900), label = "ring")
+                    CircularProgressIndicator(progress = { shown }, modifier = Modifier.size(60.dp), color = Palette.text, trackColor = Color.Transparent, strokeWidth = 3.dp)
+                } else if (selected) {
+                    Box(Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape).background(Palette.text), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Check, null, tint = Palette.background, modifier = Modifier.size(13.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(label, style = Type.caption, color = if (selected) Palette.text else Palette.textSecondary, textAlign = TextAlign.Center, maxLines = 1)
+        }
+    }
+}
+
+/** A backdrop drawn as it will look, with the person standing in front of it. */
+@Composable
+private fun BackdropLook(modifier: Modifier, person: Color = Color.White, backdrop: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) {
+    Box(modifier, contentAlignment = Alignment.BottomCenter) {
+        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) { backdrop() }
+        Icon(Icons.Person, null, tint = person, modifier = Modifier.size(46.dp))
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.checker() {
+    val cell = size.width / 6
+    drawRect(Color(0xFF6B7385))
+    for (i in 0 until 6) for (j in 0 until 6) if ((i + j) % 2 == 0)
+        drawRect(Color(0xFF454D5E), androidx.compose.ui.geometry.Offset(i * cell, j * cell), androidx.compose.ui.geometry.Size(cell, cell))
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.blurLook() {
+    drawRect(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF7FB3D5), Color(0xFFB9A3C9), Color(0xFFE5B98A))))
+    drawCircle(Color.White.copy(alpha = 0.35f), size.width * 0.22f, androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.25f))
+    drawCircle(Color(0xFF3E7C59).copy(alpha = 0.35f), size.width * 0.3f, androidx.compose.ui.geometry.Offset(size.width * 0.9f, size.height * 0.35f))
+}
+
+/** Dark on a light colour, white on a dark one. */
+private fun onColor(c: Color): Color = if (c.luminance() > 0.5f) Palette.background else Color.White
+
+private fun hexColor(hex: String): Color = Color(0xFF000000 or hex.removePrefix("#").toLong(16))

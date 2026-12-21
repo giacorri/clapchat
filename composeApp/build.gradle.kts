@@ -27,6 +27,7 @@ kotlin {
             implementation(compose.components.resources)
             implementation(libs.lifecycle.runtime.compose)
             implementation(libs.compose.ui.backhandler)
+            implementation(libs.atomicfu)
         }
         commonTest.dependencies { implementation(kotlin("test")) }
         // UI tests run on the JVM under Robolectric: Compose Multiplatform on Android is Jetpack Compose,

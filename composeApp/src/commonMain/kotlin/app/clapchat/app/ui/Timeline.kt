@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -193,6 +194,8 @@ fun Timeline(
     replay: AgentReplayState? = null,
     /** A voice-over take being recorded: it grows on a row of its own up to the playhead. */
     liveTake: LiveTake? = null,
+    /** A server tool at work on one clip or overlay: its real progress runs along that item's bottom. */
+    working: app.clapchat.app.ToolUi? = null,
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -641,6 +644,7 @@ fun Timeline(
                         val heard = !c.muted && TimelineOps.asset(project, c.assetId)?.hasAudio == true
                         val wave = if (heard) waves.of("clip:${c.id}", c.sourceInUs, c.speed, c.durationUs, images.waveforms[c.assetId], pxPerUs, CLIP_WAVE_DP.dp.toPx(), this, inset = 2f) else null
                         drawClip(c, Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), radius, images, project, uploads[c.assetId], assetStates[c.assetId], c.id == selectedId, measurer, wave)
+                        if (working?.itemId == c.id) drawWorking(Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), working.progress, radius)
                     }
                     t += c.durationUs
                 }
@@ -707,6 +711,7 @@ fun Timeline(
                         val x0 = xOf(o.startUs, w); val x1 = xOf(o.startUs + o.durationUs, w)
                         val name = TimelineOps.asset(project, o.assetId)?.name ?: "Overlay"
                         drawLaneItem(Rect(x0, top, x1, top + laneSmall), Palette.overlayLane, name, o.id == selectedId, radius, measurer)
+                        if (working?.itemId == o.id) drawWorking(Rect(x0, top, x1, top + laneSmall), working.progress, radius)
                         if (o.id == selectedId) drawSmallHandle(x1, top, laneSmall, handleW)
                     }
                     Lane.Text, Lane.Caption -> {
@@ -870,6 +875,15 @@ private fun DrawScope.drawClip(
         }
     }
     drawRoundRect(if (selected) Color.White else Palette.border, r.topLeft, r.size, CornerRadius(radius), style = Stroke(if (selected) 2.dp.toPx() else 1.dp.toPx()))
+}
+
+/** The item stays fully usable: only a thin bar of real progress along its bottom, over a faint shade. */
+private fun DrawScope.drawWorking(r: Rect, progress: Double, radius: Float) {
+    clipPath(Path().apply { addRoundRect(RoundRect(r, CornerRadius(radius))) }) {
+        val h = 3.dp.toPx()
+        drawRect(Color.Black.copy(alpha = 0.35f), Offset(r.left, r.bottom - h), Size(r.width, h))
+        drawRect(Palette.accent, Offset(r.left, r.bottom - h), Size(r.width * progress.toFloat().coerceIn(0.03f, 1f), h))
+    }
 }
 
 private fun DrawScope.drawHandles(x0: Float, x1: Float, top: Float, h: Float, hw: Float, radius: Float) {

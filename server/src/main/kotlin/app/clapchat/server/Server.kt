@@ -101,7 +101,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     val exports = ExportService(store, this.backend, media)
     val tools = ToolService(config, store, assets)
     val changes = ChangeLog(store, config.dataDir)
-    val mcp = TimelineMcp(store, changes, stickers)
+    val mcp = TimelineMcp(store, changes, stickers, tools)
     val agent = AgentService(store, changes, config.agent, config.dataDir, brains ?: defaultBrains(), voice ?: Voice(config, tools))
 
     private fun defaultBrains(): List<Brain> {
@@ -248,6 +248,7 @@ fun Application.clapchat(s: Services) {
                 call.respond(HttpStatusCode.Accepted, s.tools.start(project, call.receive<ToolRequest>()))
             }
             get("${ApiPaths.TOOLS}/{id}") { call.respond(s.store.tool(call.id()) ?: throw notFound("Tool job")) }
+            delete("${ApiPaths.TOOLS}/{id}") { call.respond(s.tools.cancel(call.id()) ?: throw notFound("Tool job")) }
 
             // --- the in-app agent: chat turns and the change log
             agentRoutes(s.agent, s.changes)

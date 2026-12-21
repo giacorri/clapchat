@@ -333,6 +333,8 @@ object ProjectDiff {
         if (made != null && made.sourceAssetId == oldAsset) return made.tool
         val undone = TimelineOps.asset(old, oldAsset)?.origin
         if (undone != null && undone.sourceAssetId == newAsset) return undone.tool
+        // One picture fix swapped for another, both made from the same file.
+        if (made != null && made.tool in PictureFixes.TOOLS && undone?.tool in PictureFixes.TOOLS && made.sourceAssetId == undone?.sourceAssetId) return made.tool
         return null
     }
 
@@ -634,7 +636,8 @@ object ProjectDiff {
         ToolKind.Captions -> c is Change.CaptionsAdded || c is Change.CaptionsReplaced || c is Change.CaptionsRestyled
         ToolKind.Reframe -> c is Change.Reframed
         ToolKind.Freeze -> c is Change.FreezeInserted
-        ToolKind.Reverse, ToolKind.FlipH, ToolKind.FlipV, ToolKind.Denoise, ToolKind.SlowMotion -> c is Change.MediaReplaced
+        ToolKind.Reverse, ToolKind.FlipH, ToolKind.FlipV, ToolKind.Denoise, ToolKind.SlowMotion,
+        ToolKind.Stabilize, ToolKind.RemoveBackground -> c is Change.MediaReplaced
     }
 
     private fun toolBeat(tool: ToolKind?): Int = when (tool) {
@@ -812,6 +815,8 @@ object ProjectDiff {
                     ToolKind.FlipH, ToolKind.FlipV -> "Mirrored"
                     ToolKind.SlowMotion -> "Slow motion"
                     ToolKind.Denoise -> "Sound cleaned"
+                    ToolKind.Stabilize -> "Stabilized"
+                    ToolKind.RemoveBackground -> "Background removed"
                     else -> null
                 }
                 when {

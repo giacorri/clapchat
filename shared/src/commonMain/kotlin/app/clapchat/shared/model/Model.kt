@@ -37,8 +37,9 @@ data class Project(
          *    steps down under a voice ([AudioItem.duckUnderVoice]).
          * 6: stickers ([StickerItem] on the `stickers` track) and video effects over a stretch of time ([VideoFxItem] on
          *    the `fx` track).
+         * 7: picture fixes baked into a file ([AssetOrigin.fix]: stabilization, background removed).
          */
-        const val SCHEMA = 6
+        const val SCHEMA = 7
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -97,6 +98,8 @@ data class AssetOrigin(
     val sourceOutUs: Long = 0,
     /** Tool parameter, e.g. the slow-motion factor. */
     val factor: Double = 1.0,
+    /** The recipe of a [PictureFixes.TOOLS] file, always made from [sourceAssetId] as it was uploaded or made by another tool. */
+    val fix: PictureFix? = null,
 )
 
 /** Server tools. Each one ends as a normal, undoable timeline edit. */
@@ -111,6 +114,8 @@ enum class ToolKind {
     @SerialName("silences") CutSilences,
     @SerialName("captions") Captions,
     @SerialName("reframe") Reframe,
+    @SerialName("stabilize") Stabilize,
+    @SerialName("remove-bg") RemoveBackground,
 }
 
 @Serializable

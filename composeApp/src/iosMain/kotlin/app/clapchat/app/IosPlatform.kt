@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.window.ComposeUIViewController
 import app.clapchat.app.ui.App
 import app.clapchat.shared.api.ClapchatClient
@@ -76,7 +77,6 @@ class AvPreviewPlayer : PreviewPlayer {
     override fun Surface(modifier: Modifier, colorMatrix: FloatArray?) { Box(modifier.background(Color.Black)) }
 }
 
-private fun Image.toComposeImageBitmap(): ImageBitmap = androidx.compose.ui.graphics.asComposeImageBitmap(org.jetbrains.skia.Bitmap.makeFromImage(this))
 
 fun MainViewController(): UIViewController = ComposeUIViewController {
     App(AppModel(IosPlatform())) { _, _ -> }

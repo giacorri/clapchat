@@ -1,5 +1,6 @@
 package app.clapchat.server.tools
 
+import app.clapchat.shared.model.StabilizeLevel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -220,6 +221,35 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         proc.run(listOf(ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list.toString(), "-c", "copy", out.toString()))
     }
 
+    /** True when [ffmpegBin] has vid.stab's two filters. */
+    suspend fun hasVidstab(ffmpegBin: String): Boolean = runCatching {
+        val out = proc.run(listOf(ffmpegBin, "-hide_banner", "-filters"), 30).stdout
+        "vidstabdetect" in out && "vidstabtransform" in out
+    }.getOrDefault(false)
+
+    /**
+     * [startS, startS+lenS] with the camera's shake taken out by vid.stab: the first pass measures how each frame moved,
+     * the second moves it back along a smoothed path and zooms in just enough to hide the edges. [level] sets how much
+     * shake is looked for and how long a stretch the path is smoothed over. The sound is kept.
+     */
+    suspend fun stabilize(ffmpegBin: String, src: Path, info: StreamInfo, hasAudio: Boolean, startS: Double, lenS: Double, level: StabilizeLevel,
+                          work: Path, out: Path, progress: (Double) -> Unit) {
+        val (shakiness, smoothing) = VIDSTAB.getValue(level)
+        val trf = work.resolve("motion.trf")
+        val window = listOf("-ss", t(startS), "-t", t(lenS), "-i", src.toString())
+        // vid.stab reads the motion file by name inside a filter graph, where ':' separates options: escape it.
+        val trfArg = trf.toString().replace("\\", "/").replace(":", "\\:")
+        encodeWith(ffmpegBin, window + listOf("-an", "-vf", "vidstabdetect=shakiness=$shakiness:accuracy=15:stepsize=6:result=$trfArg", "-f", "null", "-"), lenS) {
+            progress(0.45 * it)
+        }
+        if (!trf.exists()) throw ToolException("Could not measure the camera's movement in this clip")
+        encodeWith(ffmpegBin, window + listOf("-map", "0:v:0") + (if (hasAudio) listOf("-map", "0:a:0") else emptyList()) +
+            listOf("-vf", "vidstabtransform=input=$trfArg:smoothing=$smoothing:optzoom=1:zoomspeed=0.25:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3",
+                "-r", info.fpsText) + videoCodec() + (if (hasAudio) aac else emptyList()) + listOf("-movflags", "+faststart", out.toString()), lenS) {
+            progress(0.45 + 0.55 * it)
+        }
+    }
+
     /** Silences in [startS, startS+lenS] quieter than [thresholdDb] for at least [minS]. */
     suspend fun silences(src: Path, startS: Double, lenS: Double, thresholdDb: Double, minS: Double): List<Pair<Double, Double>> {
         val res = proc.run(listOf(ffmpeg, "-hide_banner", "-nostats", "-ss", t(startS), "-t", t(lenS), "-i", src.toString(), "-vn",
@@ -234,8 +264,10 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
     }
 
     /** Runs ffmpeg with [args], reporting progress against [expectedS] of output. */
-    private suspend fun encode(args: List<String>, expectedS: Double, progress: (Double) -> Unit) {
-        proc.run(listOf(ffmpeg, "-y", "-v", "error", "-nostats", "-progress", "pipe:1") + args, onStdout = { line ->
+    private suspend fun encode(args: List<String>, expectedS: Double, progress: (Double) -> Unit) = encodeWith(ffmpeg, args, expectedS, progress)
+
+    private suspend fun encodeWith(ffmpegBin: String, args: List<String>, expectedS: Double, progress: (Double) -> Unit) {
+        proc.run(listOf(ffmpegBin, "-y", "-v", "error", "-nostats", "-progress", "pipe:1") + args, onStdout = { line ->
             if (line.startsWith("out_time_us=") && expectedS > 0) line.substringAfter('=').toLongOrNull()?.let { progress((it / 1e6 / expectedS).coerceIn(0.0, 1.0)) }
         })
     }
@@ -253,5 +285,11 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         private const val MINTERPOLATE_BYTES_PER_PIXEL = 600L
         private const val DENOISE_DB = 18
         private val MP4_AUDIO = setOf("aac", "mp3", "ac3", "eac3", "alac", "opus")
+        /** vid.stab's shakiness (1-10: how much movement to look for) and smoothing (frames each way) per level. */
+        val VIDSTAB = mapOf(
+            StabilizeLevel.Light to (4 to 10),
+            StabilizeLevel.Medium to (6 to 22),
+            StabilizeLevel.Strong to (9 to 45),
+        )
     }
 }

@@ -40,9 +40,13 @@ class Proc(private val config: ToolsConfig) {
                 onStderr(line)
             }
         }
+        // Output is read beside, and this thread waits for the process: a blocked read ignores a stop, waitFor does not.
+        val outReader = thread(isDaemon = true) {
+            p.inputStream.bufferedReader().forEachLine { line -> synchronized(out) { out.appendLine(line) }; onStdout(line) }
+        }
         try {
-            p.inputStream.bufferedReader().forEachLine { line -> out.appendLine(line); onStdout(line) }
             if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) throw ToolException("${cmd.first().substringAfterLast('/')} took longer than $timeoutS s")
+            outReader.join(5_000)
             errReader.join(5_000)
         } finally {
             if (p.isAlive) {
@@ -57,6 +61,6 @@ class Proc(private val config: ToolsConfig) {
             if (p.exitValue() == 137) throw ToolException("The server ran out of memory. Try a shorter clip, or again when the server is less busy.")
             throw ToolException(failure ?: "${cmd.first().substringAfterLast('/')} failed: ${last ?: "exit ${p.exitValue()}"}")
         }
-        ProcResult(out.toString(), synchronized(err) { err.toString() })
+        ProcResult(synchronized(out) { out.toString() }, synchronized(err) { err.toString() })
     }
 }

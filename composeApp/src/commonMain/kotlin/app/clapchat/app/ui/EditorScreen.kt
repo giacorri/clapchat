@@ -87,12 +87,13 @@ import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.TimelineOps
+import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.TransitionKind
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion, Keyframe, MusicLibrary, SoundEffects, Stickers, StickerMotion, Effects }
+enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion, Keyframe, MusicLibrary, SoundEffects, Stickers, StickerMotion, Effects, Stabilize, RemoveBackground }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -162,7 +163,9 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val replaysOn = showAgentActions && !app.platform.animationsOff
     val pendingReplay by model.replays.collectAsState()
     val holding = replay.holding(pendingReplay, replaysOn)
-    val shown = replay.before ?: holding ?: p
+    // Held in a picture fix panel: the selected clip plays its own file, to compare.
+    var comparing by remember { mutableStateOf(false) }
+    val shown = replay.before ?: holding ?: if (comparing) state.selectedId?.let { PictureFixes.original(p, it) } ?: p else p
     val shownTotal = TimelineOps.totalDurationUs(shown)
     AgentReplayRunner(
         replay, model.replays, enabled = replaysOn,
@@ -228,6 +231,9 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val cropFrame = remember { mutableStateOf<(@Composable (Modifier) -> Unit)?>(null) }
     fun open(s: Sheet) { if (s.isPanel()) model.beginPanel() else model.endPanel(); sheet = s }
     fun closePanel(keep: Boolean) {
+        // ✕ on a fix panel also stops the fix it started; ✓ lets it finish while the editing goes on.
+        if (!keep && (sheet == Sheet.Stabilize || sheet == Sheet.RemoveBackground) && state.tool?.itemId == state.selectedId) model.cancelTool()
+        comparing = false
         if (keep) model.endPanel() else model.cancelPanel()
         model.endGesture()
         sheet = Sheet.None
@@ -304,14 +310,19 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     }
 
     val statusAndTransport: @Composable () -> Unit = {
-        state.tool?.let { t ->
+        // The fix panel of the same item already shows the work and its Stop.
+        state.tool?.takeUnless { (sheet == Sheet.Stabilize || sheet == Sheet.RemoveBackground) && it.itemId == state.selectedId }?.let { t ->
             // A server tool at work: a thin progress line, the editor stays usable.
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                Text(t.message, style = Type.caption)
-                androidx.compose.material3.LinearProgressIndicator(
-                    progress = { t.progress.toFloat().coerceIn(0.02f, 1f) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = Palette.accent, trackColor = Palette.border,
-                )
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(t.message, style = Type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val shownProgress by animateFloatAsState(t.progress.toFloat().coerceIn(0.02f, 1f), tween(900), label = "toolProgress")
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { shownProgress },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp), color = Palette.accent, trackColor = Palette.border,
+                    )
+                }
+                IconButton(Icons.Close, stringResource(Res.string.fix_stop), { model.cancelTool() }, Modifier.testTag(TestTags.TOOL_STOP), size = 18.dp)
             }
         }
         val agentPrefix = stringResource(Res.string.agent_summary, "%s")
@@ -356,11 +367,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
                     transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } },
                     keyframes = keyframes, onSeek = seek, playheadUs = playhead, sticker = selectedSticker, fx = selectedFx,
+                    onCompare = { comparing = it },
                     modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
                 )
             } else Column {
                 Timeline(holding ?: p, playhead, state.selectedId, images, uploads, assetStates, actions, stringResource(Res.string.timeline_add_music), Modifier.padding(top = 8.dp), replay,
-                    liveTake = voice.live)
+                    liveTake = voice.live, working = state.tool)
                 AnimatedContent(
                     voiceOver,
                     transitionSpec = { (slideInVertically { it / 2 } + fadeIn(tween(Motion.MEDIUM))) togetherWith (slideOutVertically { it / 2 } + fadeOut(tween(Motion.SHORT))) },
@@ -408,6 +420,17 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     }
 
     EditorModalSheets(sheet = sheet, onDismiss = { sheet = Sheet.None; model.dismissExport() }, app = app, model = model, export = export)
+}
+
+/** Stabilize and Remove background for a video clip or overlay, lit when the item carries that fix. */
+@Composable
+private fun FixTools(p: Project, itemId: String, video: Boolean, tools: Set<ToolKind>, open: (Sheet) -> Unit) {
+    if (!video) return
+    val fix = app.clapchat.shared.model.PictureFixes.fixOf(p, itemId)
+    if (ToolKind.Stabilize in tools) ToolButton(Icons.Stabilize, stringResource(Res.string.tool_stabilize), { open(Sheet.Stabilize) },
+        active = fix.stabilize != app.clapchat.shared.model.StabilizeLevel.Off)
+    if (ToolKind.RemoveBackground in tools) ToolButton(Icons.RemoveBackground, stringResource(Res.string.tool_remove_bg), { open(Sheet.RemoveBackground) },
+        active = fix.backdrop != app.clapchat.shared.model.Backdrop.Original)
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -481,6 +504,7 @@ private fun ToolRow(
                     if (ToolKind.SlowMotion in tools && video) ToolButton(Icons.SlowMo, stringResource(Res.string.tool_slowmo), { open(Sheet.SlowMotion) })
                     if (ToolKind.Denoise in tools && video) ToolButton(Icons.Denoise, stringResource(Res.string.tool_denoise), { model.runTool(ToolRequest(ToolKind.Denoise, clipId = c.id)) })
                     if (ToolKind.Reframe in tools && video) ToolButton(Icons.Reframe, stringResource(Res.string.tool_reframe), { model.runTool(ToolRequest(ToolKind.Reframe, clipId = c.id)) })
+                    FixTools(p, c.id, video, tools, open)
                     ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
                 }
@@ -489,6 +513,7 @@ private fun ToolRow(
                     ToolButton(Icons.Crop, stringResource(Res.string.tool_crop), { open(Sheet.Crop) })
                     KeyframeTool(p, o.id, playhead) { open(Sheet.Keyframe) }
                     if (model.mediaKind(o.assetId) == MediaKind.Video) ToolButton(if (o.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
+                    FixTools(p, o.id, model.mediaKind(o.assetId) == MediaKind.Video, tools, open)
                     ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, o.id) } })
                 }
                 2 -> (selectedText ?: selectedCaption)?.let { t ->
