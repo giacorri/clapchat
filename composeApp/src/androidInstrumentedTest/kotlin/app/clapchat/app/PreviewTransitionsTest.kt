@@ -25,12 +25,13 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * The preview on the phone's own decoder, with clips made like the server's proxies (H.264 with B-frames, a keyframe
- * every 0.5 s, AAC sound): how long the picture stops at each cut, and what a jump does to a decoder that has not put
+ * The preview on the phone's own decoder, with clips made like the server's proxies (H.264 without B-frames, a
+ * keyframe every 0.5 s, AAC sound): how long the picture stops at each cut, whether a clip shows its last frames, and what a jump does to a decoder that has not put
  * out its first picture yet. Frames are counted as they reach the surface.
  */
 @OptIn(UnstableApi::class)
@@ -105,6 +106,39 @@ class PreviewTransitionsTest {
         val stop = longestStopMs(clips)
         // A cut between keyframes still restarts the video decoder (about 0.1 s), but no longer the sound output.
         assertTrue(stop < 250, "longest stop at a cut: $stop ms")
+    }
+
+    @Test fun everyClipPlaysToItsLastFrameAtACut() {
+        // One end per frame of half a second, so every place in the proxy's group of pictures is cut once.
+        val firstFrame = 15
+        val ends = (45..59).toList()
+        val clips = ends.mapIndexed { i, end -> Clip("c$i", "a${i % 4}", firstFrame * 1_000_000L / 30, end * 1_000_000L / 30) }
+        val project = Project(id = "ends", name = "Ends", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, clips)))
+        val shown = ArrayList<Pair<Int, Long>>()
+        onMain {
+            video = newVideoPlayer()
+            video.setVideoFrameMetadataListener { presentationTimeUs, releaseTimeNs, _, _ ->
+                synchronized(shown) { shown += (presentationTimeUs * 30 / 1e6).roundToInt() to releaseTimeNs / 1_000_000 }
+            }
+            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main).apply {
+                setTimeline(project) { MediaSource(clipFile(it.last().digitToInt()), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
+                play()
+            }
+        }
+        Thread.sleep(clips.sumOf { it.durationUs } / 1000 + 2_500)
+        // The frame number falls back where the next clip starts.
+        val perClip = ArrayList<ArrayList<Pair<Int, Long>>>()
+        synchronized(shown) { shown.toList() }.forEach { f ->
+            if (perClip.isEmpty() || f.first < perClip.last().last().first) perClip += ArrayList<Pair<Int, Long>>()
+            perClip.last() += f
+        }
+        val missing = perClip.zip(ends) { clip, end -> end - 1 - clip.last().first }
+        val holds = perClip.zipWithNext { a, b -> b.first().second - a.last().second }
+        Log.i(TAG, "frames shown/expected: ${perClip.zip(ends) { c, end -> "${c.size}/${end - firstFrame}" }}")
+        Log.i(TAG, "frames missing at the end: $missing, hold at each cut in ms: $holds")
+        assertEquals(ends.size, perClip.size, "clips played")
+        assertEquals(ends.map { 0 }, missing, "frames missing at the end of each clip")
+        assertTrue(holds.max() < 60, "longest hold at a cut: ${holds.max()} ms")
     }
 
     @Test fun CC_GEST_07_aJumpBeforeTheFirstPictureStartsANewDecoderAndLandsOnTheRightFrame() {

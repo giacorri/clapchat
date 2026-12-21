@@ -129,7 +129,7 @@ class AssetService(private val config: Config, private val store: Store, private
             media.makeProxy(original, probe, cache.resolve("proxy.mp4"))
             if (probe.hasAudio) runCatching { media.makeWaveform(original, cache.resolve(WAVEFORM)) }
                 .onFailure { log.warn("Asset {}: no waveform ({})", assetId, it.message) }
-            store.saveAsset(record.copy(asset = record.asset.copy(
+            store.saveAsset(record.copy(proxyVersion = Media.PROXY_VERSION, asset = record.asset.copy(
                 kind = probe.kind, state = AssetState.Ready, durationUs = probe.durationUs,
                 width = probe.width, height = probe.height, hasAudio = probe.hasAudio, error = null,
             )))
@@ -152,6 +152,39 @@ class AssetService(private val config: Config, private val store: Store, private
     fun resume() {
         // Failed ones too: a server update may have fixed what made them fail.
         store.assets().filter { (it.asset.state == AssetState.Processing || it.asset.state == AssetState.Failed) && store.original(it).exists() }.forEach { scope.launch { process(it.asset.id) } }
+        scope.launch { refreshProxies() }
+    }
+
+    /**
+     * Makes again the video proxies an older server made another way. The old one plays until the new one takes its place;
+     * they queue one by one, so an upload waits for one of them at most.
+     */
+    internal suspend fun refreshProxies() {
+        val old = store.assets().filter { it.hasOldProxy() }
+        if (old.isEmpty()) return
+        log.info("Making {} preview proxies again", old.size)
+        val made = old.count { refreshProxy(it.asset.id) }
+        log.info("Made {} of {} preview proxies again", made, old.size)
+    }
+
+    private fun AssetRecord.hasOldProxy() =
+        asset.state == AssetState.Ready && asset.kind == MediaKind.Video && proxyVersion < Media.PROXY_VERSION && store.original(this).exists()
+
+    private suspend fun refreshProxy(assetId: String): Boolean = processing.withLock {
+        val record = store.asset(assetId)?.takeIf { it.hasOldProxy() } ?: return@withLock false
+        try {
+            val original = store.original(record)
+            media.makeProxy(original, media.probe(original), store.assetCache(assetId).resolve("proxy.mp4"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("Asset {}: the old proxy stays ({})", assetId, e.message)
+            return@withLock false
+        }
+        // Deleted while its proxy was being made: nothing of it may stay behind.
+        val now = store.asset(assetId) ?: run { store.deleteAsset(assetId); return@withLock false }
+        store.saveAsset(now.copy(proxyVersion = Media.PROXY_VERSION))
+        true
     }
 
     companion object {

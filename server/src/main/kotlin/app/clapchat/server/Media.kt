@@ -56,7 +56,10 @@ class Media(private val config: Config) {
         }
     }
 
-    /** A light H.264 copy for streaming previews: short side [Config.proxyShortSide], a key frame every 0.5 s. */
+    /**
+     * A light H.264 copy for streaming previews: short side [Config.proxyShortSide], a key frame every 0.5 s, no B-frames.
+     * Change [PROXY_VERSION] with the video's encoding, so the proxies already made follow.
+     */
     suspend fun makeProxy(source: Path, probe: Probe, target: Path) = withContext(Dispatchers.IO) {
         val tmp = target.resolveSibling("proxy.tmp.mp4")
         val s = config.proxyShortSide
@@ -78,10 +81,12 @@ class Media(private val config: Config) {
         }
         // A fixed keyframe grid and nothing in between (no scene-cut keyframes): the app trusts it (Limits.PROXY_KEYFRAME_US).
         val gop = (Limits.PROXY_FPS * Limits.PROXY_KEYFRAME_US / 1_000_000).toString()
+        // No B-frames: Media3 ends a clip at the first frame past its end in decode order, so the B-frames stored after that
+        // one never show and the picture stops up to 3 frames early at a cut.
         val video = if (config.proxyEncoder == "nvenc")
             listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", "30", "-g", gop, "-bf", "0", "-no-scenecut", "1", "-forced-idr", "1")
         else
-            listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", gop, "-keyint_min", gop, "-sc_threshold", "0")
+            listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", gop, "-keyint_min", gop, "-sc_threshold", "0", "-bf", "0")
         val cmd = listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?",
             "-vf", "${flatten(probe)}$scale,format=yuv420p", "-r", Limits.PROXY_FPS.toString()) + video +
             listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", tmp.toString())
@@ -185,6 +190,8 @@ class Media(private val config: Config) {
 
     companion object {
         const val FILMSTRIP_FRAMES = 10
+        /** How [makeProxy] encodes video; 1 is the first without B-frames, 0 whatever came before. */
+        const val PROXY_VERSION = 1
         /** Previews of a picture with transparency are PNG, kept beside the JPEG names the others use. */
         const val ALPHA_THUMBNAIL = "thumbnail.png"
         const val ALPHA_PROXY = "proxy.png"

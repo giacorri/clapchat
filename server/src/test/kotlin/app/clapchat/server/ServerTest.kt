@@ -5,6 +5,7 @@ import app.clapchat.server.backend.RenderProgress
 import app.clapchat.server.backend.RenderRequest
 import app.clapchat.server.backend.RenderResult
 import app.clapchat.shared.api.ApiException
+import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.BackendStatus
 import app.clapchat.shared.api.CreateUpload
@@ -13,6 +14,7 @@ import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Limits
+import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import ch.qos.logback.classic.Level
@@ -216,13 +218,51 @@ class ServerTest {
         // The preview trusts the proxy's keyframes to sit on a fixed grid and nowhere else (Limits.PROXY_KEYFRAME_US).
         val proxy = dir.resolve("proxy.mp4")
         proxy.writeBytes(client.get("/api/v1/assets/asset1/proxy") { bearerAuth(token) }.readRawBytes())
-        val probe = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", proxy.toString())
-            .redirectErrorStream(true).start()
-        val keyframesUs = probe.inputStream.bufferedReader().readLines().filter { 'K' in it.substringAfter(',') }
-            .map { (it.substringBefore(',').toDouble() * 1e6).roundToLong() }
-        assertTrue(probe.waitFor(30, TimeUnit.SECONDS))
+        val frames = videoPackets(proxy)
+        val keyframesUs = frames.filter { it.second }.map { it.first }
         val grid = (0 until (asset.durationUs + Limits.PROXY_KEYFRAME_US - 1) / Limits.PROXY_KEYFRAME_US).map { it * Limits.PROXY_KEYFRAME_US }
         assertEquals(grid, keyframesUs)
+        // Media3 ends a clip at the first frame past its end in file order: any frame stored after a later one is lost at a cut.
+        assertEquals(frames.map { it.first }.sorted(), frames.map { it.first })
+        assertEquals(Media.PROXY_VERSION, Store(Config(dataDir = dir, backend = "none")).asset("asset1")?.proxyVersion)
+    }
+
+    /** The video's frames in file order: when each shows, in microseconds, and whether it is a keyframe. */
+    private fun videoPackets(file: Path): List<Pair<Long, Boolean>> {
+        val probe = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", file.toString())
+            .redirectErrorStream(true).start()
+        val packets = probe.inputStream.bufferedReader().readLines().map { (it.substringBefore(',').toDouble() * 1e6).roundToLong() to ('K' in it.substringAfter(',')) }
+        assertTrue(probe.waitFor(30, TimeUnit.SECONDS))
+        return packets
+    }
+
+    @Test fun proxiesOfAnOlderServerAreMadeAgainOnce() = withServer { _, dir ->
+        val config = Config(dataDir = dir, backend = "none")
+        val store = Store(config)
+        val clip = testClip(dir, "in.mp4", 2)
+        fun add(id: String, state: AssetState): Path {
+            val record = AssetRecord(Asset(id, "$id.mp4", MediaKind.Video, 1, state, durationUs = 2_000_000), "mp4")
+            Files.copy(clip, store.original(record))
+            store.saveAsset(record)
+            // The test clip has B-frames, like the proxies made before.
+            return Files.copy(clip, store.assetCache(id).resolve("proxy.mp4"))
+        }
+        val old = add("old", AssetState.Ready)
+        val broken = add("broken", AssetState.Ready)
+        store.original(store.asset("broken")!!).writeBytes(ByteArray(10))
+        assertTrue(videoPackets(old).map { it.first }.let { it != it.sorted() }, "the old proxy has B-frames")
+
+        val assets = AssetService(config, store, Media(config))
+        assets.refreshProxies()
+        assertTrue(videoPackets(old).map { it.first }.let { it.size == 60 && it == it.sorted() }, "the new proxy has none")
+        assertEquals(AssetRecord(Asset("old", "old.mp4", MediaKind.Video, 1, AssetState.Ready, durationUs = 2_000_000), "mp4", proxyVersion = Media.PROXY_VERSION), store.asset("old"))
+        // An original that cannot be read keeps the proxy it has, still playable.
+        assertTrue(clip.readBytes().contentEquals(broken.readBytes()))
+        assertEquals(AssetState.Ready, store.asset("broken")?.asset?.state)
+
+        val made = Files.getLastModifiedTime(old)
+        assets.refreshProxies()
+        assertEquals(made, Files.getLastModifiedTime(old))
     }
 
     @Test fun musicWithoutPictureBecomesReady() = withServer { api, dir ->
@@ -234,7 +274,7 @@ class ServerTest {
         var asset = api.asset("song")
         repeat(120) { if (asset.state == AssetState.Ready || asset.state == AssetState.Failed) return@repeat; delay(250); asset = api.asset("song") }
         assertEquals(AssetState.Ready, asset.state, asset.error)
-        assertEquals(app.clapchat.shared.model.MediaKind.Audio, asset.kind)
+        assertEquals(MediaKind.Audio, asset.kind)
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/song/proxy") { bearerAuth(token) }.status)
     }
 
@@ -256,7 +296,7 @@ class ServerTest {
         val asset = api.libraryAsset(song.id)
         assertEquals("lib-${song.id}", asset.id)
         assertEquals(AssetState.Ready, asset.state, asset.error)
-        assertEquals(app.clapchat.shared.model.MediaKind.Audio, asset.kind)
+        assertEquals(MediaKind.Audio, asset.kind)
         assertTrue(abs(asset.durationUs - song.durationUs) < 100_000, "${asset.durationUs} vs ${song.durationUs}")
         assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/${asset.id}/waveform") { bearerAuth(token) }.status)
         assertEquals(asset, api.libraryAsset(song.id), "the second use finds the same asset")
@@ -330,7 +370,7 @@ class ServerTest {
             repeat(100) { if (j.state == ExportState.Done || j.state == ExportState.Failed) return@repeat; delay(100); j = api.export(j.id) }
             assertEquals(ExportState.Done, j.state, j.error?.message)
             val copy = backend.lastRequest!!.assets.getValue(RenderRequest.audioKey("a1"))
-            assertEquals(app.clapchat.shared.model.MediaKind.Audio, copy.asset.kind)
+            assertEquals(MediaKind.Audio, copy.asset.kind)
             assertEquals(dir.resolve("media").resolve("a1.audio.m4a"), copy.original)
             val probe = ProcessBuilder("ffprobe", "-v", "error", "-show_entries", "stream=codec_type,channels", "-of", "csv=p=0", copy.original.toString()).start()
             assertEquals(listOf("audio,2"), probe.inputStream.bufferedReader().readLines().filter { it.isNotBlank() })

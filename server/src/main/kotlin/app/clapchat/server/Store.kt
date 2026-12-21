@@ -31,10 +31,10 @@ data class UploadRecord(val id: String, val assetId: String, val name: String, v
 
 /**
  * A stored asset plus what only the server needs: the extension of the original on disk and, for a file
- * a server tool made, how it was made.
+ * a server tool made, how it was made. [proxyVersion] is the [Media.PROXY_VERSION] its proxy was made with.
  */
 @Serializable
-data class AssetRecord(val asset: Asset, val ext: String, val origin: AssetOrigin? = null)
+data class AssetRecord(val asset: Asset, val ext: String, val origin: AssetOrigin? = null, val proxyVersion: Int = 0)
 
 class RevisionConflict(val current: Project) : Exception("Revision conflict")
 
