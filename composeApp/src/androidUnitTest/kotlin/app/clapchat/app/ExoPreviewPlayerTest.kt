@@ -9,9 +9,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.test.core.app.ApplicationProvider
 import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.Track
@@ -188,6 +190,32 @@ class ExoPreviewPlayerTest {
         }
     }
 
+    @Test fun aClipOnAProxyKeyframePlaysStraightOnAndAMutedClipBringsNoSound() = runTest {
+        val clips = Project(id = "cuts", name = "Cuts", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, listOf(
+            Clip("onGrid", "proxy", 1_000_000, 2_000_000),
+            Clip("between", "proxy", 350_000, 1_950_000, muted = true),
+            Clip("local", "phone", 1_000_000, 2_000_000),
+        ))))
+        val sources = { id: String ->
+            if (id == "proxy") MediaSource("https://example.test/proxy.mp4", keyframeEveryUs = Limits.PROXY_KEYFRAME_US)
+            else MediaSource("file:///phone.mp4")
+        }
+        withPlayer { player ->
+            player.setTimeline(clips, sources)
+            val (onGrid, between, local) = video.sources
+            // Media3 restarts the decoders where a clip starts between keyframes, so only a real keyframe start says so.
+            assertEquals(listOf(true, false, false), video.sources.map { it.mediaItem.clippingConfiguration.startsAtKeyFrame })
+            assertFalse(onGrid is FilteringMediaSource)
+            assertTrue(between is FilteringMediaSource)
+            assertFalse(local is FilteringMediaSource)
+
+            val unmuted = clips.copy(tracks = listOf(clips.tracks[0].copy(items = clips.tracks[0].items.map { (it as Clip).copy(muted = false) })))
+            player.setTimeline(unmuted, sources)
+            assertEquals(2, video.playlists)
+            assertFalse(video.sources[1] is FilteringMediaSource)
+        }
+    }
+
     @Test fun seekBeforeTimelineSurvivesUntilTheRequestedClipHasLoaded() = runTest {
         withPlayer { player ->
             player.seekTo(500_000)
@@ -334,6 +362,8 @@ class ExoPreviewPlayerTest {
         val prepares = mutableListOf<Prepare>()
         var stops = 0
         private var items = 0
+        var sources: List<androidx.media3.exoplayer.source.MediaSource> = emptyList()
+        var playlists = 0
         val seeks = mutableListOf<Pair<Int, Long>>()
 
         val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
@@ -343,7 +373,10 @@ class ExoPreviewPlayerTest {
                 "getTrackSelectionParameters" -> androidx.media3.common.TrackSelectionParameters.DEFAULT
                 "stop" -> { stops++; changeState(Player.STATE_IDLE) }
                 "setMediaSources" -> {
-                    items = (args[0] as List<*>).size
+                    @Suppress("UNCHECKED_CAST")
+                    sources = args[0] as List<androidx.media3.exoplayer.source.MediaSource>
+                    playlists++
+                    items = sources.size
                     index = 0
                     positionMs = 0
                 }

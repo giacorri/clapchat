@@ -1,0 +1,137 @@
+package app.clapchat.app
+
+import android.graphics.ImageFormat
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Limits
+import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.Track
+import app.clapchat.shared.model.TrackKind
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The preview on the phone's own decoder, with clips made like the server's proxies (H.264 with B-frames, a keyframe
+ * every 0.5 s, AAC sound): how long the picture stops at each cut, and what a jump does to a decoder that has not put
+ * out its first picture yet. Frames are counted as they reach the surface.
+ */
+@OptIn(UnstableApi::class)
+@RunWith(AndroidJUnit4::class)
+class PreviewTransitionsTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val main = Handler(Looper.getMainLooper())
+    private val frames = HandlerThread("frames").apply { start() }
+    private val reader = ImageReader.newInstance(540, 720, ImageFormat.PRIVATE, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+    private val arrivals = ArrayList<Long>()
+    private lateinit var video: ExoPlayer
+    private var preview: ExoPreviewPlayer? = null
+
+    init {
+        reader.setOnImageAvailableListener({ r ->
+            r.acquireLatestImage()?.close()
+            synchronized(arrivals) { arrivals += SystemClock.elapsedRealtime() }
+        }, Handler(frames.looper))
+    }
+
+    @After fun release() {
+        onMain { preview?.release() ?: video.release() }
+        reader.close()
+        frames.quitSafely()
+        (0..3).forEach { File(context.cacheDir, "transition-$it.mp4").delete() }
+    }
+
+    private fun clipFile(i: Int): String {
+        val f = File(context.cacheDir, "transition-$i.mp4")
+        if (!f.exists()) InstrumentationRegistry.getInstrumentation().context.assets.open(f.name).use { input -> f.outputStream().use { input.copyTo(it) } }
+        return f.toURI().toString()
+    }
+
+    private fun onMain(block: () -> Unit) {
+        val done = CountDownLatch(1)
+        main.post { block(); done.countDown() }
+        assertTrue(done.await(10, TimeUnit.SECONDS))
+    }
+
+    private fun newVideoPlayer() = ExoPlayer.Builder(context, PreviewRenderersFactory(context)).build().also { it.setVideoSurface(reader.surface) }
+
+    /** Plays [clips] (each 1.6 s of source at 2.5x) and returns the longest stop of the picture after the first cut. */
+    private fun longestStopMs(clips: List<Clip>): Long {
+        val project = Project(id = "cuts", name = "Cuts", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, clips)))
+        val timelineMs = clips.sumOf { it.durationUs } / 1000
+        onMain {
+            video = newVideoPlayer()
+            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main).apply {
+                setTimeline(project) { MediaSource(clipFile(it.last().digitToInt()), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
+                play()
+            }
+        }
+        Thread.sleep(timelineMs + 2_500)
+        val t = synchronized(arrivals) { arrivals.toList() }
+        // The first clip's start (the decoder warming up) is not a cut.
+        val firstCut = t.first() + clips.first().durationUs / 1000 - 200
+        val stops = t.zipWithNext { a, b -> if (a >= firstCut) b - a else 0 }
+        Log.i(TAG, "frames=${t.size} stops over 70 ms: ${stops.filter { it > 70 }}")
+        assertTrue(t.size > timelineMs * 30 / 1000 / 2, "the picture played: ${t.size} frames")
+        return stops.max()
+    }
+
+    @Test fun cutsOnProxyKeyframesPlayWithoutTheFreeze() {
+        val clips = List(10) { Clip("c$it", "a${it % 4}", 500_000, 2_100_000, speed = 2.5) }
+        val stop = longestStopMs(clips)
+        // Before: the decoders restarted at every cut and the picture stood still for 330-500 ms each time.
+        assertTrue(stop < 120, "longest stop at a cut: $stop ms")
+    }
+
+    @Test fun mutedCutsBetweenKeyframesStopOnlyForThePicture() {
+        val clips = List(10) { Clip("c$it", "a${it % 4}", 350_000, 1_950_000, speed = 2.5, muted = true) }
+        val stop = longestStopMs(clips)
+        // A cut between keyframes still restarts the video decoder (about 0.1 s), but no longer the sound output.
+        assertTrue(stop < 250, "longest stop at a cut: $stop ms")
+    }
+
+    @Test fun CC_GEST_07_aJumpBeforeTheFirstPictureStartsANewDecoderAndLandsOnTheRightFrame() {
+        val shown = ArrayList<Long>()
+        onMain {
+            video = newVideoPlayer()
+            video.setVideoFrameMetadataListener { presentationTimeUs, _, _, _ -> synchronized(shown) { shown += presentationTimeUs } }
+            video.setMediaItems((0..3).map { androidx.media3.common.MediaItem.fromUri(clipFile(it)) })
+            video.prepare()
+        }
+        // A drag across the clips, 40 ms of film per event, an event every 8 ms: each clip boundary brings a new decoder
+        // and the next event, still in that clip, jumps again before it has shown anything.
+        repeat(200) { n ->
+            val atMs = n * 40L
+            onMain { video.seekTo((atMs / 2_200).toInt() % 4, atMs % 2_200) }
+            Thread.sleep(8)
+        }
+        onMain { video.seekTo(2, 1_400) }
+        Thread.sleep(2_000)
+        lateinit var renderer: FreshDecoderVideoRenderer
+        onMain { renderer = (0 until video.rendererCount).map(video::getRenderer).filterIsInstance<FreshDecoderVideoRenderer>().single() }
+        Log.i(TAG, "decoders replaced before their first picture: ${renderer.replacedBeforeFirstPicture}")
+        assertTrue(renderer.replacedBeforeFirstPicture > 0, "the drag never caught a decoder before its first picture")
+        assertEquals(1_400_000L, synchronized(shown) { shown.last() })
+    }
+
+    private companion object {
+        const val TAG = "PreviewTransitions"
+    }
+}

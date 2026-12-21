@@ -47,13 +47,18 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    app stores them and picks the one that answers (`shared/.../api/Addresses.kt`), again on every network change.
 2. **Upload**: each picked file becomes an asset id; WorkManager uploads it in 4 MB chunks (`PATCH` with
    `Upload-Offset`), resuming from the offset the server reports.
-3. **Processing**: the server probes the file and makes a proxy (H.264, short side 540, key frame every 0.5 s),
+3. **Processing**: the server probes the file and makes a proxy (H.264, short side 540, 30 fps, a key frame at every
+   multiple of 0.5 s and none between: `Limits.PROXY_KEYFRAME_US`),
    a thumbnail, a filmstrip and, for a file with sound, its waveform (`GET /assets/{id}/waveform`: one byte
    a 1/50 s, `Waveform` in `shared/.../api/Api.kt`). Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
 4. **Editing**: the app edits locally with undo/redo and saves the whole project with `Base-Revision`; a
    conflict adopts the server version. The app polls the project, so edits made by agents appear live and can
    be undone.
-5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied; music
+5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. A clip
+   starting on a proxy key frame plays straight on from the one before; a cut between key frames makes Media3 restart
+   the decoders (a muted clip carries no sound track, so only the picture waits). A decoder that has not shown its
+   first picture is replaced rather than flushed (`PreviewRenderers.kt`: Qualcomm's Codec2 decoder loses the
+   parameter sets otherwise and shows grey). Music
    plays on a second player kept in sync, each sound on a player of its own readied just before it starts, its
    level set at every tick from `SoundMix` so fades and steps under voices sound as they will in the export.
    Voice-over takes are recorded on the phone and upload like any picked file. Nothing is encoded on the phone.

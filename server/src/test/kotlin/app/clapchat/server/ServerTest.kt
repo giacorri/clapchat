@@ -12,6 +12,7 @@ import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import ch.qos.logback.classic.Level
@@ -48,6 +49,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
 import kotlin.math.abs
+import kotlin.math.roundToLong
 import kotlin.test.assertContains
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -211,6 +213,16 @@ class ServerTest {
         listOf("proxy", "thumbnail", "filmstrip").forEach {
             assertEquals(HttpStatusCode.OK, client.get("/api/v1/assets/asset1/$it") { bearerAuth(token) }.status, it)
         }
+        // The preview trusts the proxy's keyframes to sit on a fixed grid and nowhere else (Limits.PROXY_KEYFRAME_US).
+        val proxy = dir.resolve("proxy.mp4")
+        proxy.writeBytes(client.get("/api/v1/assets/asset1/proxy") { bearerAuth(token) }.readRawBytes())
+        val probe = ProcessBuilder("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", proxy.toString())
+            .redirectErrorStream(true).start()
+        val keyframesUs = probe.inputStream.bufferedReader().readLines().filter { 'K' in it.substringAfter(',') }
+            .map { (it.substringBefore(',').toDouble() * 1e6).roundToLong() }
+        assertTrue(probe.waitFor(30, TimeUnit.SECONDS))
+        val grid = (0 until (asset.durationUs + Limits.PROXY_KEYFRAME_US - 1) / Limits.PROXY_KEYFRAME_US).map { it * Limits.PROXY_KEYFRAME_US }
+        assertEquals(grid, keyframesUs)
     }
 
     @Test fun musicWithoutPictureBecomesReady() = withServer { api, dir ->

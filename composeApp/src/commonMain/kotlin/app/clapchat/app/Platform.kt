@@ -158,7 +158,13 @@ interface PreviewPlayer {
     fun Surface(modifier: Modifier, colorMatrix: FloatArray? = null)
 }
 
-data class MediaSource(val uri: String, val headers: Map<String, String> = emptyMap(), val isImage: Boolean = false)
+/** [keyframeEveryUs]: the file has a keyframe at every multiple of it (a server proxy), or 0 when that is not known. */
+data class MediaSource(
+    val uri: String,
+    val headers: Map<String, String> = emptyMap(),
+    val isImage: Boolean = false,
+    val keyframeEveryUs: Long = 0,
+)
 
 sealed interface ScanResult {
     data class Scanned(val text: String) : ScanResult

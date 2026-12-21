@@ -19,6 +19,13 @@ object Limits {
     const val MAX_VOLUME = 2.0
     /** Shortest clip on the timeline. */
     const val MIN_CLIP_US = 100_000L
+    /**
+     * The server's video proxies have a keyframe at every multiple of this, and only there: a clip whose start falls on
+     * one plays on from the clip before without the preview restarting its decoders.
+     */
+    const val PROXY_KEYFRAME_US = 500_000L
+    /** Frame rate of the server's video proxies. */
+    const val PROXY_FPS = 30
     /** Length a still image gets when added. */
     const val IMAGE_DEFAULT_US = 3_000_000L
     /** Longest a still image can be stretched. */

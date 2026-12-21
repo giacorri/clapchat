@@ -189,7 +189,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             val ready = assetStates[id] == AssetState.Ready
             val kind = TimelineOps.asset(shown, id)?.kind
             when {
-                ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = kind == MediaKind.Image)
+                ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = kind == MediaKind.Image, keyframeEveryUs = Limits.PROXY_KEYFRAME_US)
                 local[id] != null -> MediaSource(local[id]!!, isImage = kind == MediaKind.Image)
                 else -> null
             }

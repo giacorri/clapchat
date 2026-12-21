@@ -1,6 +1,7 @@
 package app.clapchat.server
 
 import app.clapchat.shared.api.Waveform
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -75,12 +76,14 @@ class Media(private val config: Config) {
             }
             MediaKind.Video -> Unit
         }
+        // A fixed keyframe grid and nothing in between (no scene-cut keyframes): the app trusts it (Limits.PROXY_KEYFRAME_US).
+        val gop = (Limits.PROXY_FPS * Limits.PROXY_KEYFRAME_US / 1_000_000).toString()
         val video = if (config.proxyEncoder == "nvenc")
-            listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", "30", "-g", "15", "-bf", "0")
+            listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", "30", "-g", gop, "-bf", "0", "-no-scenecut", "1", "-forced-idr", "1")
         else
-            listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0")
+            listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", gop, "-keyint_min", gop, "-sc_threshold", "0")
         val cmd = listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?",
-            "-vf", "${flatten(probe)}$scale,format=yuv420p", "-r", "30") + video +
+            "-vf", "${flatten(probe)}$scale,format=yuv420p", "-r", Limits.PROXY_FPS.toString()) + video +
             listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", tmp.toString())
         run(cmd, 3600)
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)

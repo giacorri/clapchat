@@ -40,6 +40,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.ui.PlayerView
 import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryOwner
@@ -84,7 +85,7 @@ class ExoPreviewPlayer internal constructor(
 ) : PreviewPlayer {
     constructor(context: Context) : this(
         context,
-        ExoPlayer.Builder(context).build(),
+        ExoPlayer.Builder(context, PreviewRenderersFactory(context)).build(),
         ExoPlayer.Builder(context).build(),
         Dispatchers.Main,
     )
@@ -241,7 +242,7 @@ class ExoPreviewPlayer internal constructor(
         timelineClips = clips.map { c -> (c to t).also { t += c.durationUs } }
         val resolved = timelineClips.map { (c, start) -> Triple(c, start, sources(c.assetId)) }.filter { it.third != null }
         resolved.firstOrNull { it.third!!.headers.isNotEmpty() }?.third?.headers?.let { headers.putAll(it) }
-        val sig = resolved.map { (c, _, s) -> listOf(c.id, c.sourceInUs, c.sourceOutUs, s!!.uri, if (s.isImage) c.durationUs else 0) }
+        val sig = resolved.map { (c, _, s) -> listOf(c.id, c.sourceInUs, c.sourceOutUs, s!!.uri, if (s.isImage) c.durationUs else 0, c.muted) }
         if (sig != signature) {
             val keep = pendingSeekUs ?: _position.value
             retry?.cancel()
@@ -249,14 +250,7 @@ class ExoPreviewPlayer internal constructor(
             signature = sig
             entries = resolved.map { it.first to it.second }
             val factory = sourceFactory()
-            video.setMediaSources(resolved.map { (c, _, s) ->
-                val item = MediaItem.Builder().setUri(s!!.uri).setMediaId(c.id)
-                if (s.isImage) item.setImageDurationMs(c.durationUs / 1000)
-                else item.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(c.sourceInUs / 1000).setEndPositionMs(c.sourceOutUs / 1000).build(),
-                )
-                factory.createMediaSource(item.build())
-            })
+            video.setMediaSources(resolved.map { (c, _, s) -> clipSource(factory, c, s!!) })
             if (entries.isEmpty()) resetRetry()
             seekTo(keep)
             if (!inBackground) video.prepare()
@@ -282,6 +276,24 @@ class ExoPreviewPlayer internal constructor(
         curves = (listOfNotNull(m) + TimelineOps.sounds(project)).associate { it.id to SoundMix.duckCurve(project, it) }
         applyLevels()
         setSounds(project, sources)
+    }
+
+    /**
+     * A clip as a playlist item. Media3 restarts every decoder and the audio output where a clip starts between two
+     * keyframes, so it can decode the frames before the cut without showing them: on the phone that froze the picture for
+     * about a third of a second at each such boundary. A clip that starts on a keyframe of a server proxy says so and
+     * plays straight on; a muted clip brings no sound track, so where it does restart only the picture waits.
+     */
+    internal fun clipSource(factory: DefaultMediaSourceFactory, c: Clip, s: MediaSource): androidx.media3.exoplayer.source.MediaSource {
+        val item = MediaItem.Builder().setUri(s.uri).setMediaId(c.id)
+        if (s.isImage) return factory.createMediaSource(item.setImageDurationMs(c.durationUs / 1000).build())
+        val onKeyframe = s.keyframeEveryUs > 0 && c.sourceInUs % s.keyframeEveryUs == 0L
+        item.setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(c.sourceInUs / 1000).setEndPositionMs(c.sourceOutUs / 1000)
+                .setStartsAtKeyFrame(onKeyframe).build(),
+        )
+        val source = factory.createMediaSource(item.build())
+        return if (c.muted) FilteringMediaSource(source, C.TRACK_TYPE_VIDEO) else source
     }
 
     /** Each sound's steps under voices, worked out once per timeline ([SoundMix.duckCurve]). */
