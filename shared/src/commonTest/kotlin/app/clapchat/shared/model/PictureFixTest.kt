@@ -75,6 +75,26 @@ class PictureFixTest {
         assertEquals(fixed, ProjectJson.decode(ProjectJson.encode(fixed)))
     }
 
+    @Test fun CC_AI_07_theSubjectIsPartOfTheRecipeOnlyWhileItIsHeld() {
+        val subject = Subject(Crop(0.6, 0.65, 0.95, 0.85), 3_000_000)
+        val held = PictureFix(StabilizeLevel.Subject, subject = subject)
+        assertEquals(held, held.normalized())
+        assertEquals(PictureFix(StabilizeLevel.Strong), held.copy(stabilize = StabilizeLevel.Strong).normalized())
+        var p = project()
+        val id = TimelineOps.clips(p).single().id
+        p = PictureFixes.apply(p, id, fixed("a-held", held, ToolKind.Stabilize, 0, 10_000_000))
+        assertEquals(held, PictureFixes.fixOf(ProjectJson.decode(ProjectJson.encode(p)), id))
+        assertEquals(PictureFix(), PictureFixes.fixOf(PictureFixes.original(p, id), id))
+        assertEquals(false, Subject(Crop(0.6, 0.6, 0.61, 0.9), 0).isValid)
+        assertEquals(false, Subject(Crop(-0.1, 0.0, 0.5, 0.5), 0).isValid)
+    }
+
+    @Test fun CC_AI_07_schemaSevenDocumentsKeepTheirFixes() {
+        val p = PictureFixes.apply(project(), TimelineOps.clips(project()).single().id, fixed("a-st", PictureFix(StabilizeLevel.Medium), ToolKind.Stabilize, 0, 10_000_000))
+        val v7 = ProjectJson.encode(p).replace("\"schema\":${Project.SCHEMA}", "\"schema\":7").replace(",\"subject\":null", "")
+        assertEquals(p, ProjectJson.decode(v7))
+    }
+
     @Test fun CC_AI_07_theChangeListNamesTheFix() {
         val p = project()
         val id = TimelineOps.clips(p).single().id

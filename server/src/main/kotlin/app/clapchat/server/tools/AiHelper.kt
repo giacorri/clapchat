@@ -1,5 +1,6 @@
 package app.clapchat.server.tools
 
+import app.clapchat.shared.model.Crop
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -37,6 +38,10 @@ data class TrackSample(val t: Double, val u: Double? = null)
 
 @Serializable
 data class MatteStats(val frames: Int, val provider: String, val msPerFrame: Double)
+
+/** [error] is set when nothing was written: "plain" (no detail to follow), "lost" or "far" (needs too much zoom). */
+@Serializable
+data class LockStats(val error: String? = null, val frames: Int = 0, val found: Double = 0.0, val zoom: Double = 1.0, val held: Boolean = true)
 
 /** The Python side (server/tools/clapchat_ai.py): speech recognition and subject tracking. */
 class AiHelper(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, workDir: Path) {
@@ -95,6 +100,20 @@ class AiHelper(private val config: ToolsConfig, private val proc: Proc, private 
             (config.modelsDir?.let { listOf("--model-dir", it) } ?: emptyList()) + listOf("--") + encoder
         val out = proc.run(cmd, failure = "Removing the background failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
         return json.decodeFromString(MatteStats.serializer(), out.stdout.lines().last { it.isNotBlank() })
+    }
+
+    /**
+     * [startS, endS] of [video] with each frame moved so [box] (as it is [atS] seconds into the window) stays in one
+     * place, written by ffmpeg with [encoder] like [matte]. [work] takes a temporary copy of the frames.
+     */
+    suspend fun lock(video: Path, startS: Double, endS: Double, atS: Double, box: Crop, width: Int, height: Int, fpsText: String, work: Path,
+                     encoder: List<String>, progress: (Double) -> Unit): LockStats {
+        fun n(v: Double) = "%.6f".format(java.util.Locale.ROOT, v)
+        val cmd = listOf(config.python, script, "lock", "--video", video.absolutePathString(), "--start", n(startS), "--end", n(endS), "--at", n(atS),
+            "--box", n(box.left), n(box.top), n(box.right), n(box.bottom), "--width", width.toString(), "--height", height.toString(),
+            "--fps", fpsText, "--work", work.absolutePathString(), "--ffmpeg", ffmpeg, "--") + encoder
+        val out = proc.run(cmd, failure = "Holding the subject still failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
+        return json.decodeFromString(LockStats.serializer(), out.stdout.lines().last { it.isNotBlank() })
     }
 
     private fun parseProgress(line: String) = line.takeIf { it.startsWith("PROGRESS ") }?.removePrefix("PROGRESS ")?.toDoubleOrNull()

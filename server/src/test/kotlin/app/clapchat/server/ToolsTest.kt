@@ -20,6 +20,8 @@ import app.clapchat.shared.model.Backdrop
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.Subject
+import app.clapchat.shared.model.Crop
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.server.engine.embeddedServer
@@ -434,6 +436,44 @@ class ToolsTest {
         assertEquals(500_000L, TimelineOps.clips(back)[0].sourceInUs); assertEquals(2_500_000L, TimelineOps.clips(back)[0].sourceOutUs)
     }
 
+    /** Mean distance in pixels the middle of the picture, where [subjectClip] has its subject, moves from one frame to the next. */
+    private fun subjectShiftPx(f: Path): Double = shiftPerFrame(grayFrames(f, 100, 120, before = "scale=480:360,crop=100:120:190:120"), 100, 120, reach = 24)
+
+    @Test fun CC_AI_07_aPickedSubjectStaysInPlaceWhileTheBackgroundMoves() = withServer {
+        needAi()
+        assertTrue(api.info().holdsSubject)
+        val src = upload(subjectClip(dir, "toy.mp4", 3), "a")
+        val p = api.save(project(src, format = AspectFormat.Landscape))
+        val clip = TimelineOps.clips(p)[0]
+        fun hold(box: Crop, atUs: Long = 1_500_000) = ToolRequest(ToolKind.Stabilize, clip.id, fix = PictureFix(StabilizeLevel.Subject, subject = Subject(box, atUs)))
+
+        // Picked in the middle of the clip: followed to both ends.
+        val req = hold(Crop(0.34, 0.25, 0.67, 0.78))
+        val res = run(p.id, req)
+        val made = assertNotNull(res.asset)
+        assertEquals(req.fix, made.origin?.fix)
+        assertEquals("Subject held still", res.summary)
+        assertEquals(480 to 360, made.width to made.height)
+        assertTrue(made.hasAudio)
+        val frames = output("ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file(made).toString())
+        assertEquals(90, String(frames).trim().trimEnd(',').toInt())
+
+        val before = subjectShiftPx(testFile(dir, "toy.mp4"))
+        val after = subjectShiftPx(file(made))
+        println("subject moves $before px a frame as shot, $after held")
+        assertTrue(before > 8, "the subject shakes in the test clip ($before px a frame)")
+        assertTrue(after < 0.35, "the subject still moves: $before px a frame before, $after after")
+        assertEquals(StabilizeLevel.Subject, PictureFixes.fixOf(TimelineOps.applyTool(p, req, res), clip.id).stabilize)
+
+        // Nothing to follow in a plain patch, and a box or moment that makes no sense is refused at once.
+        var failed = api.startTool(p.id, hold(Crop(0.02, 0.02, 0.2, 0.17)))
+        while (failed.state != ToolState.Failed) { check(failed.state != ToolState.Done) { "a plain patch cannot be held" }; delay(100); failed = api.tool(failed.id) }
+        assertContains(failed.error!!.message, "too little detail")
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, hold(Crop(0.5, 0.5, 0.5, 0.5))) }.status)
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, hold(Crop(0.3, 0.3, 0.6, 0.6), atUs = 9_000_000)) }.status)
+        assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Stabilize, clip.id, fix = PictureFix(StabilizeLevel.Subject))) }.status)
+    }
+
     @Test fun CC_AI_07_CC_AI_02_theAgentStabilizesAndRemovesTheBackgroundOverMcp() = withServer {
         needAi()
         val src = upload(personClip(dir, "person.mp4", 2), "a")
@@ -455,6 +495,11 @@ class ToolsTest {
         assertContains(text, """"stabilize":"light""""); assertContains(text, """"background":"blur"""")
         val after = api.project("p")
         assertEquals(PictureFix(StabilizeLevel.Light, Backdrop.Blur), PictureFixes.fixOf(after, clipId))
+        // The subject by its box; the blurred background is made again over the held picture.
+        val held = call("stabilize_clip", ""","level":"subject","left":0.3,"top":0.2,"right":0.8,"bottom":0.7,"sourceSeconds":1""")
+        assertEquals("false", held["isError"]!!.jsonPrimitive.content, held.toString())
+        assertEquals(PictureFix(StabilizeLevel.Subject, Backdrop.Blur, subject = Subject(Crop(0.3, 0.2, 0.8, 0.7), 1_000_000)), PictureFixes.fixOf(api.project("p"), clipId))
+        assertEquals("true", call("stabilize_clip", ""","level":"subject"""")["isError"]!!.jsonPrimitive.content)
         assertEquals("true", call("stabilize_clip", ""","level":"wobbly"""")["isError"]!!.jsonPrimitive.content)
     }
 

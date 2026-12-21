@@ -38,8 +38,9 @@ data class Project(
          * 6: stickers ([StickerItem] on the `stickers` track) and video effects over a stretch of time ([VideoFxItem] on
          *    the `fx` track).
          * 7: picture fixes baked into a file ([AssetOrigin.fix]: stabilization, background removed).
+         * 8: a stabilization that holds a picked subject still ([PictureFix.subject]).
          */
-        const val SCHEMA = 7
+        const val SCHEMA = 8
         const val MAIN_TRACK_ID = "main"
     }
 }

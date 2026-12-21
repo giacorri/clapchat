@@ -5,13 +5,26 @@ import kotlinx.serialization.Serializable
 import kotlin.math.max
 import kotlin.math.min
 
-/** How firmly Stabilize holds the camera still; [Off] plays the clip's own file. */
+/** How Stabilize holds the picture still; [Off] plays the clip's own file. */
 @Serializable
 enum class StabilizeLevel {
     @SerialName("off") Off,
     @SerialName("light") Light,
     @SerialName("medium") Medium,
     @SerialName("strong") Strong,
+    /** The picked [PictureFix.subject] stays where it is in the frame and everything else moves around it. */
+    @SerialName("subject") Subject,
+}
+
+/** What [StabilizeLevel.Subject] holds still: a [box] on the clip's own picture, as it is at [atUs] of the source. */
+@Serializable
+data class Subject(val box: Crop, val atUs: Long) {
+    val isValid: Boolean get() = box.left >= 0 && box.top >= 0 && box.right <= 1 && box.bottom <= 1 && box.width >= MIN_SIDE && box.height >= MIN_SIDE
+
+    companion object {
+        /** Smallest side of the box, as a share of the picture's: less has too little detail to follow. */
+        const val MIN_SIDE = 0.04
+    }
 }
 
 /** What is behind the person once the background is removed; [Original] keeps the background. */
@@ -36,11 +49,16 @@ data class PictureFix(
     val backdrop: Backdrop = Backdrop.Original,
     /** `#RRGGBB` for [Backdrop.Color]. */
     val color: String? = null,
+    /** What stays still for [StabilizeLevel.Subject]. */
+    val subject: Subject? = null,
 ) {
     val isNone: Boolean get() = stabilize == StabilizeLevel.Off && backdrop == Backdrop.Original
 
     /** The same recipe with what does not apply dropped, so equal recipes compare equal. */
-    fun normalized(): PictureFix = copy(color = if (backdrop == Backdrop.Color) (color?.takeIf { PictureFixes.isColor(it) } ?: PictureFixes.COLORS.first()).uppercase() else null)
+    fun normalized(): PictureFix = copy(
+        color = if (backdrop == Backdrop.Color) (color?.takeIf { PictureFixes.isColor(it) } ?: PictureFixes.COLORS.first()).uppercase() else null,
+        subject = subject.takeIf { stabilize == StabilizeLevel.Subject },
+    )
 }
 
 /** Reading and applying [PictureFix] on clips and overlays; the server makes the files ([ToolKind.Stabilize], [ToolKind.RemoveBackground]). */

@@ -461,7 +461,7 @@ internal fun snapText(x: Double, y: Double, bw: Double, bh: Double, rotation: Do
 
 internal enum class Grab { None, Move, L, T, R, B, TL, TR, BL, BR }
 
-private const val MIN_CROP = 0.08
+internal const val MIN_CROP = 0.08
 
 /**
  * The crop drawn on the picture: drag a corner or a side to cut, drag inside to move the frame.

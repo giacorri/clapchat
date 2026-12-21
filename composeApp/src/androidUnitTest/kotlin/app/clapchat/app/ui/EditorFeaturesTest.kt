@@ -754,6 +754,68 @@ class EditorFeaturesTest {
         }
     }
 
+    @Test fun CC_AI_07_aTapPicksTheSubjectAndHoldItStillSendsItsBox() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize), holdsSubject = true)
+        server.toolResult = { req, _ -> fixedFile(req, "a-held") }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Stabilize")
+            rule.onNodeWithText("Subject").performClick()
+            idle()
+            // Nothing is sent before the box is confirmed; the tap moves the box, the corner drag fits it.
+            assertEquals(0, server.toolRequests.size)
+            val picture = rule.onNodeWithTag(TestTags.SUBJECT)
+            picture.performTouchInput { click(Offset(width * 0.7f, height * 0.6f)) }
+            idle()
+            // The box is a square of 0.4 of the frame's width: its bottom right corner goes 0.05 further each way.
+            picture.performTouchInput {
+                down(Offset(width * 0.9f, height * (0.6f + 0.2f * 9 / 16)))
+                repeat(5) { moveBy(Offset(width * 0.01f, height * 0.01f)) }
+                up()
+            }
+            idle()
+            rule.onNodeWithText("Hold it still").performScrollTo().performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-held" }
+            val fix = server.toolRequests.single().fix!!
+            assertEquals(StabilizeLevel.Subject, fix.stabilize)
+            // A 16:9 source fills the 9:16 frame: the frame shows its middle 81/256, so half the frame is 0.158 of the picture.
+            val box = fix.subject!!.box
+            assertEquals(0.5, box.left, 0.01)
+            assertEquals(0.5 + 0.45 * 81 / 256, box.right, 0.01)
+            assertEquals(0.6 - 0.2 * 9 / 16, box.top, 0.01)
+            assertEquals(0.6 + 0.2 * 9 / 16 + 0.05, box.bottom, 0.01)
+            assertTrue(fix.subject!!.atUs in 0..4 * SECOND)
+            rule.onNodeWithTag(TestTags.SUBJECT).assertDoesNotExist()
+            rule.onNodeWithText("Subject").assertIsSelected()
+        }
+    }
+
+    @Test fun CC_AI_07_leavingTheBoxChangesNothing() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize), holdsSubject = true)
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Stabilize")
+            rule.onNodeWithText("Subject").performClick()
+            rule.onNodeWithTag(TestTags.SUBJECT).assertIsDisplayed()
+            rule.onNodeWithContentDescription("Cancel changes").performClick()
+            idle()
+            rule.onNodeWithTag(TestTags.SUBJECT).assertDoesNotExist()
+            assertEquals(0, server.toolRequests.size)
+            tool("Stabilize")
+            rule.onNodeWithText("Off").assertIsSelected()
+        }
+    }
+
+    @Test fun CC_AI_07_aServerThatCannotHoldASubjectDoesNotOfferIt() = with(editor(FakeServer(tools = listOf(ToolKind.Stabilize)))) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Stabilize")
+        rule.onNodeWithText("Strong").assertIsDisplayed()
+        rule.onNodeWithText("Subject").assertDoesNotExist()
+    }
+
     @Test fun CC_AI_07_stopEndsTheServerWorkAndLeavesTheClipAsItWas() {
         val server = FakeServer(tools = listOf(ToolKind.Stabilize))
         server.toolResult = { req, _ -> fixedFile(req, "a-steady") }

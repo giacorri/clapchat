@@ -34,6 +34,8 @@ import app.clapchat.shared.model.Backdrop
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.Subject
+import app.clapchat.shared.model.Crop
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolState
@@ -84,10 +86,15 @@ class TimelineMcp(
             TimelineOps.extractAudio(p, a.str("clipId"))
         },
         Tool("stabilize_clip", "Steady a shaky video clip or overlay (the server makes a stabilized copy, which can take a minute; 'off' puts its own file back). " +
+            "'subject' keeps one thing in the same place while the rest moves around it: give its box on the source picture (left, top, right, bottom, 0 to 1) and when it is there. " +
             "A removed background is kept. Returns the updated timeline.",
-            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("level", "string", "How firmly to hold the camera still", enum = LEVEL_NAMES.keys.toList()))) { a, caller ->
+            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("level", "string", "How firmly to hold the camera still", enum = LEVEL_NAMES.keys.toList()),
+                Param("left", "number", "Subject's left edge, 0 to 1, for 'subject'", false), Param("top", "number", "Subject's top edge, 0 to 1", false),
+                Param("right", "number", "Subject's right edge, 0 to 1", false), Param("bottom", "number", "Subject's bottom edge, 0 to 1", false),
+                Param("sourceSeconds", "number", "Time in the clip's source at which the box is right", false))) { a, caller ->
             val level = LEVEL_NAMES[a.str("level")] ?: throw IllegalArgumentException("Unknown level")
-            fix(a, caller, "stabilize_clip", ToolKind.Stabilize) { it.copy(stabilize = level) }
+            val subject = if (level != StabilizeLevel.Subject) null else Subject(Crop(a.num("left"), a.num("top"), a.num("right"), a.num("bottom")), us(a.num("sourceSeconds")))
+            fix(a, caller, "stabilize_clip", ToolKind.Stabilize) { it.copy(stabilize = level, subject = subject) }
         },
         Tool("remove_background", "Cut the person out of a video clip or overlay, over a transparent ('clear': what is under it shows, black on the main track), " +
             "blurred or coloured background; 'off' puts the background back. Takes a minute or two. Stabilization is kept. Returns the updated timeline.",

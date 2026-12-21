@@ -19,6 +19,21 @@ fun shakyClip(dir: Path, name: String, seconds: Int): Path {
 }
 
 /**
+ * [seconds] at 480x360 of a person's picture shaking around (240, 180) over a background that slides by on its own, as a toy on
+ * a dashboard does over the road; a plain grey patch in the top left corner; with sound.
+ */
+fun subjectClip(dir: Path, name: String, seconds: Int): Path {
+    val still = dir.resolve("shake-person.jpg")
+    Files.copy(checkNotNull(object {}.javaClass.getResourceAsStream("/person.jpg")), still, StandardCopyOption.REPLACE_EXISTING)
+    val f = dir.resolve(name)
+    ffmpeg("-loop", "1", "-framerate", "30", "-i", still.toString(), "-f", "lavfi", "-i", "sine=frequency=330:duration=$seconds", "-filter_complex",
+        "[0:v]split[a][b];[a]scale=1280:1600,crop=w=480:h=360:x='100+3*n':y='500+60*sin(n*0.05)'[road];[b]scale=160:200[toy];" +
+            "[road][toy]overlay=x='160+18*sin(n*0.9)+8*sin(n*2.3)':y='80+14*sin(n*0.7+1)+8*cos(n*1.9)',drawbox=x=0:y=0:w=110:h=70:color=gray:t=fill,format=yuv420p[v]",
+        "-map", "[v]", "-map", "1:a", "-r", "30", "-t", "$seconds", "-c:v", "libx264", "-crf", "16", "-c:a", "aac", f.toString())
+    return f
+}
+
+/**
  * The frames of [f] as grayscale [w]x[h] pictures. [before] is a filter applied ahead of the scaling (a crop, say);
  * [from] and [seconds] pick a stretch of the file.
  */

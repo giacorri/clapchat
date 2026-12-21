@@ -97,7 +97,7 @@ captions and reframe as queued jobs. A job reads the project (clip windows, spee
 to the original), cuts in source time, captions with word timings in timeline time, or reframe keyframes in
 item-local time. The app applies it with `TimelineOps` as one undoable edit; the server never edits the project.
 `VideoTools` holds the ffmpeg recipes, `AiHelper` talks to the Python helper (`server/tools/clapchat_ai.py`:
-faster-whisper and OpenCV), `ToolMath` the pure parts (silence cuts, caption grouping, reframe path).
+faster-whisper and OpenCV, which also holds a picked subject still), `ToolMath` the pure parts (silence cuts, caption grouping, reframe path).
 
 ## The timeline as MCP
 `POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects` and a few edits

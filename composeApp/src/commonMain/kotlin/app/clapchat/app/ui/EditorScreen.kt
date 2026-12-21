@@ -80,9 +80,12 @@ import app.clapchat.app.generated.*
 import app.clapchat.app.plain
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.model.Crop
 import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.Subject
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.model.TextItem
@@ -165,7 +168,9 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val holding = replay.holding(pendingReplay, replaysOn)
     // Held in a picture fix panel: the selected clip plays its own file, to compare.
     var comparing by remember { mutableStateOf(false) }
-    val shown = replay.before ?: holding ?: if (comparing) state.selectedId?.let { PictureFixes.original(p, it) } ?: p else p
+    // Picking what Stabilize holds still, on the clip's own picture too.
+    var subjectBox by remember { mutableStateOf<Crop?>(null) }
+    val shown = replay.before ?: holding ?: if (comparing || subjectBox != null) state.selectedId?.let { PictureFixes.original(p, it) } ?: p else p
     val shownTotal = TimelineOps.totalDurationUs(shown)
     AgentReplayRunner(
         replay, model.replays, enabled = replaysOn,
@@ -227,12 +232,37 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     // Server tools show only when this server can run them.
     val tools = info?.tools?.toSet() ?: emptySet()
 
+    // Overlays preview as a still, so a moment of theirs cannot be picked: only clips offer it.
+    val subjectPicker = selectedClip?.takeIf { info?.holdsSubject == true }?.let { c ->
+        SubjectPicker(
+            box = subjectBox,
+            onStart = {
+                player.pause()
+                if (TimelineOps.clipAt(p, playhead)?.first?.id != c.id) TimelineOps.clipStartUs(p, c.id)?.let { playhead = it; player.seekTo(it) }
+                val before = PictureFixes.fixOf(p, c.id).subject
+                val at = subjectTimeUs(p, c.id, playhead)
+                // The box is right only on the frame it was drawn on.
+                subjectBox = before?.takeIf { at != null && kotlin.math.abs(it.atUs - at) < 1_000_000L / p.fps }?.box ?: startBox(p, c, playhead)
+            },
+            onStop = { subjectBox = null },
+            onConfirm = { box ->
+                player.pause()
+                subjectTimeUs(p, c.id, playhead)?.let { at ->
+                    model.picture(c.id, ToolKind.Stabilize, PictureFixes.fixOf(p, c.id).copy(stabilize = StabilizeLevel.Subject, subject = Subject(box, at)))
+                }
+                subjectBox = null
+            },
+        )
+    }
     // A cancelled panel puts back only what it changed, never an agent's edit made while it was open.
     val cropFrame = remember { mutableStateOf<(@Composable (Modifier) -> Unit)?>(null) }
     fun open(s: Sheet) { if (s.isPanel()) model.beginPanel() else model.endPanel(); sheet = s }
     fun closePanel(keep: Boolean) {
         // ✕ on a fix panel also stops the fix it started; ✓ lets it finish while the editing goes on.
         if (!keep && (sheet == Sheet.Stabilize || sheet == Sheet.RemoveBackground) && state.tool?.itemId == state.selectedId) model.cancelTool()
+        // ✓ with a box still open confirms it, as its button does.
+        if (keep) subjectPicker?.confirm()
+        subjectBox = null
         comparing = false
         if (keep) model.endPanel() else model.cancelPanel()
         model.endGesture()
@@ -242,6 +272,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     @OptIn(ExperimentalComposeUiApi::class)
     BackHandler(sheet.isPanel() || state.selectedId != null || voiceOver || audioTools) {
         when {
+            subjectBox != null -> subjectBox = null
             sheet.isPanel() -> closePanel(keep = true)
             voiceOver -> { voice.close(); voiceOver = false }
             audioTools && state.selectedId == null -> audioTools = false
@@ -303,6 +334,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     if (TimelineOps.clips(shown).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
                     }
+                    subjectBox?.let { box -> SubjectFrame(shown, playhead, box, { subjectBox = it }, Modifier.matchParentSize()) }
                     if (voiceOver) VoiceOverPreviewOverlay(voice, Modifier.matchParentSize())
                 }
             }
@@ -367,7 +399,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     text = selectedText ?: selectedCaption ?: TimelineOps.textItems(p).lastOrNull(), flipAvailable = ToolKind.FlipH in tools,
                     transitionClip = transitionClip?.let { id -> TimelineOps.clips(p).firstOrNull { it.id == id } },
                     keyframes = keyframes, onSeek = seek, playheadUs = playhead, sticker = selectedSticker, fx = selectedFx,
-                    onCompare = { comparing = it },
+                    onCompare = { comparing = it }, subjectPicker = subjectPicker,
                     modifier = Modifier.padding(top = 8.dp).heightIn(max = panelMax),
                 )
             } else Column {

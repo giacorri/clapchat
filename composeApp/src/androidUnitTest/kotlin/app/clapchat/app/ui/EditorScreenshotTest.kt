@@ -47,7 +47,7 @@ class EditorScreenshotTest {
 
     private fun editor(paired: Boolean = false, setUp: (FakeServer) -> Unit = {}): EditorRobot {
         val project = Fixtures.threeClips()
-        val server = if (paired) FakeServer(allTools).also { it.projects[project.id] = project; setUp(it) } else null
+        val server = if (paired) FakeServer(allTools, holdsSubject = true).also { it.projects[project.id] = project; setUp(it) } else null
         val robot = EditorRobot(rule, FakePlatform(server), project.id)
         if (paired) robot.connect()
         robot.open(project)
@@ -106,6 +106,16 @@ class EditorScreenshotTest {
     @Test fun panelTransition() = clipPanel("Transition", "panel_transition")
     @Test fun panelSlowMotion() = clipPanel("Slow-mo", "panel_slowmo", paired = true)
     @Test fun panelStabilize() = clipPanel("Stabilize", "panel_stabilize", paired = true)
+
+    /** Subject picked: the box over the preview, its corners, the hint and the button in the panel. */
+    @Test fun panelStabilizeSubject() {
+        val robot = editor(paired = true)
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Stabilize")
+        rule.onNodeWithText("Subject").performClick()
+        robot.idle()
+        shot("panel_stabilize_subject")
+    }
 
     /** Medium picked while the server works: the ring on its tile, real progress and Stop, the thin bar on the clip. */
     @Test fun panelStabilizeWorking() {

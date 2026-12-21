@@ -31,6 +31,7 @@ import app.clapchat.shared.model.OverlayItem
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StabilizeLevel
+import app.clapchat.shared.model.Subject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -123,6 +124,9 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
     }
 
+    /** True when Stabilize can hold a picked subject still: that needs the Python helper's OpenCV. */
+    fun holdsSubject(): Boolean = aiStatus?.opencv == true
+
     /** Checks [req] against [project] and queues it; anything wrong with the request fails here, before a job exists. */
     suspend fun start(project: Project, req: ToolRequest): ToolJob {
         val needsWhisper = req.tool == ToolKind.Captions || (req.tool == ToolKind.CutSilences && req.fillers)
@@ -133,7 +137,10 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
         if (req.tool in PictureFixes.TOOLS) {
             val fix = req.fix?.normalized() ?: throw badRequest("Say which fix to make")
-            if (fix.stabilize != StabilizeLevel.Off && withTimeoutOrNull(30_000) { vidstabChecked.await() } != true)
+            if (fix.stabilize == StabilizeLevel.Subject) {
+                if (withTimeoutOrNull(120_000) { aiCheck() }?.opencv != true)
+                    throw unavailable("Holding a subject still is not installed on the server (OpenCV). See docs/SERVER.md.")
+            } else if (fix.stabilize != StabilizeLevel.Off && withTimeoutOrNull(30_000) { vidstabChecked.await() } != true)
                 throw unavailable("Stabilize needs an ffmpeg with vid.stab on the server. See docs/SERVER.md.")
             if (fix.backdrop != Backdrop.Original && withTimeoutOrNull(120_000) { aiCheck() }?.matte != true)
                 throw unavailable("Background removal is not installed on the server (onnxruntime). See docs/SERVER.md.")
@@ -222,7 +229,12 @@ class ToolService(private val config: Config, private val store: Store, private 
         if (r.asset.kind != MediaKind.Video) throw badRequest("$what works on video clips, not photos")
         val max = if (fix.backdrop == Backdrop.Clear) min(cfg.fixMaxSeconds, CLEAR_MAX_SECONDS) else cfg.fixMaxSeconds
         if (!fix.isNone && src.outUs - src.inUs > max * 1e6) throw badRequest("$what works on up to ${max.toInt()} s. Trim or split the clip first.")
-        return FixPlan(id, r, src.inUs, src.outUs, fix)
+        val plan = FixPlan(id, r, src.inUs, src.outUs, fix)
+        if (fix.stabilize == StabilizeLevel.Subject) {
+            val s = fix.subject?.takeIf { it.isValid } ?: throw badRequest("Pick what to hold still first")
+            if (s.atUs < plan.work.first || s.atUs > plan.work.second) throw badRequest("The subject was picked on a part no longer in this clip. Pick it again.")
+        }
+        return plan
     }
 
     // --- running --------------------------------------------------------------------------------
@@ -433,10 +445,13 @@ class ToolService(private val config: Config, private val store: Store, private 
         var input = store.original(orig)
         var inputStartS = workIn / 1e6
         var made: AssetRef? = null
+        var followed = false
         if (fix.stabilize != StabilizeLevel.Off) {
-            val origin = AssetOrigin(orig.asset.id, ToolKind.Stabilize, workIn, workOut, fix = PictureFix(stabilize = fix.stabilize))
+            val origin = AssetOrigin(orig.asset.id, ToolKind.Stabilize, workIn, workOut, fix = PictureFix(stabilize = fix.stabilize, subject = fix.subject))
             made = derive(orig, origin, "stabilized", "mp4", work, r) { out ->
-                video.stabilize(stabilizeFfmpeg, input, info, orig.asset.hasAudio, inputStartS, lenS, fix.stabilize, work, out,
+                val subject = fix.subject
+                if (subject != null) followed = !holdSubject(orig, info, subject, workIn, workOut, work, out, r.step(0.0, if (both) 0.45 else 0.88, "Following the subject"))
+                else video.stabilize(stabilizeFfmpeg, input, info, orig.asset.hasAudio, inputStartS, lenS, fix.stabilize, work, out,
                     r.step(0.0, if (both) 0.45 else 0.88, "Steadying the picture"))
             }
             input = store.original(store.asset(made.id) ?: throw ToolException("The stabilized file disappeared"))
@@ -458,11 +473,33 @@ class ToolService(private val config: Config, private val store: Store, private 
             }
         }
         val summary = when {
+            followed -> "The subject moves too far to stay still: steadied and followed"
             both -> "Stabilized, background removed"
+            fix.stabilize == StabilizeLevel.Subject -> "Subject held still"
             fix.stabilize != StabilizeLevel.Off -> "Stabilized: ${fix.stabilize.name}"
             else -> "Background removed"
         }
         return ToolResult(asset = made, sourceInUs = plan.inUs - workIn, sourceOutUs = plan.outUs - workIn, summary = summary)
+    }
+
+    /** Writes [out] with [subject] kept in one place; false when it moves too far for that and is only steadied and followed. */
+    private suspend fun holdSubject(orig: AssetRecord, info: StreamInfo, subject: Subject, workIn: Long, workOut: Long, work: Path, out: Path, progress: (Double) -> Unit): Boolean {
+        val file = store.original(orig)
+        val startS = workIn / 1e6
+        val lenS = (workOut - workIn) / 1e6
+        val (w, h) = ToolMath.evenFit(orig.asset.width, orig.asset.height, LOCK_LONG_SIDE)
+        val sound = if (orig.asset.hasAudio) listOf("-ss", "%.6f".format(Locale.ROOT, startS), "-t", "%.6f".format(Locale.ROOT, lenS),
+            "-i", file.toString(), "-map", "0:v", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k") else listOf("-map", "0:v")
+        val stats = ai.lock(file, startS, startS + lenS, (subject.atUs - workIn) / 1e6, subject.box, w, h, info.fpsText, work,
+            sound + video.colorTags(info) + video.videoCodec() + listOf("-movflags", "+faststart", out.toString()), progress)
+        when (stats.error) {
+            null -> Unit
+            "plain" -> throw ToolException("There is too little detail there to follow. Pick something with clear edges.")
+            "lost" -> throw ToolException("Lost sight of the subject in part of this clip. Trim the clip to where it is in view, or fit the box closer to it.")
+            else -> throw ToolException("The subject moves too much to hold still.")
+        }
+        log.info("Subject of {} held: {} frames, seen in {} %, zoom {}, still {}", orig.asset.id, stats.frames, (stats.found * 100).roundToLong(), stats.zoom, stats.held)
+        return stats.held
     }
 
     /**
@@ -530,6 +567,8 @@ class ToolService(private val config: Config, private val store: Store, private 
         const val CLEAR_MAX_SECONDS = 30.0
         /** Longest side of a cut-out; larger sources are cut out at this size. */
         const val MATTE_LONG_SIDE = 1920
+        /** Longest side of a clip with its subject held still; larger sources are made at this size. */
+        const val LOCK_LONG_SIDE = 3840
         const val SWEEP_EVERY_MS = 3_600_000L
     }
 }

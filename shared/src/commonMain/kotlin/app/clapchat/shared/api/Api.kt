@@ -81,6 +81,8 @@ data class ServerInfo(
     val addresses: List<String> = emptyList(),
     /** Server tools this server can run now; a tool missing here is hidden in the app. */
     val tools: List<ToolKind> = emptyList(),
+    /** True when Stabilize can also hold a picked subject still ([app.clapchat.shared.model.StabilizeLevel.Subject]). */
+    val holdsSubject: Boolean = false,
 )
 
 @Serializable

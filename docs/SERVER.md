@@ -88,7 +88,10 @@ assets in the media folder, with proxies like uploads, and the same request made
 - **Picture fixes** (Stabilize, Remove background): one file per source, window and look, always made from the
   clip's own file, so a second fix never stacks on the first and Off is the original again. Stabilize is ffmpeg
   `vidstabdetect` + `vidstabtransform` (needs an ffmpeg with `libvidstab`: Debian's has it, Homebrew's `ffmpeg` does
-  not, so point `CLAPCHAT_STABILIZE_FFMPEG` at `ffmpeg-full`). Remove background runs
+  not, so point `CLAPCHAT_STABILIZE_FFMPEG` at `ffmpeg-full`). Its Subject choice (`clapchat_ai.py lock`) needs the
+  Python helper's OpenCV instead, and `/api/v1/info` says so in `holdsSubject`: each frame is aligned to the picked box
+  (position, tilt and size), then moved so the box stays put, with the least zoom that hides the edges. It keeps a small
+  grey copy of the frames in the job's work folder (up to 0.5 MB a frame) until it ends. Remove background runs
   [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (MobileNetV3, fp32 ONNX, 15 MB, **GPL-3.0**,
   compatible with this project's AGPL-3.0) through onnxruntime. "Nothing behind" is a ProRes 4444 `.mov` with alpha
   (about 19 MB per second at 1080p, hence the 30 s limit) that OpenChatCut imports as a transparent clip; blur and

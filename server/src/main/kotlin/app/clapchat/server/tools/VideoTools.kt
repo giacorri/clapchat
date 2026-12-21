@@ -26,7 +26,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** What the tools need to know about a source beyond [app.clapchat.server.Probe]. */
-data class StreamInfo(val fps: Double, val fpsText: String, val videoCodec: String?, val audioCodec: String?, val durationS: Double)
+data class StreamInfo(val fps: Double, val fpsText: String, val videoCodec: String?, val audioCodec: String?, val durationS: Double,
+                      /** Colour description as ffprobe names it (space, primaries, transfer), null where the file says nothing. */
+                      val colorSpace: String? = null, val colorPrimaries: String? = null, val colorTransfer: String? = null)
 
 /** ffmpeg recipes of the server tools. Times are seconds of source time. */
 class VideoTools(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, private val ffprobe: String) {
@@ -41,8 +43,13 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         val (fps, text) = listOfNotNull(v?.str("r_frame_rate"), v?.str("avg_frame_rate"))
             .map { it to rate(it) }.firstOrNull { it.second in 1.0..240.0 }?.let { it.second to it.first } ?: (30.0 to "30")
         val duration = root["format"]?.jsonObject?.str("duration")?.toDoubleOrNull() ?: 0.0
-        return StreamInfo(fps, text, v?.str("codec_name"), a?.str("codec_name"), duration)
+        return StreamInfo(fps, text, v?.str("codec_name"), a?.str("codec_name"), duration,
+            v?.color("color_space"), v?.color("color_primaries"), v?.color("color_transfer"))
     }
+
+    /** A filter that writes the source's colour description on raw frames, which carry none; the range is video's. */
+    fun colorTags(info: StreamInfo): List<String> = listOf("-vf", "setparams=" + listOfNotNull("range=tv", info.colorSpace?.let { "colorspace=$it" },
+        info.colorPrimaries?.let { "color_primaries=$it" }, info.colorTransfer?.let { "color_trc=$it" }).joinToString(":"))
 
     /** Encoder arguments for pictures the tools write. */
     fun videoCodec(): List<String> = if (config.encoder == "nvenc")
@@ -272,6 +279,7 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         })
     }
 
+    private fun JsonObject.color(k: String) = str(k)?.takeIf { it != "unknown" && it != "reserved" }
     private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull
     private fun rate(s: String): Double {
         val p = s.split('/').map { it.toDoubleOrNull() ?: 0.0 }

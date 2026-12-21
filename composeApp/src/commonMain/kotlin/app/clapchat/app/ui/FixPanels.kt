@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.clapchat.app.EditorModel
 import app.clapchat.app.ToolUi
@@ -63,30 +64,39 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
 /**
- * Stabilize: four levels, each drawn as the way the picture moves at it. Picking one starts the server's work at once; the
+ * Stabilize: levels drawn as the way the picture moves at them. Picking one starts the server's work at once; the
  * picked tile fills with a ring while it works and the editor stays free, then the clip plays its steadied file.
+ * With [picker], Subject opens a box on the preview first and the work starts once the box is confirmed.
  */
 @Composable
-fun StabilizePanel(model: EditorModel, project: Project, itemId: String, onCompare: (Boolean) -> Unit) {
+fun StabilizePanel(model: EditorModel, project: Project, itemId: String, picker: SubjectPicker?, onCompare: (Boolean) -> Unit) {
     val state by model.state.collectAsState()
     val fix = PictureFixes.fixOf(project, itemId)
     val work = state.tool?.takeIf { it.itemId == itemId && it.kind in PictureFixes.TOOLS }
     val pending = work?.fix?.stabilize?.takeIf { work.kind == ToolKind.Stabilize }
-    Text(stringResource(Res.string.stabilize_body), style = Type.caption)
+    val picking = picker?.box != null
+    Text(stringResource(if (picking) Res.string.subject_body else Res.string.stabilize_body), style = Type.caption, minLines = 2)
     Spacer(Modifier.height(12.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        listOf(
+        listOfNotNull(
             Triple(StabilizeLevel.Off, Icons.ShakeHard, Res.string.stabilize_off),
             Triple(StabilizeLevel.Light, Icons.ShakeLight, Res.string.stabilize_light),
             Triple(StabilizeLevel.Medium, Icons.ShakeSoft, Res.string.stabilize_medium),
             Triple(StabilizeLevel.Strong, Icons.ShakeNone, Res.string.stabilize_strong),
+            Triple(StabilizeLevel.Subject, Icons.HoldSubject, Res.string.stabilize_subject).takeIf { picker != null },
         ).forEach { (level, icon, label) ->
-            FixTile(icon, stringResource(label), selected = (pending ?: fix.stabilize) == level, progress = work?.progress?.takeIf { pending == level }) {
+            val chosen = if (picking) StabilizeLevel.Subject else pending ?: fix.stabilize
+            FixTile(icon, stringResource(label), selected = chosen == level, progress = work?.progress?.takeIf { pending == level }, width = 60.dp) {
+                if (level == StabilizeLevel.Subject) { picker?.start(); return@FixTile }
+                picker?.stop()
                 model.picture(itemId, ToolKind.Stabilize, fix.copy(stabilize = level))
             }
         }
     }
-    FixFooter(model, work, enabled = !fix.isNone, onCompare)
+    if (picking) {
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(stringResource(Res.string.subject_hold), { picker?.confirm() }, Modifier.fillMaxWidth(), icon = Icons.HoldSubject)
+    } else FixFooter(model, work, enabled = !fix.isNone, onCompare)
 }
 
 /**
@@ -179,11 +189,11 @@ private fun CompareButton(enabled: Boolean, onCompare: (Boolean) -> Unit) {
 
 /** A choice drawn big: its picture in a rounded tile, the word under it; a ring around the picture while the server works on it. */
 @Composable
-private fun FixTile(icon: ImageVector, label: String, selected: Boolean, progress: Double?, look: (@Composable (Modifier) -> Unit)? = null, onClick: () -> Unit) {
+private fun FixTile(icon: ImageVector, label: String, selected: Boolean, progress: Double?, look: (@Composable (Modifier) -> Unit)? = null, width: Dp = 76.dp, onClick: () -> Unit) {
     val bg by animateColorAsState(if (selected) Palette.accent else Palette.control, label = "tile")
     val fg = if (selected) Palette.onAccent else Palette.text
     PressScale(onClick, Modifier.semantics { this.selected = selected }) { m ->
-        Column(m.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(m.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.size(60.dp), contentAlignment = Alignment.Center) {
                 if (look != null) {
                     // The backdrop itself, the person in front; picked, it takes the accent's frame.

@@ -87,6 +87,7 @@ fun ToolPanel(
     sticker: app.clapchat.shared.model.StickerItem? = null,
     fx: app.clapchat.shared.model.VideoFxItem? = null,
     onCompare: (Boolean) -> Unit = {},
+    subjectPicker: SubjectPicker? = null,
 ) {
     val title = when (sheet) {
         Sheet.Speed -> Res.string.speed_title
@@ -151,7 +152,7 @@ fun ToolPanel(
                 Sheet.Keyframe -> keyframes?.let { KeyframePanel(model, it, onSeek) }
                 Sheet.Stickers -> StickerPanel(app, model, playheadUs)
                 Sheet.StickerMotion -> sticker?.let { StickerMotionPanel(model, it, onSeek) }
-                Sheet.Stabilize -> (clip?.id ?: overlay?.id)?.let { StabilizePanel(model, project, it, onCompare) }
+                Sheet.Stabilize -> (clip?.id ?: overlay?.id)?.let { StabilizePanel(model, project, it, subjectPicker?.takeIf { clip != null }, onCompare) }
                 Sheet.RemoveBackground -> (clip?.id ?: overlay?.id)?.let { RemoveBackgroundPanel(model, project, it, onCompare) }
                 Sheet.Effects -> EffectsPanel(model, project, fx, clip?.id, playheadUs, animate = !app.platform.animationsOff)
                 Sheet.None, Sheet.Export, Sheet.Chat -> Unit

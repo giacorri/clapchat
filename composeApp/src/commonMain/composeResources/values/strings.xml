@@ -219,6 +219,10 @@
     <string name="stabilize_light">Light</string>
     <string name="stabilize_medium">Medium</string>
     <string name="stabilize_strong">Strong</string>
+    <string name="stabilize_subject">Subject</string>
+    <string name="subject_body">Tap what should stay still, then drag the corners to fit it.</string>
+    <string name="subject_hold">Hold it still</string>
+    <string name="subject_box">Subject to hold still</string>
     <string name="tool_remove_bg">Remove BG</string>
     <string name="remove_bg_title">Remove background</string>
     <string name="remove_bg_body">Cuts the person out of the clip. Works best with one person in the picture.</string>

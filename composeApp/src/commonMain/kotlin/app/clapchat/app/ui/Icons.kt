@@ -310,6 +310,9 @@ object Icons {
     val ShakeLight = icon("shake-light", "M2.5 12l3-3.2 3 6.4 3-6.4 3 6.4 3-6.4 3 3.2")
     val ShakeSoft = icon("shake-soft", "M2.5 12c2.2-2.4 4.1-2.4 6.3 0s4.1 2.4 6.3 0 4.1-2.4 6.4 0")
     val ShakeNone = icon("shake-none", "M2.5 12h19", "F" + circle(12f, 12f, 1.8f))
+    /** Something held in the middle of its frame. */
+    val HoldSubject = icon("hold-subject", "F" + circle(12f, 12f, 3.6f),
+        "M3.5 8V6A2.5 2.5 0 0 1 6 3.5h2M16 3.5h2A2.5 2.5 0 0 1 20.5 6v2M20.5 16v2a2.5 2.5 0 0 1-2.5 2.5h-2M8 20.5H6A2.5 2.5 0 0 1 3.5 18v-2")
     /** The picture's own background, for the Off choice of Remove background. */
     val BackdropOriginal = icon("backdrop-original", rr(3f, 4f, 18f, 16f, 2.5f), "M3.5 17l5-5 4 4 2.5-2.5 5.5 5.5", circle(16f, 8.5f, 1.6f))
     /** A person in solid white, standing in front of each drawn backdrop. */
