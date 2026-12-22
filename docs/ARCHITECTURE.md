@@ -121,8 +121,18 @@ How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixe
   is made that size for the render, with its own copy nested in it (`enlarge`), which enlarges everything together. The app offers 4K at 30 fps when the backend supports it and `ExportQuality` finds enough visible
   source detail in at least half the main track's duration.
 
-Tested against OpenChatCut v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`). A new backend implements the same
-interface; nothing outside `backend/` changes.
+The OpenChatCut adapter is tested against v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`).
+
+### Fast export
+
+`FfmpegBackend` wraps the configured backend and draws simple edits itself, several times faster: cuts, photos, moved,
+cropped or shrunken clips, constant speed, still text and captions, clip sound, music, sounds, fades and ducking.
+`whyNotFast` names what it leaves to the other one (transitions, speed curves, effects, keyframes, stickers, overlays,
+4K…); a fast render that fails goes there too. The log says which engine made a file and why.
+
+`FastGraph` works on the timeline's frame grid and shares placement with `OccMapping` and ducking with `SoundMix`;
+`TextRaster` draws text with the app's fonts, measured as the browser does. What `whyNotFast` lets through must pass the
+[comparison of the two engines](TESTING.md#the-two-export-engines).
 
 ## Server tools
 `ToolService` (`server/.../tools/`) runs reverse, flips, freeze frame, clean sound, slow motion, cut silences,

@@ -2,9 +2,9 @@ name: Server and model
 on:
   push:
     branches: [main]
-    paths: [shared/**, server/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-server.yml]
+    paths: [shared/**, server/**, composeApp/src/commonMain/composeResources/font/**, composeApp/src/commonMain/composeResources/files/font-licenses/**, gradle/**, "*.gradle.kts", gradle.properties, .dockerignore, .github/workflows/ci-server.yml]
   pull_request:
-    paths: [shared/**, server/**, gradle/**, "*.gradle.kts", gradle.properties, .github/workflows/ci-server.yml]
+    paths: [shared/**, server/**, composeApp/src/commonMain/composeResources/font/**, composeApp/src/commonMain/composeResources/files/font-licenses/**, gradle/**, "*.gradle.kts", gradle.properties, .dockerignore, .github/workflows/ci-server.yml]
 
 jobs:
   test:

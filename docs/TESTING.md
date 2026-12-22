@@ -132,3 +132,19 @@ OPENCHATCUT_MCP_TOKEN=... \
 
 It creates its own OpenChatCut project and prints its id at the end so you can delete it. Never point it at a
 project you care about.
+
+## The two export engines
+
+`FfmpegBackendTest` runs the [fast export](ARCHITECTURE.md#fast-export) on real media: what it refuses, frames at a cut, text,
+levels, phone rotation, range and uneven frame times, falling back and cancelling.
+
+`FastExportEndToEndTest` exports the same projects with both engines and compares every frame (SSIM at least 0.97, also over
+the text alone), the sound's offset (within a frame) and loudness (within 0.5 dB), and prints both times. It needs the
+variables of the real-backend suite above:
+
+```sh
+CLAPCHAT_FAST_E2E=1 ./gradlew :server:test --tests '*FastExportEndToEndTest*'
+```
+
+`CLAPCHAT_FAST_CASES` picks some of its cases by name (see `FastExportFixtures`), `CLAPCHAT_FAST_SOURCE` adds a `real` one made
+from a long clip of yours, which is only read, and `CLAPCHAT_E2E_OUTPUT` keeps the pairs of videos.

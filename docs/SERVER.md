@@ -150,3 +150,8 @@ for who wrote each revision (docs/AGENT-VISUALS.md §1.6).
 
 ## Security
 Run it on a home network or VPN, or behind an HTTPS reverse proxy. See [SECURITY.md](../SECURITY.md).
+
+## Fast export
+
+Simple edits are exported by the server's own FFmpeg, several times faster ([what it covers](ARCHITECTURE.md#fast-export)).
+`CLAPCHAT_FAST_EXPORT=false` sends every export to the configured renderer. On a Mac, large clips are decoded by the hardware.

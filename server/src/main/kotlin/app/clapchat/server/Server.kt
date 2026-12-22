@@ -11,6 +11,7 @@ import app.clapchat.server.agent.McpTarget
 import app.clapchat.server.agent.Voice
 import app.clapchat.server.agent.agentRoutes
 import app.clapchat.server.backend.EditingBackend
+import app.clapchat.server.backend.FfmpegBackend
 import app.clapchat.server.backend.NoBackend
 import app.clapchat.server.backend.OpenChatCutBackend
 import app.clapchat.shared.api.ApiError
@@ -98,7 +99,8 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
         expectSuccess = false
     }
     val backend: EditingBackend = backend ?: when (config.backend) {
-        "openchatcut" -> OpenChatCutBackend(config.openChatCut, http, store.backendDir)
+        "openchatcut" -> FfmpegBackend(OpenChatCutBackend(config.openChatCut, http, store.backendDir),
+            config.ffmpeg, config.ffprobe, config.fastExport)
         else -> NoBackend()
     }
     val exports = ExportService(store, this.backend, media, SpeedCurves(store, media, VideoTools(config.tools, Proc(config.tools), config.ffmpeg, config.ffprobe)))

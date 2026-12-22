@@ -6,6 +6,7 @@ COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle gradle
 COPY shared shared
 COPY server server
+COPY composeApp/src/commonMain/composeResources composeApp/src/commonMain/composeResources
 RUN ./gradlew --no-daemon -q -Pclapchat.serverOnly=true :server:installDist
 
 # Speech recognition and subject tracking for the server tools (server/tools/requirements.txt).
@@ -19,7 +20,7 @@ RUN python3 -m venv /opt/venv \
  && find /opt/venv -name __pycache__ -prune -exec rm -rf {} +
 
 FROM eclipse-temurin:21-jre
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 fontconfig fonts-dejavu-core \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=python /opt/venv /opt/venv
 COPY --from=build /src/server/build/install/clapchat-server /opt/clapchat

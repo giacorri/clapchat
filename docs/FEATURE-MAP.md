@@ -128,6 +128,7 @@ The Google Play listing could not be read, so nothing here rests on it.
 | Save to gallery | Saved to gallery (B; n/s) | **done** with progress | `composeApp/src/androidMain/.../AndroidPlatform.kt:184-205` | `CC-EXPORT-05` |
 | Direct share to social apps | Share to TikTok, Instagram (B; n/s) | **partial**: "Open" the saved video, no share sheet | `UI/Sheets.kt:243-262` | `CC-EXPORT-06` |
 | Size-limited export | Not found | **done** "Under 16 MB" preset | `Api.kt:131` | `CC-EXPORT-07` |
+| Fast export of simple edits | n/a | **done**: chosen by itself for cuts, photos, placement, constant speed, still text and captions, clip sound and mixing; the rest goes to the configured renderer | `SRV/backend/FastExportPlan.kt`, `SRV/backend/FfmpegBackend.kt`, `SRV/backend/TextRaster.kt`, [comparison](TESTING.md#the-two-export-engines) | `CC-EXPORT-08` |
 
 ## 7. Gestures and interactions
 

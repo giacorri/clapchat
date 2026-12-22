@@ -33,6 +33,7 @@ data class Config(
     val maxUploadBytes: Long = 8L * 1024 * 1024 * 1024,
     /** Which editing backend renders exports: "openchatcut" or "none" (exports disabled). */
     val backend: String = "openchatcut",
+    val fastExport: Boolean = true,
     val openChatCut: OpenChatCutConfig = OpenChatCutConfig(),
     val tools: ToolsConfig = ToolsConfig(),
     val agent: AgentConfig = AgentConfig(),
@@ -59,6 +60,7 @@ data class Config(
                 proxyEncoder = get("PROXY_ENCODER") ?: "cpu",
                 maxUploadBytes = get("MAX_UPLOAD_BYTES")?.toLong() ?: (8L * 1024 * 1024 * 1024),
                 backend = get("BACKEND") ?: "openchatcut",
+                fastExport = get("FAST_EXPORT")?.lowercase() !in setOf("false", "0"),
                 openChatCut = OpenChatCutConfig(
                     url = env["OPENCHATCUT_URL"]?.trimEnd('/') ?: "http://openchatcut:5199",
                     mcpPath = env["OPENCHATCUT_MCP_PATH"] ?: "/api/external-mcp/mcp",

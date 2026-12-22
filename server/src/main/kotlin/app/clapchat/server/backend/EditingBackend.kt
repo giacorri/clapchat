@@ -18,6 +18,7 @@ data class RenderRequest(
     val videoBitrate: Long? = null,
     /** Where the finished MP4 must end up. */
     val output: Path,
+    val hadSpeedCurves: Boolean = false,
 ) {
     companion object {
         /**
