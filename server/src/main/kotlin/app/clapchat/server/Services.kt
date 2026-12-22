@@ -209,7 +209,7 @@ class AssetService(private val config: Config, private val store: Store, private
 }
 
 /** Export jobs: queued and rendered one at a time by the configured backend. */
-class ExportService(private val store: Store, private val backend: EditingBackend, private val media: Media) {
+class ExportService(private val store: Store, private val backend: EditingBackend, private val media: Media, private val curves: SpeedCurves) {
     private val log = LoggerFactory.getLogger(ExportService::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<String>(Channel.UNLIMITED)
@@ -308,12 +308,21 @@ class ExportService(private val store: Store, private val backend: EditingBacken
                 val key = RenderRequest.audioKey(id)
                 assets[key] = RenderAsset(source.asset.copy(id = key, kind = MediaKind.Audio, width = 0, height = 0, hasAudio = true), copy, "m4a")
             }
-            val project = TimelineOps.fitToMedia(stored, assets.mapValues { it.value.asset.durationUs })
+            val fitted = TimelineOps.fitToMedia(stored, assets.mapValues { it.value.asset.durationUs })
             job = job.copy(state = ExportState.Preparing, message = "Preparing")
             store.saveExport(job)
             val output = store.exportFile(id)
             val req = requests.remove(id) ?: ExportRequest()
-            val fps = req.fps ?: project.fps
+            val fps = req.fps ?: fitted.fps
+            // Speed curves are worked into the media first and take a share of the bar of their own.
+            val curved = TimelineOps.hasSpeedCurves(fitted)
+            val share = if (curved) CURVES_SHARE else 0.0
+            val own = currentCoroutineContext()[Job]
+            var said = 0.0
+            val project = curves.bake(fitted, assets, fps) { f ->
+                // Told from ffmpeg's reader: a cancelled job must keep its cancelled state.
+                if (f - said >= 0.02 && own?.isActive != false) { said = f; job = job.copy(message = "Preparing the speed curves", progress = share * f); store.saveExport(job) }
+            }
             val bitrate = req.videoBitrate ?: req.targetSizeBytes?.let { bitrateFor(it, TimelineOps.totalDurationUs(project)) }
             val result = backend.render(RenderRequest(project, assets, req.shortSide.coerceIn(360, backend.maxExportShortSide), fps, videoBitrate = bitrate, output = output)) { p ->
                 // A cancelled job must not write progress over its cancelled state.
@@ -322,7 +331,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
                 val eta = if (p.fraction > 0.2) ((elapsed / p.fraction) * (1 - p.fraction)).toLong() else null
                 job = job.copy(
                     state = if (p.fraction < 0.18) ExportState.Preparing else if (p.fraction < 0.94) ExportState.Rendering else ExportState.Finishing,
-                    progress = p.fraction, message = p.message, etaSeconds = eta,
+                    progress = share + (1 - share) * p.fraction, message = p.message, etaSeconds = eta,
                 )
                 store.saveExport(job)
             }
@@ -351,6 +360,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
     companion object {
         /** How long a cancel waits for the backend to stop before it gives up waiting. */
         const val CANCEL_WAIT_MS = 20_000L
+        private const val CURVES_SHARE = 0.2
 
         /** Every asset the render reads: clips, overlays, music and sounds. */
         fun neededAssets(p: Project): Set<String> =

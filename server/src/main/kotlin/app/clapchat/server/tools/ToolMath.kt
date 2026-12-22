@@ -116,13 +116,17 @@ object ToolMath {
      * The view may leave the subject up to [SLACK] of the frame off centre; within that it moves as little and as slowly
      * as it can, so small movements move nothing, and it never goes faster than [MAX_PAN] or past the picture's edge.
      */
-    fun reframe(samples: List<TrackSample>, fps: Double, zoom: Double, speed: Double, lengthUs: Long): List<Keyframe> {
+    fun reframe(samples: List<TrackSample>, fps: Double, zoom: Double, speed: Double, lengthUs: Long): List<Keyframe> =
+        reframe(samples, fps, zoom, lengthUs) { it * speed }
+
+    /** [sourceS]: seconds into the clip's source, where [samples] start, for seconds into the clip on the timeline. */
+    fun reframe(samples: List<TrackSample>, fps: Double, zoom: Double, lengthUs: Long, sourceS: (Double) -> Double): List<Keyframe> {
         if (zoom <= 1.0 || samples.isEmpty() || lengthUs <= 0) return emptyList()
         val half = (1 - 1 / zoom) / 2
         val known = fill(samples.map { it.at })
         val n = max(2, ceil(lengthUs / 1e6 / PATH_STEP_S).toInt() + 1)
         val step = lengthUs / 1e6 / (n - 1)
-        fun source(i: Int) = (i * step * speed * fps).coerceIn(0.0, samples.lastIndex.toDouble())
+        fun source(i: Int) = (sourceS(i * step) * fps).coerceIn(0.0, samples.lastIndex.toDouble())
         val subject = smooth(DoubleArray(n) { i ->
             val a = source(i).toInt(); val b = min(a + 1, samples.lastIndex); val f = source(i) - a
             known[a] * (1 - f) + known[b] * f

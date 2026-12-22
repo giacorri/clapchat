@@ -94,6 +94,8 @@ unless `CLAPCHAT_E2E=1`.
 - `threeClipsToVertical1080p`: a real 9:16 video (H.264 1080×1920, audio present, expected duration).
 - `CC_EXPORT_03_portrait4KPreservesSinglePixelDetail`: 2160×3840 H.264 with measurable contrast between
   alternating one-pixel lines along both axes, checked against the source to catch a 1080p intermediate.
+- `CC_EDIT_05_aSpeedCurveExportsInStep`: a video that tells its own time, exported along a curve: every picture and beep
+  is where the curve puts it (one frame of slack for the renderer's own rounding).
 - `CC_EXPORT_03_a4KExportLooksLikeThe1080pOne`: text, blurred background and blur effect look the same in both sizes.
 - `CC_CANVAS_01_threeFourExportsWholeAt1080x1440`: a 3:4 source in a 3:4 project, exported at 1080×1440 with both its
   side stripes in place, so nothing is cut.

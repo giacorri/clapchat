@@ -1,9 +1,13 @@
 package app.clapchat.server.tools
 
+import app.clapchat.server.TimeStretch
+import app.clapchat.shared.model.Retimed
 import app.clapchat.shared.model.StabilizeLevel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
@@ -12,13 +16,19 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.DataOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.Locale
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
+import kotlin.io.path.outputStream
 import kotlin.io.path.writeText
 import kotlin.math.ceil
 import kotlin.math.max
@@ -86,6 +96,86 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
             listOf("-c", "copy", "-movflags", "+faststart", out.toString()))
         progress(1.0)
     }
+
+    /**
+     * [r] (its window of [src]) played along its speed curve into [out]: picture at [fps], a constant rate, and sound at its own pitch.
+     * Each frame shows the source picture of its instant on the same [app.clapchat.shared.model.SpeedCurve.nodes] the preview follows.
+     * One frame more than the length is written, so a renderer that counts frames never asks past the end. Returns the length in µs.
+     */
+    suspend fun retime(src: Path, r: Retimed, picture: Boolean, sound: Boolean, flatten: Boolean, fps: Int, work: Path, out: Path, progress: (Double) -> Unit): Long {
+        val curve = requireNotNull(r.speedCurve)
+        val frames = (r.durationUs / 1e6 * fps).roundToInt().coerceAtLeast(1) + 1
+        val lengthS = frames.toDouble() / fps
+        val wav = if (sound) work.resolve("curve.wav").also { retimeSound(src, r, lengthS, work, it) } else null
+        progress(0.1)
+        // Decoding starts a little early: the picture on screen at the first instant may have begun before it.
+        val from = max(0.0, r.sourceInUs / 1e6 - 0.5)
+        val nodes = curve.nodes
+        val origin = curve.clockUs(r.sourceInUs.toDouble())
+        // The curve as a sum, a term per straight piece; the first and the last go on for ever.
+        val at = "(T+${t(from)})"
+        val n = nodes.sourceUs.size
+        val terms = buildList {
+            add(t((nodes.clockUs[0] - origin) / 1e6))
+            add("min($at-${t(nodes.sourceUs[0] / 1e6)},0)/${curve.points.first().speed}")
+            for (k in 1 until n) {
+                val span = (nodes.sourceUs[k] - nodes.sourceUs[k - 1]) / 1e6
+                add("clip($at-${t(nodes.sourceUs[k - 1] / 1e6)},0,${t(span)})*${"%.8f".format(Locale.ROOT, (nodes.clockUs[k] - nodes.clockUs[k - 1]) / 1e6 / span)}")
+            }
+            add("max($at-${t(nodes.sourceUs[n - 1] / 1e6)},0)/${curve.points.last().speed}")
+        }
+        val alpha = if (flatten) "format=yuva444p,premultiply=inplace=1," else ""
+        // round=up puts on each output frame the last source picture that had begun by then, as a player does.
+        val vf = "${alpha}setpts='${sum(terms)}/TB',fps=$fps:start_time=0:round=up,tpad=stop=-1:stop_mode=clone,trim=end_frame=$frames"
+        if (picture) encode(
+            listOf("-ss", t(from), "-t", t(r.sourceOutUs / 1e6 - from), "-i", src.toString()) + (wav?.let { listOf("-i", it.toString()) } ?: emptyList()) +
+                listOf("-map", "0:v:0") + (wav?.let { listOf("-map", "1:a:0") } ?: emptyList()) + listOf("-vf", vf) + videoCodec() + aac +
+                listOf("-movflags", "+faststart", out.toString()), lengthS) { progress(0.1 + 0.9 * it) }
+        else encode(listOf("-i", requireNotNull(wav).toString()) + aac + listOf("-movflags", "+faststart", out.toString()), lengthS) { progress(0.1 + 0.9 * it) }
+        return (lengthS * 1e6).toLong()
+    }
+
+    /** Added up in pairs: ffmpeg 9 refuses expressions nested about 100 deep, and a flat `a+b+c…` nests once per term. */
+    private fun sum(terms: List<String>): String =
+        if (terms.size == 1) terms[0] else "(${sum(terms.take(terms.size / 2))}+${sum(terms.drop(terms.size / 2))})"
+
+    private suspend fun retimeSound(src: Path, r: Retimed, lengthS: Double, work: Path, out: Path) {
+        val raw = work.resolve("curve.pcm")
+        val inS = r.sourceInUs / 1e6
+        // A mono sound goes to both channels at full level, as the preview plays it.
+        proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(inS), "-t", t(r.sourceDurationUs / 1e6), "-i", src.toString(), "-map", "0:a:0", "-vn",
+            "-af", "aresample=$SOUND_RATE:async=1:first_pts=0," + if (channels(src) == 1) "pan=stereo|c0=c0|c1=c0" else "aformat=channel_layouts=stereo", "-f", "s16le", raw.toString()))
+        runInterruptible(Dispatchers.IO) {
+            FileChannel.open(raw, StandardOpenOption.READ).use { ch ->
+                val frameBytes = 2 * TimeStretch.CHANNELS
+                val inFrames = (ch.size() / frameBytes).toInt()
+                val source = ch.map(FileChannel.MapMode.READ_ONLY, 0, inFrames.toLong() * frameBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                val outFrames = (lengthS * SOUND_RATE).roundToInt()
+                val curve = requireNotNull(r.speedCurve)
+                val origin = curve.clockUs(r.sourceInUs.toDouble())
+                DataOutputStream(out.outputStream().buffered(1 shl 16)).use { o ->
+                    val bytes = ByteBuffer.allocate(1 shl 14).order(ByteOrder.LITTLE_ENDIAN)
+                    o.write(wavHeader(outFrames.toLong() * frameBytes))
+                    TimeStretch.stretch(source, inFrames, outFrames, { f -> (curve.sourceUs(origin + f * 1e6 / SOUND_RATE) - r.sourceInUs) * SOUND_RATE / 1e6 }) { block, n ->
+                        if (Thread.interrupted()) throw InterruptedException()
+                        bytes.clear()
+                        for (i in 0 until n * TimeStretch.CHANNELS) bytes.putShort(block[i])
+                        o.write(bytes.array(), 0, bytes.position())
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun channels(src: Path): Int = proc.run(listOf(ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "csv=p=0", src.toString()), 60)
+        .stdout.trim().lineSequence().firstOrNull()?.trim()?.trimEnd(',')?.toIntOrNull() ?: 0
+
+    private fun wavHeader(dataBytes: Long): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val frameBytes = 2 * TimeStretch.CHANNELS
+        put("RIFF".toByteArray()); putInt((36 + dataBytes).toInt()); put("WAVEfmt ".toByteArray()); putInt(16)
+        putShort(1); putShort(TimeStretch.CHANNELS.toShort()); putInt(SOUND_RATE); putInt(SOUND_RATE * frameBytes); putShort(frameBytes.toShort()); putShort(16)
+        put("data".toByteArray()); putInt(dataBytes.toInt())
+    }.array()
 
     /** The whole file mirrored left-right ("hflip") or upside down ("vflip"); the sound is copied. */
     suspend fun flip(src: Path, info: StreamInfo, filter: String, out: Path, progress: (Double) -> Unit) {
@@ -288,6 +378,7 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
     private fun t(s: Double) = "%.6f".format(Locale.ROOT, s)
 
     companion object {
+        private const val SOUND_RATE = 48_000
         private const val REVERSE_BUFFER_BYTES = 512.0 * 1024 * 1024
         private const val MIN_PIECE_FRAMES = 20
         private const val MINTERPOLATE_BYTES_PER_PIXEL = 600L

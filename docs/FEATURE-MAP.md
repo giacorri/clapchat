@@ -49,8 +49,8 @@ The Google Play listing could not be read, so nothing here rests on it.
 | Split at playhead | Playhead + **Split** (A; n/s) | **done** | `UI/EditorScreen.kt:272`, `OPS:128` | `CC-EDIT-01` |
 | Trim | Drag clip edges (A; n/s) | **done** (edges draggable; right edge snaps to playhead) | `UI/Timeline.kt:169-170`, `:304-318`, `OPS:119` | `CC-EDIT-02` |
 | Reorder clips | Press and hold, drag (A; n/s) | **done** (long press, squares glide to slots) | `UI/Timeline.kt:236-243`, `:320-327`, `OPS:112` | `CC-EDIT-03` |
-| Speed, constant | Slider 1.25x, 1.5x, 2x… (Speed; **Free**) | **done** 0.25x-4x on a log slider that snaps to 0.5/1/2x | `UI/Sheets.kt:113-141`, `OPS:17-18,152` | `CC-EDIT-04` |
-| Speed curves | Curve presets Montage, Hero (Speed; **Free**) | **missing** (one factor per clip) | `MODEL` `Clip.speed` | `CC-EDIT-05` — to write with the feature: model: a curve preset maps source time to timeline time; UI: pick a preset in the Speed panel |
+| Speed, constant | Slider 1.25x, 1.5x, 2x… (Speed; **Free**) | **done** 0.25x-4x on a log slider that snaps to 0.5/1/2x | `UI/SpeedPanel.kt` (`ConstantControls`), `OPS:17-18,152` | `CC-EDIT-04` |
+| Speed curves | Curve presets Montage, Hero (Speed; **Free**) | **done**: Speed > **Curve** gives a clip one of six drawn presets (Montage, Hero, Bullet, Jump cut, Ramp in, Ramp out) or a curve of one's own: points dragged on a graph from 0.1x to 8x, added at the playhead and deleted, 1x snapping; the sound follows at its own pitch or is turned off in place; the clip shows its length before and after and draws its curve on the timeline. The points sit on the source, so trimming and splitting keep the curve. The preview changes speed as it plays; for the export the server renders the clip along the same curve first | `shared/.../model/SpeedCurve.kt`, `OPS` (`setSpeedCurve`), `UI/SpeedPanel.kt`, `ExoPreviewPlayer.kt` (`setSpeed`), `SRV/SpeedCurves.kt`, `SRV/TimeStretch.kt`, `SRV/tools/VideoTools.kt` (`retime`), `SRV/TimelineMcp.kt` (`set_speed_curve`) | `CC-EDIT-05` |
 | Freeze frame | Mentioned only, no mobile steps (Reverse page; unconfirmed) | **done** (server renders the still; inserted as a 2 s image clip) | `UI/EditorScreen.kt:284`, `OPS:341`, `SRV/tools/ToolService.kt:249` | `CC-EDIT-06` |
 | Reverse | **Reverse** button (Reverse page; n/s) | **done** (server, long clips chunked) | `UI/EditorScreen.kt:283`, `SRV/tools/VideoTools.kt:58-80` | `CC-EDIT-07` |
 | Volume / mute | Volume control (A; n/s) | **done** (0-200 %, mute, per clip, overlay and music) | `UI/Sheets.kt:144-160`, `OPS:160-171` | `CC-EDIT-08` |
@@ -162,7 +162,7 @@ Ranked by how often a daily short-video editor hits them. Size: S = days, M = 1-
 | 7 | **Keyframe usability**: markers on the timeline, edit/remove, easing choice, rotation — **done** | Keyframes work but are invisible after they are set | M | no |
 | 8 | **Stickers and effects** (shapes, emoji, a few video effects) | a good mobile editor's most visible creative layer; roadmap marks stickers as open | L | no for stickers, yes for rendered effects |
 | 9 | **Stabilisation, background removal / chroma key** — **done** except chroma key | The two AI-ish tools people reach for most after captions; ffmpeg `vidstab` covers the first, a segmentation model the second | M (stabilise), L (remove BG) | yes |
-| 10 | **Speed curves and a share sheet** | Speed curves are free in a good mobile video editor and common in edits; sharing now needs the gallery first | L | yes (curves); share sheet no, S |
+| 10 | ~~Speed curves, 4K export~~ (done) **and a share sheet** | Sharing now needs the gallery first | S | no |
 
 Not ranked, already in place and ahead of good mobile editors: silence and filler cutting, subject-follow reframe, GPU smooth
 slow-motion, size-targeted export, MCP control by an outside agent.

@@ -48,12 +48,16 @@ object Crossfades {
     fun room(p: Project, c: Clip): Pair<Long, Long>? {
         val a = TimelineOps.asset(p, c.assetId) ?: return 0L to 0L
         if (a.kind == MediaKind.Image) return null
-        return (c.sourceInUs / c.speed).toLong() to (max(0, a.durationUs - c.sourceOutUs) / c.speed).toLong()
+        return (c.sourceInUs / c.speedBefore).toLong() to (max(0, a.durationUs - c.sourceOutUs) / c.speedAfter).toLong()
     }
 
     /** The source time [us] of timeline time before the clip's start. */
-    fun lead(c: Clip, us: Long): Long = c.sourceInUs - (us * c.speed).toLong()
+    fun lead(c: Clip, us: Long): Long = c.sourceInUs - (us * c.speedBefore).toLong()
 
     /** The source time [us] of timeline time after the clip's end. */
-    fun runOn(c: Clip, us: Long): Long = c.sourceOutUs + (us * c.speed).toLong()
+    fun runOn(c: Clip, us: Long): Long = c.sourceOutUs + (us * c.speedAfter).toLong()
+
+    /** Past its ends a clip goes on at the speed it has there. */
+    private val Clip.speedBefore get() = speedCurve?.speedAt(sourceInUs) ?: speed
+    private val Clip.speedAfter get() = speedCurve?.speedAt(sourceOutUs) ?: speed
 }

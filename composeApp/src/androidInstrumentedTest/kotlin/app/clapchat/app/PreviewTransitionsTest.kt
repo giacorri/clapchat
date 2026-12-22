@@ -16,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.Project
+import app.clapchat.shared.model.SpeedPreset
 import app.clapchat.shared.model.Track
 import app.clapchat.shared.model.TrackKind
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ class PreviewTransitionsTest {
     private val reader = ImageReader.newInstance(540, 720, ImageFormat.PRIVATE, 4, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
     private val arrivals = ArrayList<Long>()
     private lateinit var video: ExoPlayer
+    private val speeds = PreviewSpeeds()
     private var preview: ExoPreviewPlayer? = null
 
     init {
@@ -71,7 +73,7 @@ class PreviewTransitionsTest {
         assertTrue(done.await(10, TimeUnit.SECONDS))
     }
 
-    private fun newVideoPlayer() = ExoPlayer.Builder(context, PreviewRenderersFactory(context)).build().also { it.setVideoSurface(reader.surface) }
+    private fun newVideoPlayer() = ExoPlayer.Builder(context, PreviewRenderersFactory(context, speeds = speeds)).build().also { it.setVideoSurface(reader.surface) }
 
     /** Plays [clips] (each 1.6 s of source at 2.5x) and returns the longest stop of the picture after the first cut. */
     private fun longestStopMs(clips: List<Clip>): Long {
@@ -79,7 +81,7 @@ class PreviewTransitionsTest {
         val timelineMs = clips.sumOf { it.durationUs } / 1000
         onMain {
             video = newVideoPlayer()
-            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main).apply {
+            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main, speeds = speeds).apply {
                 setTimeline(project) { MediaSource(clipFile(it.last().digitToInt()), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
                 play()
             }
@@ -120,7 +122,7 @@ class PreviewTransitionsTest {
             video.setVideoFrameMetadataListener { presentationTimeUs, releaseTimeNs, _, _ ->
                 synchronized(shown) { shown += (presentationTimeUs * 30 / 1e6).roundToInt() to releaseTimeNs / 1_000_000 }
             }
-            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main).apply {
+            preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main, speeds = speeds).apply {
                 setTimeline(project) { MediaSource(clipFile(it.last().digitToInt()), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
                 play()
             }
@@ -139,6 +141,35 @@ class PreviewTransitionsTest {
         assertEquals(ends.size, perClip.size, "clips played")
         assertEquals(ends.map { 0 }, missing, "frames missing at the end of each clip")
         assertTrue(holds.max() < 60, "longest hold at a cut: ${holds.max()} ms")
+    }
+
+    /** Every picture of a clip with a speed curve comes up when the export shows it, sound on and off. */
+    @Test fun CC_EDIT_05_aSpeedCurvePlaysInStepWithTheExport() {
+        val failed = ArrayList<String>()
+        for (muted in listOf(false, true)) for (preset in listOf(SpeedPreset.Montage, SpeedPreset.Bullet)) {
+            val clip = Clip("c", "a0", 0, 2_100_000, muted = muted, speedCurve = preset.curve(0, 2_100_000))
+            val project = Project(id = "curve", name = "Curve", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, listOf(clip))))
+            val shown = ArrayList<Pair<Long, Long>>()
+            onMain {
+                preview?.release()
+                video = newVideoPlayer()
+                video.setVideoFrameMetadataListener { pts, releaseNs, _, _ -> synchronized(shown) { shown += pts to releaseNs / 1000 } }
+                preview = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main, speeds = speeds).apply {
+                    setTimeline(project) { MediaSource(clipFile(0), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
+                    play()
+                }
+            }
+            Thread.sleep(clip.durationUs / 1000 + 1_500)
+            val seen = synchronized(shown) { shown.toList() }
+            // How late each picture is on the curve; the start, common to all, is the median.
+            val late = seen.map { (pts, at) -> (at - clip.localAt(pts)) / 1000 }
+            val start = late.sorted()[late.size / 2]
+            val off = late.map { it - start }
+            val stops = seen.zipWithNext { a, b -> (b.second - a.second) / 1000 }
+            Log.i(TAG, "curve $preset muted=$muted: ${seen.size} frames, off from the curve ${off.min()}..${off.max()} ms, last ${off.last()} ms, longest stop ${stops.max()} ms")
+            if (off.drop(3).any { kotlin.math.abs(it) >= 100 }) failed += "$preset muted=$muted off by $off ms"
+        }
+        assertTrue(failed.isEmpty(), "$failed")
     }
 
     @Test fun CC_GEST_07_aJumpBeforeTheFirstPictureStartsANewDecoderAndLandsOnTheRightFrame() {

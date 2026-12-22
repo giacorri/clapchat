@@ -190,6 +190,30 @@ class ExoPreviewPlayerTest {
         }
     }
 
+    @Test fun CC_EDIT_05_aCurvedClipSeeksAndReadsItsPositionThroughTheCurveAndChangesSpeedAsItPlays() = runTest {
+        val p = TimelineOps.setSpeedCurve(project, "a", app.clapchat.shared.model.SpeedCurve(listOf(
+            app.clapchat.shared.model.SpeedPoint(0, 1.0), app.clapchat.shared.model.SpeedPoint(1_000_000, 4.0), app.clapchat.shared.model.SpeedPoint(2_000_000, 0.5))))
+        val c = TimelineOps.clips(p).first()
+        withPlayer { player ->
+            player.setTimeline(p, ::source)
+            val half = c.localAt(1_000_000)
+            player.seekTo(half)
+            assertEquals(0, video.seeks.last().first)
+            assertEquals(1_000.0, video.seeks.last().second.toDouble(), 1.0)
+            assertEquals(4.0, video.parameters.speed.toDouble(), 0.2)
+            player.play()
+            video.changeState(Player.STATE_READY)
+            video.positionMs = 1_990
+            advanceTimeBy(100); runCurrent()
+            assertEquals(0.5, video.parameters.speed.toDouble(), 0.03)
+            assertEquals(c.localAt(1_990_000).toDouble(), player.positionUs.value.toDouble(), 2_000.0)
+            // The next clip starts where the curve ends.
+            player.seekTo(c.durationUs + 500_000)
+            assertEquals(1 to 1_000L, video.seeks.last())
+            player.pause()
+        }
+    }
+
     @Test fun aClipOnAProxyKeyframePlaysStraightOnAndAMutedClipBringsNoSound() = runTest {
         val clips = Project(id = "cuts", name = "Cuts", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, listOf(
             Clip("onGrid", "proxy", 1_000_000, 2_000_000),
@@ -404,6 +428,7 @@ class ExoPreviewPlayerTest {
                     positionMs
                 }
                 "getMediaItemCount" -> items
+                "getPlaybackParameters" -> parameters
                 "setPlaybackParameters" -> parameters = args[0] as PlaybackParameters
                 "setVolume" -> volume = args[0] as Float
                 "pause" -> setPlayWhenReady(false)

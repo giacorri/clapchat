@@ -30,6 +30,10 @@ import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.ProjectJson
+import app.clapchat.shared.model.Limits
+import app.clapchat.shared.model.SpeedCurve
+import app.clapchat.shared.model.SpeedPoint
+import app.clapchat.shared.model.SpeedPreset
 import app.clapchat.shared.model.StickerMotion
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.VideoFx
@@ -160,8 +164,21 @@ class TimelineMcp(
                 TimelineOps.swapClipMedia(p, a.clip(p).id, picture(p, a, caller), a.numOrNull("sourceInSeconds")?.let(::us))
             }
         },
-        edit("set_clip_speed", "Set a clip's speed, 0.25 to 4.", listOf(Param("clipId", "string", "Clip id"), Param("speed", "number", "Speed factor"))) { p, a ->
+        edit("set_clip_speed", "Set one speed for a whole clip, 0.25 to 4; it takes a speed curve away.", listOf(Param("clipId", "string", "Clip id"), Param("speed", "number", "Speed factor"))) { p, a ->
             TimelineOps.setSpeed(p, a.clip(p).id, a.num("speed"))
+        },
+        edit("set_speed_curve", "Make a video clip's speed change along it (speed ramp): a ready-made curve, or points of your own. Its sound follows, or mute the clip.",
+            listOf(Param("clipId", "string", "Clip id"), Param("preset", "string", "Ready-made curve over the whole clip", false, enum = CURVE_NAMES.keys.toList()),
+                Param("points", "string", "Your own curve: 2 to ${Limits.MAX_CURVE_POINTS} 'sourceSeconds:speed' pairs, e.g. '0:1, 1.5:4, 2:0.4, 3:1'; speeds ${Limits.MIN_CURVE_SPEED} to ${Limits.MAX_CURVE_SPEED}, times in the clip's source", false))) { p, a ->
+            val c = a.clip(p)
+            require(TimelineOps.asset(p, c.assetId)?.kind == MediaKind.Video) { "Only a video clip can have a speed curve" }
+            val preset = a["preset"]?.jsonPrimitive?.contentOrNull?.let { CURVE_NAMES[it] ?: throw IllegalArgumentException("Unknown curve") }
+            val points = a["points"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            require((preset == null) != (points == null)) { "Give either preset or points" }
+            TimelineOps.setSpeedCurve(p, c.id, preset?.curve(c.sourceInUs, c.sourceOutUs) ?: SpeedCurve(points!!.split(',').map { pair ->
+                val (at, v) = pair.split(':').mapNotNull { it.trim().toDoubleOrNull() }.takeIf { it.size == 2 } ?: throw IllegalArgumentException("points must look like '0:1, 1.5:4'")
+                SpeedPoint(us(at), SpeedCurve.clamp(v))
+            }))
         },
         edit("set_volume", "Set the volume (0 to 2) and/or mute of a clip, the music or a sound.",
             listOf(Param("itemId", "string", "Clip, music or sound id"), Param("volume", "number", "Volume, 1 = original", required = false), Param("muted", "boolean", "Mute", required = false))) { p, a ->
@@ -338,7 +355,7 @@ class TimelineMcp(
 
     /** Keeps the framing of the clips that still show what was looked at: a path made for other footage would aim at nothing. */
     private fun stillFramed(before: Project, now: Project, r: ToolResult): ToolResult {
-        fun shown(p: Project, id: String) = TimelineOps.clips(p).firstOrNull { it.id == id }?.let { listOf(p.format, it.assetId, it.sourceInUs, it.sourceOutUs, it.speed, it.crop) }
+        fun shown(p: Project, id: String) = TimelineOps.clips(p).firstOrNull { it.id == id }?.let { listOf(p.format, it.assetId, it.sourceInUs, it.sourceOutUs, it.speed, it.speedCurve, it.crop) }
         val changed = (r.reframe.keys + r.reframeY.keys).filter { shown(now, it) != shown(before, it) }
         if (changed.isEmpty()) return r
         return r.copy(
@@ -424,7 +441,8 @@ class TimelineMcp(
                     put("index", i); put("id", c.id); put("assetId", c.assetId); put("media", TimelineOps.asset(p, c.assetId)?.name ?: c.assetId)
                     put("startSeconds", sec(t)); put("durationSeconds", sec(c.durationUs))
                     put("sourceInSeconds", sec(c.sourceInUs)); put("sourceOutSeconds", sec(c.sourceOutUs))
-                    put("speed", c.speed); put("volume", c.volume); put("muted", c.muted)
+                    put("speed", Math.round(c.averageSpeed * 100) / 100.0); put("volume", c.volume); put("muted", c.muted)
+                    c.speedCurve?.let { curve -> putJsonArray("speedCurve") { curve.points.forEach { pt -> add(buildJsonObject { put("sourceSeconds", sec(pt.atUs)); put("speed", pt.speed) }) } } }
                     PictureFixes.fixOf(p, c.id).let { f ->
                         put("stabilize", LEVEL_NAMES.entries.first { it.value == f.stabilize }.key)
                         put("background", BACKDROP_NAMES.entries.first { it.value == f.backdrop }.key + (f.color?.let { " $it" } ?: ""))
@@ -478,6 +496,7 @@ class TimelineMcp(
     private companion object {
         /** The names agents use: the document's own. */
         val FX_NAMES = VideoFx.entries.associateBy { ProjectJson.json.encodeToString(VideoFx.serializer(), it).trim('"') }
+        val CURVE_NAMES = SpeedPreset.entries.associateBy { ProjectJson.json.encodeToString(SpeedPreset.serializer(), it).trim('"') }
         val MOTION_NAMES = StickerMotion.entries.associateBy { ProjectJson.json.encodeToString(StickerMotion.serializer(), it).trim('"') }
         val LEVEL_NAMES = StabilizeLevel.entries.associateBy { ProjectJson.json.encodeToString(StabilizeLevel.serializer(), it).trim('"') }
         /** Off is the document's "original": the background kept. */

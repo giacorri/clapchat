@@ -85,6 +85,7 @@ import androidx.compose.animation.core.tween
 import app.clapchat.shared.api.Waveform
 import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.AudioRole
+import app.clapchat.shared.model.Retimed
 import kotlin.math.roundToInt
 
 /** Images for clips: a filmstrip from the server, or a single thumbnail. */
@@ -576,14 +577,14 @@ fun Timeline(
                                     val dxUs = (moved.x / pxPerUs).toLong()
                                     val clipStart = TimelineOps.clipStartUs(state, c.id) ?: 0L
                                     if (h.left) {
-                                        actions.trim(c.id, c.sourceInUs + (dxUs * c.speed).toLong(), c.sourceOutUs)
+                                        actions.trim(c.id, c.sourceAt(dxUs), c.sourceOutUs)
                                     } else {
                                         var endUs = TimelineOps.clipStartUs(state, c.id)!! + c.durationUs + dxUs
                                         // The right edge snaps to the playhead.
                                         val near = abs((endUs - playhead) * pxPerUs) < snapPx
                                         if (near) { endUs = playhead; if (!snapped) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick) }
                                         snapped = near
-                                        val newOut = c.sourceInUs + ((endUs - clipStart) * c.speed).toLong()
+                                        val newOut = c.sourceAt(endUs - clipStart)
                                         actions.trim(c.id, c.sourceInUs, newOut)
                                     }
                                     change.consume()
@@ -642,7 +643,7 @@ fun Timeline(
                     val x0 = xOf(t, w); val x1 = xOf(t + c.durationUs, w)
                     if (x1 > -40 && x0 < w + 40) {
                         val heard = !c.muted && TimelineOps.asset(project, c.assetId)?.hasAudio == true
-                        val wave = if (heard) waves.of("clip:${c.id}", c.sourceInUs, c.speed, c.durationUs, images.waveforms[c.assetId], pxPerUs, CLIP_WAVE_DP.dp.toPx(), this, inset = 2f) else null
+                        val wave = if (heard) waves.of("clip:${c.id}", c, images.waveforms[c.assetId], pxPerUs, CLIP_WAVE_DP.dp.toPx(), this, inset = 2f) else null
                         drawClip(c, Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), radius, images, project, uploads[c.assetId], assetStates[c.assetId], c.id == selectedId, measurer, wave)
                         if (working?.itemId == c.id) drawWorking(Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), working.progress, radius)
                     }
@@ -833,7 +834,7 @@ private fun DrawScope.drawClip(
             var x = r.left
             val clipW = r.width
             while (x < r.right) {
-                val srcUs = c.sourceInUs + ((x - r.left) / clipW * c.sourceDurationUs).toLong()
+                val srcUs = if (c.speedCurve == null) c.sourceInUs + ((x - r.left) / clipW * c.sourceDurationUs).toLong() else c.sourceAt(((x - r.left) / clipW * c.durationUs).toLong())
                 val idx = (srcUs * frames / asset.durationUs).toInt().coerceIn(0, frames - 1)
                 drawImage(strip, IntOffset(idx * fw, 0), IntSize(fw, strip.height), IntOffset(x.toInt(), r.top.toInt()), IntSize(tileW.toInt() + 1, h.toInt()))
                 x += tileW
@@ -867,7 +868,15 @@ private fun DrawScope.drawClip(
             }
             if (r.width > 30.dp.toPx()) drawLabel(measurer, label, Offset(r.left + 6.dp.toPx(), r.top + 4.dp.toPx()), TextStyle(fontSize = 11.sp, color = Color.White, fontFeatureSettings = "tnum"))
         }
-        if (c.speed != 1.0 && r.width > 40.dp.toPx()) {
+        val curve = c.speedCurve
+        if (curve != null && r.width > 40.dp.toPx()) {
+            // The curve itself, small, where one speed would say its number.
+            val mark = Size(26.dp.toPx(), 12.dp.toPx())
+            val tl = Offset(r.right - mark.width - 8.dp.toPx(), r.bottom - mark.height - 5.dp.toPx())
+            drawRoundRect(Color.Black.copy(alpha = 0.5f), tl - Offset(4.dp.toPx(), 2.dp.toPx()), Size(mark.width + 8.dp.toPx(), mark.height + 4.dp.toPx()), CornerRadius(4.dp.toPx()))
+            translate(tl.x, tl.y) { drawPath(CurveMarks.of(c, mark), Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)) }
+        }
+        if (c.speed != 1.0 && curve == null && r.width > 40.dp.toPx()) {
             drawLabel(measurer, formatSpeed(c.speed), Offset(r.right - 34.dp.toPx(), r.bottom - 18.dp.toPx()), TextStyle(fontSize = 10.sp, color = Color.White))
         }
         if (c.muted && r.width > 24.dp.toPx()) {
@@ -1046,12 +1055,13 @@ private class WavePaths {
     private val cache = HashMap<String, Entry>()
 
     fun of(s: AudioItem, levels: ByteArray?, pxPerUs: Float, height: Float, density: androidx.compose.ui.unit.Density): WaveBars? =
-        of(s.id, s.sourceInUs, s.speed, s.durationUs, levels, pxPerUs, height, density)
+        of(s.id, s, levels, pxPerUs, height, density)
 
-    /** Bars for [lengthUs] of timeline from [sourceInUs] at [speed], [height] tall around its middle. */
-    fun of(id: String, sourceInUs: Long, speed: Double, lengthUs: Long, levels: ByteArray?, pxPerUs: Float, height: Float, density: androidx.compose.ui.unit.Density, inset: Float = 8f): WaveBars? {
+    /** Bars for the timeline [item] takes, [height] tall around its middle; they crowd where it plays fast. */
+    fun of(id: String, item: Retimed, levels: ByteArray?, pxPerUs: Float, height: Float, density: androidx.compose.ui.unit.Density, inset: Float = 8f): WaveBars? {
         if (levels == null || levels.isEmpty()) return null
-        val key = listOf(levels, sourceInUs, speed, lengthUs, pxPerUs, height)
+        val lengthUs = item.durationUs
+        val key = listOf(levels, item.sourceInUs, item.speed, item.speedCurve ?: 0, lengthUs, pxPerUs, height)
         cache[id]?.takeIf { it.key == key }?.let { return it.bars }
         val step = with(density) { 3.dp.toPx() }
         val barW = with(density) { 1.6.dp.toPx() }
@@ -1061,13 +1071,24 @@ private class WavePaths {
         val points = FloatArray(count * 4)
         for (n in 0 until count) {
             val x = n * step
-            val sourceUs = sourceInUs + (x / pxPerUs * speed).toLong()
+            val sourceUs = item.sourceAt((x / pxPerUs).toLong())
             val i = (sourceUs * Waveform.PER_SECOND / 1_000_000).toInt().coerceIn(0, levels.size - 1)
             val h = max(minH, (levels[i].toInt() and 0xFF) / 255f * half)
             points[n * 4] = x + barW / 2; points[n * 4 + 1] = height / 2 - h
             points[n * 4 + 2] = x + barW / 2; points[n * 4 + 3] = height / 2 + h
         }
         return WaveBars(points, barW).also { cache[id] = Entry(key, it) }
+    }
+}
+
+/** The small drawing of each clip's speed curve, made again only when the curve, the trim or the size changes. */
+private object CurveMarks {
+    private val made = HashMap<String, Pair<List<Any?>, Path>>()
+    fun of(c: Clip, size: Size): Path {
+        val key = listOf(c.speedCurve, c.sourceInUs, c.sourceOutUs, size)
+        made[c.id]?.takeIf { it.first == key }?.let { return it.second }
+        if (made.size > 200) made.clear()
+        return speedPath(c.speedCurve!!.windowed(c.sourceInUs, c.sourceOutUs), size).also { made[c.id] = key to it }
     }
 }
 

@@ -298,7 +298,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             }
             override fun moveSound(soundId: String, startUs: Long, durationUs: Long) = model.edit("sound-time:$soundId") { pr ->
                 val s = TimelineOps.sounds(pr).firstOrNull { it.id == soundId } ?: return@edit pr
-                TimelineOps.placeSound(pr, soundId, startUs, s.sourceInUs, s.sourceInUs + (durationUs * s.speed).toLong(), settle = false)
+                TimelineOps.placeSound(pr, soundId, startUs, s.sourceInUs, s.sourceAt(durationUs), settle = false)
             }
             override fun dropSound(soundId: String, row: Int?) = model.edit("sound-time:$soundId") { pr ->
                 if (row == null) TimelineOps.settleSound(pr, soundId) else TimelineOps.moveSoundToRow(pr, soundId, row)

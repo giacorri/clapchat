@@ -102,7 +102,7 @@ object ProjectMerge {
     }
 
     private val atomicKeys = setOf("crop", "transitionOut", "keyframes", "effects", "words")
-    private val windowKeys = setOf("assetId", "sourceInUs", "sourceOutUs", "speed", "startUs", "durationUs")
+    private val windowKeys = setOf("assetId", "sourceInUs", "sourceOutUs", "speed", "speedCurve", "startUs", "durationUs")
 
     private class Merger {
         val clashes = linkedSetOf<String>()

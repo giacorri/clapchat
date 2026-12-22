@@ -19,6 +19,11 @@ object Limits {
     const val MAX_EXPORT_SHORT_SIDE = 2160
     const val MIN_SPEED = 0.25
     const val MAX_SPEED = 4.0
+    /** The slowest and the fastest a point of a [SpeedCurve] can be: wider than one speed for a whole clip, as it passes quickly. */
+    const val MIN_CURVE_SPEED = 0.1
+    /** The most the phone plays with its sound (Media3), so the preview never lies. */
+    const val MAX_CURVE_SPEED = 8.0
+    const val MAX_CURVE_POINTS = 12
     const val MAX_VOLUME = 2.0
     /** Shortest clip on the timeline. */
     const val MIN_CLIP_US = 100_000L
@@ -181,24 +186,31 @@ object TimelineOps {
     /** Sets the source window; clamped to the media and to [Limits.MIN_CLIP_US] of timeline time. */
     fun trimClip(p: Project, clipId: String, sourceInUs: Long, sourceOutUs: Long): Project = mapClip(p, clipId) { c ->
         val maxOut = sourceMaxUs(p, c)
-        val minLen = (Limits.MIN_CLIP_US * c.speed).toLong()
-        val inUs = sourceInUs.coerceIn(0, max(0, maxOut - minLen))
-        val outUs = sourceOutUs.coerceIn(inUs + minLen, max(inUs + minLen, maxOut))
-        c.copy(sourceInUs = inUs, sourceOutUs = outUs)
+        val inUs = sourceInUs.coerceIn(0, latestIn(c, maxOut))
+        val minOut = earliestOut(c, inUs)
+        c.copy(sourceInUs = inUs, sourceOutUs = sourceOutUs.coerceIn(minOut, max(minOut, maxOut)))
     }
+
+    /** The first source time at which a window starting at [inUs] has played for [Limits.MIN_CLIP_US]. */
+    private fun earliestOut(r: Retimed, inUs: Long): Long = r.speedCurve?.let { it.sourceUs(it.clockUs(inUs.toDouble()) + Limits.MIN_CLIP_US).toLong() + 1 }
+        ?: (inUs + (Limits.MIN_CLIP_US * r.speed).toLong())
+
+    /** The last source time a window ending at [outUs] can start from and still play for [Limits.MIN_CLIP_US]. */
+    private fun latestIn(r: Retimed, outUs: Long): Long = max(0, r.speedCurve?.let { it.sourceUs(it.clockUs(outUs.toDouble()) - Limits.MIN_CLIP_US).toLong() - 1 }
+        ?: (outUs - (Limits.MIN_CLIP_US * r.speed).toLong()))
 
     /** Makes a clip last [durationUs] on the timeline by moving its end; it cannot outlast its media. */
     fun setClipLength(p: Project, clipId: String, durationUs: Long): Project {
         val c = clips(p).firstOrNull { it.id == clipId } ?: return p
-        val span = min((max(0, durationUs) * c.speed).roundToLong(), sourceMaxUs(p, c))
-        return trimClip(p, clipId, c.sourceInUs, c.sourceInUs + span)
+        val out = if (c.speedCurve != null) c.sourceAt(max(0, durationUs)) else c.sourceInUs + min((max(0, durationUs) * c.speed).roundToLong(), sourceMaxUs(p, c))
+        return trimClip(p, clipId, c.sourceInUs, out)
     }
 
     /** Splits the clip under [atUs]; refuses a cut closer than [Limits.MIN_CLIP_US] to an edge. */
     fun split(p: Project, atUs: Long, id: () -> String = ::newId): Project {
         val (clip, offset) = clipAt(p, atUs) ?: return p
         if (offset < Limits.MIN_CLIP_US || clip.durationUs - offset < Limits.MIN_CLIP_US) return p
-        val cutSource = clip.sourceInUs + (offset * clip.speed).toLong()
+        val cutSource = clip.sourceAt(offset)
         val first = clip.copy(sourceOutUs = cutSource, transitionOut = null)
         val second = clip.copy(id = id(), sourceInUs = cutSource)
         return updateClips(p) { list -> list.flatMap { if (it.id == clip.id) listOf(first, second) else listOf(it) } }
@@ -230,7 +242,20 @@ object TimelineOps {
         // Keep the clip at least MIN_CLIP_US long on the timeline at the new speed.
         val minSource = (Limits.MIN_CLIP_US * s).toLong()
         val out = max(c.sourceOutUs, min(c.sourceInUs + minSource, sourceMaxUs(p, c)))
-        c.copy(speed = s, sourceOutUs = out)
+        c.copy(speed = s, speedCurve = null, sourceOutUs = out)
+    }
+
+    fun hasSpeedCurves(p: Project): Boolean = p.tracks.any { t -> t.items.any { (it as? Retimed)?.speedCurve != null } }
+
+    /** Plays a video clip along [curve]; null puts it back to normal speed. */
+    fun setSpeedCurve(p: Project, clipId: String, curve: SpeedCurve?): Project {
+        val c = clips(p).firstOrNull { it.id == clipId } ?: return p
+        if (curve != null && asset(p, c.assetId)?.kind == MediaKind.Image) return p
+        val next = curve?.clamped() ?: return if (c.speedCurve == null) p else setSpeed(p, clipId, 1.0)
+        return mapClip(p, clipId) {
+            val curved = it.copy(speed = 1.0, speedCurve = next)
+            curved.copy(sourceOutUs = max(curved.sourceOutUs, min(earliestOut(curved, curved.sourceInUs), sourceMaxUs(p, curved))))
+        }
     }
 
     fun setVolume(p: Project, itemId: String, volume: Double): Project = mapItems(p) { item ->
@@ -309,7 +334,7 @@ object TimelineOps {
         val start = clipStartUs(p, clipId) ?: return p
         val sound = AudioItem(
             id = id(), assetId = c.assetId, startUs = start, sourceInUs = c.sourceInUs, sourceOutUs = c.sourceOutUs,
-            volume = c.volume, speed = c.speed, role = AudioRole.Extracted, effects = c.effects.filterIsInstance<AudioFadeEffect>(),
+            volume = c.volume, speed = c.speed, speedCurve = c.speedCurve, role = AudioRole.Extracted, effects = c.effects.filterIsInstance<AudioFadeEffect>(),
         )
         val muted = mapClip(p, clipId) { it.copy(muted = true, effects = it.effects.filterNot { e -> e is AudioFadeEffect }) }
         return addSound(muted, sound)
@@ -378,7 +403,7 @@ object TimelineOps {
         val a = sounds(p).firstOrNull { it.id == itemId } ?: return p
         val offset = atUs - a.startUs
         if (offset < Limits.MIN_CLIP_US || a.durationUs - offset < Limits.MIN_CLIP_US) return p
-        val cut = a.sourceInUs + (offset * a.speed).toLong()
+        val cut = a.sourceAt(offset)
         val fade = a.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()
         fun withFade(x: AudioItem, f: AudioFadeEffect?) = x.copy(effects = x.effects.filterNot { it is AudioFadeEffect } + listOfNotNull(f?.takeIf { it.inUs > 0 || it.outUs > 0 }))
         val first = withFade(a.copy(sourceOutUs = cut), fade?.copy(outUs = 0))
@@ -733,14 +758,18 @@ object TimelineOps {
 
     /**
      * Points a clip at another asset (a reversed, flipped, cleaned or slowed copy) with a new source
-     * window. Speed is reset when the copy already has the timing baked in.
+     * window. Speed is reset when the copy already has the timing baked in; [backwards] when it plays the window from its end.
      */
-    fun replaceClipMedia(p: Project, clipId: String, asset: AssetRef, sourceInUs: Long, sourceOutUs: Long, speed: Double? = null): Project {
+    fun replaceClipMedia(p: Project, clipId: String, asset: AssetRef, sourceInUs: Long, sourceOutUs: Long, speed: Double? = null, backwards: Boolean = false): Project {
         val withAsset = p.copy(assets = (p.assets.filterNot { it.id == asset.id } + asset))
         return mapClip(withAsset, clipId) { c ->
             val maxOut = if (asset.kind == MediaKind.Image) Limits.IMAGE_MAX_US else max(asset.durationUs, Limits.MIN_CLIP_US)
             val inUs = sourceInUs.coerceIn(0, max(0, maxOut - Limits.MIN_CLIP_US))
-            c.copy(assetId = asset.id, sourceInUs = inUs, sourceOutUs = sourceOutUs.coerceIn(inUs + Limits.MIN_CLIP_US, maxOut), speed = speed ?: c.speed)
+            val outUs = sourceOutUs.coerceIn(inUs + Limits.MIN_CLIP_US, maxOut)
+            c.copy(assetId = asset.id, sourceInUs = inUs, sourceOutUs = outUs, speed = speed ?: c.speed,
+                speedCurve = if (speed != null) null else c.speedCurve?.let {
+                    if (backwards) it.mirrored(c.sourceInUs, c.sourceOutUs, inUs, outUs) else it.moved(c.sourceInUs, c.sourceOutUs, inUs, outUs)
+                })
         }
     }
 
@@ -798,11 +827,10 @@ object TimelineOps {
         val cuts = ranges.map { SourceRange(max(it.startUs, clip.sourceInUs), min(it.endUs, clip.sourceOutUs)) }
             .filter { it.endUs > it.startUs }.sortedBy { it.startUs }
         if (cuts.isEmpty()) return p
-        val minSource = (Limits.MIN_CLIP_US * clip.speed).toLong()
         val pieces = mutableListOf<Clip>()
         var from = clip.sourceInUs
         for (r in cuts + SourceRange(clip.sourceOutUs, clip.sourceOutUs)) {
-            if (r.startUs - from >= minSource) pieces += clip.copy(id = if (pieces.isEmpty()) clip.id else id(), sourceInUs = from, sourceOutUs = r.startUs, transitionOut = null)
+            if (r.startUs >= earliestOut(clip, from)) pieces += clip.copy(id = if (pieces.isEmpty()) clip.id else id(), sourceInUs = from, sourceOutUs = r.startUs, transitionOut = null)
             from = max(from, r.endUs)
         }
         if (pieces.isEmpty()) return delete(p, clipId)
@@ -812,8 +840,7 @@ object TimelineOps {
         val cut = updateClips(p) { list -> list.flatMap { if (it.id == clipId) withTransition else listOf(it) } }
         // Captions follow the words: what was cut goes, what came after moves up.
         val start = clipStartUs(p, clipId) ?: return cut
-        val kept = withTransition.map { (it.sourceInUs - clip.sourceInUs) to (it.sourceOutUs - clip.sourceInUs) }
-            .map { (a, b) -> start + (a / clip.speed).toLong() to start + (b / clip.speed).toLong() }
+        val kept = withTransition.map { start + clip.localAt(it.sourceInUs) to start + clip.localAt(it.sourceOutUs) }
         val removed = mutableListOf<Pair<Long, Long>>()
         var at = start
         for ((a, b) in kept + (start + clip.durationUs to start + clip.durationUs)) { if (a > at) removed += at to a; at = max(at, b) }
@@ -854,7 +881,7 @@ object TimelineOps {
         ToolKind.Freeze -> r.asset?.let { insertFreeze(p, req.atUs ?: 0, it, id = id) } ?: p
         ToolKind.Reverse, ToolKind.FlipH, ToolKind.FlipV, ToolKind.Denoise, ToolKind.SlowMotion -> {
             val clipId = req.clipId
-            if (clipId == null || r.asset == null) p else replaceClipMedia(p, clipId, r.asset, r.sourceInUs, r.sourceOutUs, r.speed)
+            if (clipId == null || r.asset == null) p else replaceClipMedia(p, clipId, r.asset, r.sourceInUs, r.sourceOutUs, r.speed, backwards = req.tool == ToolKind.Reverse)
         }
         ToolKind.CutSilences -> r.cuts.entries.fold(p) { acc, (clipId, ranges) -> removeSourceRanges(acc, clipId, ranges, id) }
         ToolKind.Captions -> if (r.captions.isEmpty()) p else setCaptions(
@@ -929,7 +956,7 @@ object TimelineOps {
         return Crop(l, t, r, b).takeUnless { it.isFull }
     }
 
-    private fun clampLook(c: Clip): Clip = c.copy(transform = clampTransform(c.transform), crop = clampCrop(c.crop), blurFill = c.blurFill.coerceIn(0, 100))
+    private fun clampLook(c: Clip): Clip = c.copy(transform = clampTransform(c.transform), crop = clampCrop(c.crop), blurFill = c.blurFill.coerceIn(0, 100), speedCurve = c.speedCurve?.clamped())
 
     private fun clampOverlay(p: Project, o: OverlayItem): OverlayItem {
         val a = asset(p, o.assetId)
@@ -944,12 +971,12 @@ object TimelineOps {
     private fun clampSound(p: Project, a: AudioItem): AudioItem {
         val media = asset(p, a.assetId)
         val maxOut = media?.durationUs?.let { max(it, Limits.MIN_CLIP_US) } ?: a.sourceOutUs
-        val speed = a.speed.coerceIn(Limits.MIN_SPEED, Limits.MAX_SPEED)
-        val minSource = (Limits.MIN_CLIP_US * speed).toLong()
-        val inUs = a.sourceInUs.coerceIn(0, max(0, maxOut - minSource))
-        return a.copy(
-            startUs = max(0, a.startUs), sourceInUs = inUs, sourceOutUs = a.sourceOutUs.coerceIn(inUs + minSource, max(inUs + minSource, maxOut)),
-            speed = speed, volume = a.volume.coerceIn(0.0, Limits.MAX_VOLUME),
+        val timed = a.copy(speed = a.speed.coerceIn(Limits.MIN_SPEED, Limits.MAX_SPEED), speedCurve = a.speedCurve?.clamped())
+        val inUs = a.sourceInUs.coerceIn(0, latestIn(timed, maxOut))
+        val minOut = earliestOut(timed, inUs)
+        return timed.copy(
+            startUs = max(0, a.startUs), sourceInUs = inUs, sourceOutUs = a.sourceOutUs.coerceIn(minOut, max(minOut, maxOut)),
+            volume = a.volume.coerceIn(0.0, Limits.MAX_VOLUME),
         )
     }
 
@@ -958,7 +985,7 @@ object TimelineOps {
         if (total <= 0) return a
         val start = a.startUs.coerceIn(0, max(0, total - Limits.MIN_CLIP_US))
         val len = a.durationUs.coerceIn(Limits.MIN_CLIP_US, max(Limits.MIN_CLIP_US, total - start))
-        return if (start == a.startUs && len == a.durationUs) a else a.copy(startUs = start, sourceOutUs = a.sourceInUs + (len * a.speed).toLong())
+        return if (start == a.startUs && len == a.durationUs) a else a.copy(startUs = start, sourceOutUs = a.sourceAt(len))
     }
 
     private fun fitOverlay(o: OverlayItem, total: Long): OverlayItem? {
@@ -1065,9 +1092,8 @@ object TimelineOps {
     private fun fitClip(p: Project, c: Clip): Clip {
         val maxOut = sourceMaxUs(p, c)
         if (c.sourceOutUs <= maxOut) return c
-        val minLen = (Limits.MIN_CLIP_US * c.speed).toLong()
-        val inUs = c.sourceInUs.coerceIn(0, max(0, maxOut - minLen))
-        return c.copy(sourceInUs = inUs, sourceOutUs = max(maxOut, inUs + minLen))
+        val inUs = c.sourceInUs.coerceIn(0, latestIn(c, maxOut))
+        return c.copy(sourceInUs = inUs, sourceOutUs = max(maxOut, earliestOut(c, inUs)))
     }
 
     private fun <T> fitSpan(start: Long, length: Long, total: Long, make: (Long, Long) -> T): T {

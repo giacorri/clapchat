@@ -17,6 +17,7 @@ object TestTags {
     const val STICKER_OPACITY = "sticker-opacity"
     /** Hold to see the clip's own file in the Stabilize and Remove background panels. */
     const val COMPARE = "compare"
+    const val SPEED_GRAPH = "speed-graph"
     /** The picture with the box around the subject to hold still. */
     const val SUBJECT = "subject"
     /** Stops the server tool at work, from the line under the preview. */

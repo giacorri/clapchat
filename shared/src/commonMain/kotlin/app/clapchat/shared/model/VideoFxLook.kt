@@ -129,8 +129,8 @@ object VideoFxLook {
     const val MIN_PIECE_US = 100_000L
 
     private fun slice(c: Clip, offsetUs: Long, lengthUs: Long, index: Int, last: Boolean): Clip {
-        val sourceIn = c.sourceInUs + (offsetUs * c.speed).toLong()
-        val sourceOut = if (last) c.sourceOutUs else c.sourceInUs + ((offsetUs + lengthUs) * c.speed).toLong()
+        val sourceIn = c.sourceAt(offsetUs)
+        val sourceOut = if (last) c.sourceOutUs else c.sourceAt(offsetUs + lengthUs)
         val effects = c.effects.mapNotNull { e ->
             when (e) {
                 is FadeEffect -> FadeEffect(if (offsetUs == 0L) e.inUs else 0, if (last) e.outUs else 0).takeIf { it.inUs > 0 || it.outUs > 0 }

@@ -102,6 +102,16 @@ class EditorScreenshotTest {
     }
 
     @Test fun panelSpeed() = clipPanel("Speed", "panel_speed")
+    /** Montage on the clip, a point of it picked; the small curve on the clip in the timeline. */
+    @Test fun panelSpeedCurve() {
+        val robot = editor()
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Speed")
+        rule.onNodeWithText("Curve").performClick()
+        rule.onNodeWithText("Montage").performClick()
+        robot.idle()
+        shot("panel_speed_curve")
+    }
     @Test fun panelVolume() = clipPanel("Volume", "panel_volume")
     @Test fun panelAdjust() = clipPanel("Adjust", "panel_adjust")
     @Test fun panelCrop() = clipPanel("Crop", "panel_crop", paired = true)

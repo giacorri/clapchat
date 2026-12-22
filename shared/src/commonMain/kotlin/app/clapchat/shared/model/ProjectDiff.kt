@@ -48,7 +48,7 @@ sealed class Change {
 
     // --- fields of clips and layers ---
     data class Trimmed(val itemId: String, val side: TrimSide, val fromUs: Long, val toUs: Long) : Change() { override val newIds get() = listOf(itemId) }
-    data class SpeedChanged(val itemId: String, val from: Double, val to: Double) : Change() { override val newIds get() = listOf(itemId) }
+    data class SpeedChanged(val itemId: String, val from: Double, val to: Double, val curve: Boolean = false) : Change() { override val newIds get() = listOf(itemId) }
     data class VolumeChanged(val itemId: String, val from: Double, val to: Double, val music: Boolean = false) : Change() { override val newIds get() = listOf(itemId) }
     data class Muted(val itemId: String, val on: Boolean) : Change() { override val newIds get() = listOf(itemId) }
     data class TransitionSet(val clipId: String, val from: Transition?, val to: Transition?) : Change() { override val newIds get() = listOf(clipId) }
@@ -158,7 +158,7 @@ object ProjectDiff {
         // Families: added clips that are pieces of a survivor's old source window (splits, cut ranges).
         val pieces = linkedMapOf<String, MutableList<Clip>>()
         fun overlaps(list: List<Clip>, c: Clip) = list.any { c.sourceInUs < it.sourceOutUs && it.sourceInUs < c.sourceOutUs }
-        fun contains(p: Clip, c: Clip) = p.assetId == c.assetId && p.speed == c.speed && p.sourceInUs <= c.sourceInUs && c.sourceOutUs <= p.sourceOutUs
+        fun contains(p: Clip, c: Clip) = p.assetId == c.assetId && sameSpeed(p, c) && p.sourceInUs <= c.sourceInUs && c.sourceOutUs <= p.sourceOutUs
         val inFamily = mutableSetOf<String>()
         for (n in added) {
             val parent = oc.firstOrNull { p ->
@@ -184,7 +184,7 @@ object ProjectDiff {
             }
             if (cursor < p.sourceOutUs) gaps += SourceRange(cursor, p.sourceOutUs)
             if (gaps.isNotEmpty()) {
-                val removed = (gaps.sumOf { it.endUs - it.startUs } / p.speed).toLong()
+                val removed = gaps.sumOf { p.localAt(it.endUs) - p.localAt(it.startUs) }
                 out += Change.CutRanges(parentId, gaps, removed, sorted.map { it.id })
             }
         }
@@ -242,8 +242,10 @@ object ProjectDiff {
         }
     }
 
+    fun sameSpeed(a: Retimed, b: Retimed) = a.speed == b.speed && a.speedCurve == b.speedCurve
+
     private fun sameMedia(a: Clip, b: Clip) = a.assetId == b.assetId && a.sourceInUs == b.sourceInUs && a.sourceOutUs == b.sourceOutUs &&
-        a.speed == b.speed && a.effects == b.effects && a.transform == b.transform && a.crop == b.crop && a.blurFill == b.blurFill
+        sameSpeed(a, b) && a.effects == b.effects && a.transform == b.transform && a.crop == b.crop && a.blurFill == b.blurFill
 
     private fun covers(ranges: List<SourceRange>, from: Long, to: Long): Boolean {
         var at = from
@@ -279,7 +281,7 @@ object ProjectDiff {
         } else if (!family) {
             val windowChanged = o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs
             // setSpeed may push the out-point to keep the clip long enough: that is the speed change.
-            val speedClamp = o.speed != n.speed && o.sourceInUs == n.sourceInUs && n.sourceOutUs > o.sourceOutUs
+            val speedClamp = !sameSpeed(o, n) && o.sourceInUs == n.sourceInUs && n.sourceOutUs > o.sourceOutUs
             val cutHint = hints.cuts[id].orEmpty()
             if (windowChanged && !speedClamp) {
                 if (cutHint.isNotEmpty() && n.sourceInUs >= o.sourceInUs && n.sourceOutUs <= o.sourceOutUs) {
@@ -297,7 +299,7 @@ object ProjectDiff {
                     out += Change.Trimmed(id, side, o.durationUs, n.durationUs)
                 }
             }
-            if (o.speed != n.speed) out += Change.SpeedChanged(id, o.speed, n.speed)
+            if (!sameSpeed(o, n)) out += Change.SpeedChanged(id, o.averageSpeed, n.averageSpeed, curve = n.speedCurve != null)
         }
         if (o.volume != n.volume) out += Change.VolumeChanged(id, o.volume, n.volume)
         if (o.muted != n.muted) out += Change.Muted(id, n.muted)
@@ -482,7 +484,7 @@ object ProjectDiff {
 
     private fun soundFields(o: AudioItem, n: AudioItem, out: MutableList<Change>, rowChanged: Boolean) {
         val id = n.id
-        if (rowChanged || o.assetId != n.assetId || o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs || o.speed != n.speed) out += Change.SoundTimed(id)
+        if (rowChanged || o.assetId != n.assetId || o.startUs != n.startUs || o.sourceInUs != n.sourceInUs || o.sourceOutUs != n.sourceOutUs || !sameSpeed(o, n)) out += Change.SoundTimed(id)
         if (o.duckUnderVoice != n.duckUnderVoice) out += Change.Other(id, "ducking")
         if (o.volume != n.volume) out += Change.VolumeChanged(id, o.volume, n.volume)
         if (o.muted != n.muted) out += Change.Muted(id, n.muted)
@@ -774,8 +776,10 @@ object ProjectDiff {
             GroupKind.Freeze -> plural(n, "Freeze frame added", "Added # freeze frames")
             GroupKind.Moved -> plural(n, "Moved clip", "Reordered # clips")
             GroupKind.Speed -> {
-                val to = list.filterIsInstance<Change.SpeedChanged>().map { it.to }.distinct()
+                val speeds = list.filterIsInstance<Change.SpeedChanged>()
+                val to = speeds.map { it.to }.distinct()
                 when {
+                    speeds.isNotEmpty() && speeds.all { it.curve } -> plural(n, "Speed curve", "Speed curve on # clips")
                     to.size != 1 -> "Speed changed on $n clips"
                     n == 1 -> "Speed ${speedText(to[0])}"
                     else -> "Speed ${speedText(to[0])} on $n clips"

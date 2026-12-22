@@ -160,6 +160,8 @@ class ToolService(private val config: Config, private val store: Store, private 
         val inUs get() = clip.sourceInUs
         val outUs get() = if (record.asset.durationUs > 0) min(clip.sourceOutUs, record.asset.durationUs) else clip.sourceOutUs
         val lenUs get() = outUs - inUs
+        /** Offset on the timeline, from the clip's start, of [s] seconds into its source window. */
+        fun localUs(s: Double) = clip.localAt(inUs + (s * 1e6).roundToLong())
     }
 
     private fun plan(project: Project, req: ToolRequest): List<Target> {
@@ -343,7 +345,7 @@ class ToolService(private val config: Config, private val store: Store, private 
 
     private suspend fun freeze(project: Project, t: Target, atUs: Long, work: Path, r: Reporter): ToolResult {
         val offset = (atUs - t.startUs).coerceIn(0, t.clip.durationUs)
-        val sourceUs = (t.inUs + offset * t.clip.speed).roundToLong().coerceIn(t.inUs, t.outUs)
+        val sourceUs = (t.inUs + t.clip.sourceAt(offset) - t.clip.sourceInUs).coerceIn(t.inUs, t.outUs)
         val src = t.record
         val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Freeze, sourceUs, sourceUs), "still", "jpg", work, r) { out ->
             r.report(0.2, "Taking the picture")
@@ -393,7 +395,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             val merged = ToolMath.merge(ranges.map { it.first.coerceAtLeast(0.0) to min(it.second, t.lenUs / 1e6) })
             if (merged.isNotEmpty()) {
                 cuts[t.clip.id] = ToolMath.toSource(merged, t.inUs)
-                removedUs += merged.sumOf { ((it.second - it.first) * 1e6 / t.clip.speed).roundToLong() }
+                removedUs += merged.sumOf { t.localUs(it.second) - t.localUs(it.first) }
                 places += merged.size
             }
         }
@@ -409,7 +411,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         val captions = targets.zip(heard).flatMap { (t, tr) ->
             val end = t.startUs + t.clip.durationUs
             val words = tr.words.map { w ->
-                fun at(s: Double) = (t.startUs + s * 1e6 / t.clip.speed).roundToLong().coerceIn(t.startUs, end)
+                fun at(s: Double) = (t.startUs + t.localUs(s)).coerceIn(t.startUs, end)
                 Word(w.text, at(w.start), at(w.end))
             }.filter { it.endUs > it.startUs }
             ToolMath.captions(words)
@@ -451,7 +453,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             val proxy = store.assetCache(t.record.asset.id).resolve("proxy.mp4")
             val track = ai.track(if (proxy.exists()) proxy else store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, w.roundToInt(), h.roundToInt(), t.clip.crop,
                 room.axis!!, 1 / room.zoom, TRACK_FPS, r.step(i.toDouble() / todo.size, (i + 1.0) / todo.size, "Following the person"))
-            val keys = ToolMath.reframe(track.samples, track.fps, room.zoom, t.clip.speed, t.clip.durationUs)
+            val keys = ToolMath.reframe(track.samples, track.fps, room.zoom, t.clip.durationUs) { s -> (t.clip.sourceAt((s * 1e6).roundToLong()) - t.inUs) / 1e6 }
             if (keys.isEmpty()) { skipped[t.clip.id] = "has no picture to follow"; return@forEachIndexed }
             (if (room.axis == "x") wide else tall)[t.clip.id] = keys
             if (track.method == "person") people++

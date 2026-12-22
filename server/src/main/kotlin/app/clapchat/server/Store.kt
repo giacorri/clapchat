@@ -187,6 +187,7 @@ class Store(private val config: Config) {
         val id = safe(assetId) ?: return
         asset(id)?.let { original(it).deleteIfExists() }
         audioCopy(id).deleteIfExists()
+        curveFiles(id).forEach { it.deleteIfExists() }
         assetsDir.resolve("$id.json").deleteIfExists()
         cacheDir.resolve(id).takeIf { it.exists() }?.deleteRecursively()
         uploadsDir.listDirectoryEntries("*.json").mapNotNull { f -> upload(f.fileName.toString().removeSuffix(".json")) }
@@ -216,6 +217,8 @@ class Store(private val config: Config) {
     fun original(r: AssetRecord): Path = mediaDir.resolve("${r.asset.id}.${r.ext}")
     /** The sound of a video alone, made when a sound on the timeline plays from it (see [app.clapchat.server.backend.RenderRequest.audioKey]). */
     fun audioCopy(assetId: String): Path = mediaDir.resolve("${requireNotNull(safe(assetId))}.audio.m4a")
+    /** The files made of [assetId] with a speed curve in them ([SpeedCurves]). */
+    fun curveFiles(assetId: String): List<Path> = mediaDir.listDirectoryEntries("${requireNotNull(safe(assetId))}${SpeedCurves.MARK}*")
     fun assetCache(id: String): Path = cacheDir.resolve(requireNotNull(safe(id))).also { it.createDirectories() }
 
     // --- uploads ------------------------------------------------------------------------------

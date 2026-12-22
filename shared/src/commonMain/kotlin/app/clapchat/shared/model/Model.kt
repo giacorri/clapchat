@@ -40,8 +40,9 @@ data class Project(
          * 7: picture fixes baked into a file ([AssetOrigin.fix]: stabilization, background removed).
          * 8: a stabilization that holds a picked subject still ([PictureFix.subject]).
          * 9: the 3:4 format ([AspectFormat.ThreeFour]).
+         * 10: speed curves ([Clip.speedCurve], [AudioItem.speedCurve]).
          */
-        const val SCHEMA = 9
+        const val SCHEMA = 10
         const val MAIN_TRACK_ID = "main"
     }
 }
@@ -136,9 +137,9 @@ sealed interface Item {
 data class Clip(
     override val id: String,
     val assetId: String,
-    val sourceInUs: Long,
-    val sourceOutUs: Long,
-    val speed: Double = 1.0,
+    override val sourceInUs: Long,
+    override val sourceOutUs: Long,
+    override val speed: Double = 1.0,
     val volume: Double = 1.0,
     val muted: Boolean = false,
     /** The transition into the next clip on the same track; null or [TransitionKind.Cut] is a hard cut. */
@@ -150,10 +151,9 @@ data class Clip(
     val crop: Crop? = null,
     /** Fill the empty canvas around the clip with a blurred copy of it, 0 (off) to 100. */
     val blurFill: Int = 0,
-) : Item {
-    val sourceDurationUs: Long get() = sourceOutUs - sourceInUs
-    val durationUs: Long get() = (sourceDurationUs / speed).toLong()
-}
+    /** A speed that changes along the clip, in place of [speed]. */
+    override val speedCurve: SpeedCurve? = null,
+) : Item, Retimed
 
 /** A picture-in-picture layer: video or image placed freely in time above the main track. */
 @Serializable
@@ -279,20 +279,19 @@ data class AudioItem(
     override val id: String,
     val assetId: String,
     val startUs: Long,
-    val sourceInUs: Long,
-    val sourceOutUs: Long,
+    override val sourceInUs: Long,
+    override val sourceOutUs: Long,
     val volume: Double = 1.0,
     val muted: Boolean = false,
     override val effects: List<Effect> = emptyList(),
     /** Playback speed; audio taken out of a sped-up clip keeps the clip's speed so it stays in sync. */
-    val speed: Double = 1.0,
+    override val speed: Double = 1.0,
     val role: AudioRole = AudioRole.Music,
     /** Steps down to [Limits.DUCK_LEVEL] of its volume while a voice-over plays over it. */
     val duckUnderVoice: Boolean = false,
-) : Item {
-    val sourceDurationUs: Long get() = sourceOutUs - sourceInUs
-    val durationUs: Long get() = (sourceDurationUs / speed).toLong()
-}
+    /** The curve of the clip this sound was taken out of, in place of [speed]. */
+    override val speedCurve: SpeedCurve? = null,
+) : Item, Retimed
 
 /** What a sound is to the user; the timeline gives each its own colour and icon. */
 @Serializable

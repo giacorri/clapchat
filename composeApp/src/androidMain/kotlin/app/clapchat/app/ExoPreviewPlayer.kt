@@ -55,6 +55,7 @@ import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.SoundMix
+import app.clapchat.shared.model.Retimed
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,16 +84,19 @@ class ExoPreviewPlayer internal constructor(
     dispatcher: CoroutineDispatcher,
     /** Filled by [video]'s own renderers ([PreviewRenderersFactory]). */
     private val pictures: PreviewPictures = PreviewPictures(),
-    private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context).build() },
+    /** What the renderers play at which speed. */
+    private val speeds: PreviewSpeeds = PreviewSpeeds(),
+    private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context, PreviewRenderersFactory(context, speeds = speeds)).build() },
 ) : PreviewPlayer {
-    constructor(context: Context) : this(context, PreviewPictures())
+    constructor(context: Context) : this(context, PreviewPictures(), PreviewSpeeds())
 
-    private constructor(context: Context, pictures: PreviewPictures) : this(
+    private constructor(context: Context, pictures: PreviewPictures, speeds: PreviewSpeeds) : this(
         context,
-        ExoPlayer.Builder(context, PreviewRenderersFactory(context, pictures)).build(),
+        ExoPlayer.Builder(context, PreviewRenderersFactory(context, pictures, speeds)).build(),
         ExoPlayer.Builder(context).build(),
         Dispatchers.Main,
         pictures,
+        speeds,
     )
 
     override val picture: PreviewPicture? get() = pictures.onScreen
@@ -246,6 +250,7 @@ class ExoPreviewPlayer internal constructor(
         bindPlaybackState()
         val clips = TimelineOps.clips(project)
         var t = 0L
+        speeds.byId = (clips + TimelineOps.sounds(project)).associateBy { it.id }
         timelineClips = clips.map { c -> (c to t).also { t += c.durationUs } }
         val resolved = timelineClips.map { (c, start) -> Triple(c, start, sources(c.assetId)) }.filter { it.third != null }
         resolved.firstOrNull { it.third!!.headers.isNotEmpty() }?.third?.headers?.let { headers.putAll(it) }
@@ -334,12 +339,12 @@ class ExoPreviewPlayer internal constructor(
                 else {
                     // A sound taken out of a clip plays the clip's video file: only its sound is decoded.
                     slot.player.trackSelectionParameters = slot.player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
-                    slot.player.setMediaSource(sourceFactory().createMediaSource(MediaItem.Builder().setUri(source.uri)
+                    slot.player.setMediaSource(sourceFactory().createMediaSource(MediaItem.Builder().setUri(source.uri).setTag(PreviewPicture(id, s.assetId))
                         .setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(s.sourceInUs / 1000).setEndPositionMs(s.sourceOutUs / 1000).build()).build()))
                 }
             }
             slot.player.volume = level(s, _position.value - s.startUs)
-            slot.player.playbackParameters = PlaybackParameters(s.speed.toFloat())
+            slot.player.setSpeed(s, _position.value - s.startUs)
         }
         syncSounds(video.isPlaying, reseek = true)
     }
@@ -364,7 +369,7 @@ class ExoPreviewPlayer internal constructor(
             if (p.mediaItemCount == 0) continue
             val local = at - s.startUs
             val inside = local >= 0 && local < s.durationUs
-            val target = (local.coerceAtLeast(0) * s.speed / 1000).toLong()
+            val target = (s.sourceAt(local.coerceAtLeast(0)) - s.sourceInUs) / 1000
             if (local >= -SOUND_READY_US && local < s.durationUs && !slot.prepared) { p.prepare(); p.seekTo(target); slot.prepared = true }
             else if (slot.prepared && (local < -SOUND_RELEASE_US || local > s.durationUs + SOUND_RELEASE_US)) { p.stop(); slot.prepared = false; continue }
             if (play && inside) {
@@ -381,13 +386,28 @@ class ExoPreviewPlayer internal constructor(
 
     private fun applyClipParams(index: Int = video.currentMediaItemIndex) {
         val (c, _) = entries.getOrNull(index) ?: return
-        video.playbackParameters = PlaybackParameters(c.speed.toFloat())
+        video.setSpeed(c, sourceOf(c) - c.sourceInUs, fromSource = true)
         video.volume = if (c.muted) 0f else min(1.0, c.volume).toFloat() * projectLevel
+    }
+
+    /** The source time of [c] on screen, when it is the clip playing. */
+    private fun sourceOf(c: Clip) = c.sourceInUs + video.currentPosition * 1000
+
+    /**
+     * The speed of [r] [atUs] after its start (of source time when [fromSource]), at every tick along a curve. It drives a
+     * picture without sound; with sound, the renderer sets the speed of each sample itself ([PreviewSpeeds]).
+     */
+    private fun ExoPlayer.setSpeed(r: Retimed, atUs: Long, fromSource: Boolean = false) {
+        val local = if (fromSource) r.localAt(r.sourceInUs + atUs) else atUs
+        // The speed half a step ahead: over the step it holds, the player then covers what the curve does.
+        val wanted = (if (r.speedCurve == null) r.speed else r.speedAt((local + SPEED_AHEAD_US).coerceIn(0, r.durationUs))).toFloat()
+        val now = playbackParameters.speed
+        if (r.speedCurve == null || kotlin.math.abs(wanted / now - 1) > SPEED_STEP) playbackParameters = PlaybackParameters(wanted)
     }
 
     private fun timelinePosition(): Long {
         val (c, start) = entries.getOrNull(video.currentMediaItemIndex) ?: return _position.value
-        return start + (video.currentPosition * 1000 / c.speed).toLong()
+        return start + c.localAt(sourceOf(c))
     }
 
     private fun updatePosition() {
@@ -470,6 +490,9 @@ class ExoPreviewPlayer internal constructor(
             var tick = 0
             while (isActive) {
                 updatePosition()
+                entries.getOrNull(video.currentMediaItemIndex)?.first?.let { c ->
+                    if (c.speedCurve != null && (c.muted || project?.let { TimelineOps.asset(it, c.assetId) }?.hasAudio == false)) applyClipParams()
+                }
                 // Sounds start and stop on time at every tick; drift is checked a few times a second.
                 syncSounds(true, checkDrift = tick++ % SOUND_DRIFT_EVERY == 0)
                 applyLevels()
@@ -503,7 +526,7 @@ class ExoPreviewPlayer internal constructor(
         }
         pendingSeekUs = null
         val (c, start) = entries[idx]
-        val offsetMs = ((timelineUs - start).coerceAtLeast(0) * c.speed / 1000).toLong()
+        val offsetMs = (c.sourceAt((timelineUs - start).coerceAtLeast(0)) - c.sourceInUs) / 1000
         video.seekTo(idx, offsetMs.coerceAtMost(c.sourceDurationUs / 1000))
         applyClipParams()
         syncMusic(video.isPlaying)
@@ -583,5 +606,8 @@ class ExoPreviewPlayer internal constructor(
         /** A playing sound further than this from the picture is put back in step. */
         const val SOUND_DRIFT_MS = 120L
         private const val SOUND_DRIFT_EVERY = 12
+        /** A change of speed smaller than this waits for the next ones. */
+        private const val SPEED_STEP = 0.04f
+        private const val SPEED_AHEAD_US = 16_000L
     }
 }

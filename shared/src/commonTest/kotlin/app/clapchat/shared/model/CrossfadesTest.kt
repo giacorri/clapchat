@@ -30,6 +30,15 @@ class CrossfadesTest {
         assertEquals(Triple(800_000L, 1_000_000L, 1_200_000L), span(project(clip("a", 0, 1_000_000, 400_000), clip("b", 0, 1_000_000), lengthUs = 0, kind = MediaKind.Image)))
     }
 
+    @Test fun CC_OVER_10_CC_EDIT_05_beyondItsEndsAClipWithACurveGoesOnAtTheSpeedItHasThere() {
+        val curve = SpeedCurve(listOf(SpeedPoint(800_000, 0.5), SpeedPoint(2_800_000, 2.0)))
+        val curved = clip("a", 800_000, 2_800_000).copy(speedCurve = curve)
+        val p = project(curved)
+        assertEquals(1_600_000L to 100_000L, Crossfades.room(p, curved))
+        assertEquals(750_000L, Crossfades.lead(curved, 100_000))
+        assertEquals(3_000_000L, Crossfades.runOn(curved, 100_000))
+    }
+
     @Test fun CC_OVER_10_theMixGoesFromOneClipToTheOther() {
         val p = project(clip("a", 0, 1_000_000, 400_000), clip("b", 1_000_000, 2_000_000))
         assertNull(Crossfades.at(p, 799_999)); assertNull(Crossfades.at(p, 1_200_000))

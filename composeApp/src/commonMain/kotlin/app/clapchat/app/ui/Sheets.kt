@@ -66,8 +66,6 @@ import app.clapchat.shared.model.Transition
 import app.clapchat.shared.model.TransitionKind
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
-import kotlin.math.ln
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Where the crop tool puts its frame: the editor draws it over the preview instead of inside the panel. */
@@ -118,7 +116,7 @@ fun ToolPanel(
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
             when (sheet) {
-                Sheet.Speed -> clip?.let { SpeedSheet(model, it) }
+                Sheet.Speed -> clip?.let { SpeedPanel(model, project, it, playheadUs, onSeek) }
                 Sheet.Volume -> (clip ?: overlay ?: sound)?.let { item ->
                     val (volume, muted) = when (item) {
                         is Clip -> item.volume to item.muted
@@ -202,36 +200,6 @@ fun EditorModalSheets(sheet: Sheet, onDismiss: () -> Unit, app: AppModel, model:
 @Composable
 private fun Title(text: String) {
     Text(text, style = Type.heading, modifier = Modifier.padding(bottom = 14.dp))
-}
-
-@Composable
-private fun SpeedSheet(model: EditorModel, c: Clip) {
-    val haptics = LocalHapticFeedback.current
-    // A log scale: 1x sits in the middle, 0.25x and 4x at the ends; it snaps to 0.5x, 1x and 2x.
-    var lastSnap by remember { mutableStateOf<Int?>(null) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(formatSpeed(c.speed), style = Type.title.copy(fontFeatureSettings = "tnum"), modifier = Modifier.width(80.dp))
-        Text("${formatTime(c.durationUs)}", style = Type.timecode.copy(color = Palette.textSecondary))
-    }
-    val pos = (ln(c.speed) / ln(2.0)).toFloat()
-    Slider(
-        value = pos, valueRange = -2f..2f,
-        onValueChange = { v ->
-            val snap = v.roundToInt()
-            val snapped = if (abs(v - snap) < 0.08f && snap in -1..1) snap.toFloat() else v
-            if (snapped == snap.toFloat() && lastSnap != snap) { haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); lastSnap = snap }
-            if (snapped != snap.toFloat()) lastSnap = null
-            val s = (2.0.pow(snapped.toDouble()) * 100).roundToInt() / 100.0
-            model.edit("speed:${c.id}") { TimelineOps.setSpeed(it, c.id, s) }
-        },
-        onValueChangeFinished = { model.endGesture() },
-        colors = sliderColors(),
-    )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        listOf(0.25, 0.5, 1.0, 2.0, 4.0).forEach { s ->
-            Chip(formatSpeed(s), c.speed == s, { model.edit { TimelineOps.setSpeed(it, c.id, s) } })
-        }
-    }
 }
 
 @Composable
@@ -378,4 +346,4 @@ private fun Progress(fraction: Float, showPercent: Boolean, message: String, eta
 }
 
 @Composable
-private fun sliderColors() = SliderDefaults.colors(thumbColor = Palette.accent, activeTrackColor = Palette.accent, inactiveTrackColor = Palette.border)
+internal fun sliderColors() = SliderDefaults.colors(thumbColor = Palette.accent, activeTrackColor = Palette.accent, inactiveTrackColor = Palette.border)

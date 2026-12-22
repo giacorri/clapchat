@@ -57,6 +57,8 @@ import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveStream
 import io.ktor.server.request.receiveText
+import app.clapchat.server.tools.Proc
+import app.clapchat.server.tools.VideoTools
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -99,7 +101,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
         "openchatcut" -> OpenChatCutBackend(config.openChatCut, http, store.backendDir)
         else -> NoBackend()
     }
-    val exports = ExportService(store, this.backend, media)
+    val exports = ExportService(store, this.backend, media, SpeedCurves(store, media, VideoTools(config.tools, Proc(config.tools), config.ffmpeg, config.ffprobe)))
     val tools = ToolService(config, store, assets)
     val changes = ChangeLog(store, config.dataDir)
     val mcp = TimelineMcp(store, changes, stickers, tools)

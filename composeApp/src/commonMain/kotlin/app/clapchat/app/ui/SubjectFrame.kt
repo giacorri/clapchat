@@ -34,7 +34,6 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /** Picking what Stabilize holds still: [box] is on the clip's own picture, null while nothing is being picked. */
@@ -74,7 +73,7 @@ private const val START_SHARE = 0.4
 internal fun subjectTimeUs(p: Project, clipId: String, playhead: Long): Long? {
     val (clip, local) = TimelineOps.clipAt(p, playhead)?.takeIf { it.first.id == clipId } ?: return null
     val source = PictureFixes.source(p, clipId) ?: return null
-    return (source.inUs + (local * clip.speed).roundToLong()).coerceIn(source.inUs, source.outUs)
+    return (source.inUs + clip.sourceAt(local) - clip.sourceInUs).coerceIn(source.inUs, source.outUs)
 }
 
 /**

@@ -2,7 +2,7 @@
 
 ## 0.1 — first usable remote (done)
 Pair with a server (QR or URL + token) · projects list · import from gallery with background upload ·
-vertical preview from server proxies · timeline: reorder, trim, split, delete, duplicate · speed, volume,
+vertical preview from server proxies · timeline: reorder, trim, split, delete, duplicate · speed, speed curves, volume,
 mute · one text layer · one music track · transitions between clips (cut, crossfade, slide, zoom) ·
 9:16 / 3:4 / 1:1 / 16:9 · undo/redo · server export 1080p, download to gallery.
 

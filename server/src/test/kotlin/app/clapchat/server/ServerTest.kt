@@ -514,6 +514,25 @@ class ServerTest {
         assertEquals("true", bad["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
     }
 
+    @Test fun CC_EDIT_05_theAgentCanGiveAClipASpeedCurve() = withServer { api, _ ->
+        val p = TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000)))
+        api.save(p)
+        val clipId = TimelineOps.clips(p).single().id
+        val call = { args: String -> runBlocking {
+            Json.parseToJsonElement(client.post("/mcp") {
+                bearerAuth(token); contentType(ContentType.Application.Json)
+                setBody("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_speed_curve","arguments":{"projectId":"p1","clipId":"$clipId"$args}}}""")
+            }.bodyAsText()).jsonObject["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content
+        } }
+        assertEquals("false", call(""","preset":"hero""""))
+        assertEquals(app.clapchat.shared.model.SpeedPreset.Hero, TimelineOps.clips(api.project("p1")).single().speedCurve?.preset)
+        assertEquals("false", call(""","points":"0:1, 2:4, 4:0.5""""))
+        assertEquals(listOf(1.0, 4.0, 0.5), TimelineOps.clips(api.project("p1")).single().speedCurve?.points?.map { it.speed })
+        // Neither, both, or something that is no curve.
+        for (bad in listOf("", ""","preset":"hero","points":"0:1, 1:2"""", ""","points":"0:1"""", ""","points":"2:1, 1:3"""", ""","points":"fast"""")) assertEquals("true", call(bad), bad)
+        assertEquals(3, TimelineOps.clips(api.project("p1")).single().speedCurve?.points?.size)
+    }
+
     @Test fun CC_EDIT_09_theAgentCanTakeAClipsSoundOut() = withServer { api, _ ->
         val p = TimelineOps.addMedia(project(), listOf(AssetRef("a", "a.mp4", app.clapchat.shared.model.MediaKind.Video, 4_000_000, hasAudio = true)))
         api.save(p)

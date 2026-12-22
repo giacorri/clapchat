@@ -129,9 +129,18 @@ item-local time. The app applies it with `TimelineOps` as one undoable edit; the
 `VideoTools` holds the ffmpeg recipes, `AiHelper` talks to the Python helper (`server/tools/clapchat_ai.py`:
 faster-whisper and OpenCV, which also holds a picked subject still), `ToolMath` the pure parts (silence cuts, caption grouping, reframe path).
 
+## Speed curves
+A `SpeedCurve` is a list of points on the clip's **source** time, so trims and splits leave it alone. `Retimed`
+(`Clip`, `AudioItem`) turns source time into time in the clip and back (`localAt`, `sourceAt`); everything that places
+something on the timeline goes through it, never through `speed` alone. The preview sets the player's speed along the
+curve and reads its position back through it. OpenChatCut knows one speed per clip, so before an export
+`SpeedCurves` renders each such clip along its curve (`VideoTools.retime`; the sound with `TimeStretch`, as ffmpeg's
+`atempo` drifts by hundreds of ms on a changing speed) into `<asset>.curve-<hash>.*` beside the original, and hands the
+backend that file at 1x. The same curve gives the same file, kept until the asset is deleted.
+
 ## The timeline as MCP
 `POST /mcp` (same bearer token) is an MCP server over JSON-RPC: `read_timeline`, `list_projects`, `list_media` and point
-edits (`split_at`, `insert_clip`, `replace_clip`, `move_clip`, `trim_clip`, `set_clip_length`, `set_clip_speed`, `set_volume`, `set_transition`, `add_text`,
+edits (`split_at`, `insert_clip`, `replace_clip`, `move_clip`, `trim_clip`, `set_clip_length`, `set_clip_speed`, `set_speed_curve`, `set_volume`, `set_transition`, `add_text`,
 `update_text`, `list_stickers`, `add_sticker`, `update_sticker`, `add_effect`, `update_effect`, `delete_item`,
 `set_format`, `extract_audio`, `stabilize_clip`, `remove_background`, `reframe_clips`; the last three wait for the
 server's job and then apply its result). Edits bump the revision exactly like the app's saves; one that names an item

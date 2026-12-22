@@ -26,6 +26,7 @@ import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.SpeedPreset
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
@@ -377,6 +378,17 @@ class EndToEndTest {
             println("4K against 1080p at $at s: mean ${diffs.average()}, 99th percentile ${diffs[diffs.size * 99 / 100]}")
             assertTrue(diffs.average() < 3.0, "at $at s the pictures differ by ${diffs.average()}")
         }
+    }
+
+    /** The finished video shows each picture and sounds each beep where the speed curve puts them. */
+    @Test fun CC_EDIT_05_aSpeedCurveExportsInStep() = withBackend {
+        val source = work.resolve("clock.mp4").also { ClockVideo.clock(it) }
+        var p = Project(id = "e2ecurve${System.nanoTime()}", name = "Speed curve", createdAt = 0, updatedAt = 0, format = AspectFormat.Landscape)
+        p = TimelineOps.addMedia(p, listOf(upload(source)))
+        val id = TimelineOps.clips(p).single().id
+        p = api.save(TimelineOps.setSpeedCurve(p, id, SpeedPreset.Montage.curve(0, 8_000_000)))
+        val out = export(p, "speed-curve")
+        ClockVideo.assertFollows(TimelineOps.clips(p).single(), out, picture = true, sound = true, rendered = true)
     }
 
     /** A 1080p intermediate averages each pair of stripes, eliminating their alternating luma. */

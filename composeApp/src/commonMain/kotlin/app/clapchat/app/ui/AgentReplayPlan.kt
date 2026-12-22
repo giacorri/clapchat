@@ -388,7 +388,7 @@ object ReplayPlanner {
         val nc = TimelineOps.clips(new)
         val oById = oc.associateBy { it.id }
         val nById = nc.associateBy { it.id }
-        fun contains(p: Clip, c: Clip) = p.assetId == c.assetId && p.speed == c.speed && p.sourceInUs <= c.sourceInUs && c.sourceOutUs <= p.sourceOutUs
+        fun contains(p: Clip, c: Clip) = p.assetId == c.assetId && ProjectDiff.sameSpeed(p, c) && p.sourceInUs <= c.sourceInUs && c.sourceOutUs <= p.sourceOutUs
 
         // Families: new clips that are pieces of a surviving clip's old window (split, cut, a freeze's halves).
         // Pieces sit next to their family in the new order (a freeze may stand between two halves), so the
@@ -444,7 +444,7 @@ object ReplayPlanner {
             val (s, m) = timing(root)
             for (piece in pieces) {
                 if (piece.sourceInUs > cursor) {
-                    val w = ((piece.sourceInUs - cursor) / p.speed).toLong()
+                    val w = p.localAt(piece.sourceInUs) - p.localAt(cursor)
                     slivers.getOrPut(after ?: "<$root") { mutableListOf() } += TrackSlot("cut:$root:$cursor", p.copy(sourceInUs = cursor, sourceOutUs = piece.sourceInUs), SlotRole.Sliver, w, 0, s, m)
                     sum += w
                 }
@@ -453,7 +453,7 @@ object ReplayPlanner {
                 after = piece.id
             }
             if (cursor < p.sourceOutUs) {
-                val w = ((p.sourceOutUs - cursor) / p.speed).toLong()
+                val w = p.localAt(p.sourceOutUs) - p.localAt(cursor)
                 slivers.getOrPut(after ?: "<$root") { mutableListOf() } += TrackSlot("cut:$root:$cursor", p.copy(sourceInUs = cursor, sourceOutUs = p.sourceOutUs), SlotRole.Sliver, w, 0, s, m)
                 sum += w
             }
@@ -531,13 +531,13 @@ object ReplayPlanner {
         val oc = TimelineOps.clips(old)
         val nc = TimelineOps.clips(new)
         val (clip, local) = TimelineOps.clipAt(old, playheadUs) ?: return playheadUs.coerceIn(0, total)
-        val sourceUs = clip.sourceInUs + (local * clip.speed).toLong()
+        val sourceUs = clip.sourceAt(local)
         val starts = mutableMapOf<String, Long>()
         var t = 0L
         for (c in nc) { starts[c.id] = t; t += c.durationUs }
-        fun at(c: Clip, src: Long) = starts.getValue(c.id) + ((src - c.sourceInUs) / c.speed).toLong().coerceIn(0, max(0, c.durationUs - 1))
+        fun at(c: Clip, src: Long) = starts.getValue(c.id) + c.localAt(src).coerceIn(0, max(0, c.durationUs - 1))
         nc.firstOrNull { it.id == clip.id && sourceUs in it.sourceInUs until it.sourceOutUs }?.let { return at(it, sourceUs).coerceIn(0, total) }
-        val pieces = nc.filter { it.assetId == clip.assetId && it.speed == clip.speed && it.sourceInUs >= clip.sourceInUs && it.sourceOutUs <= clip.sourceOutUs }
+        val pieces = nc.filter { it.assetId == clip.assetId && ProjectDiff.sameSpeed(it, clip) && it.sourceInUs >= clip.sourceInUs && it.sourceOutUs <= clip.sourceOutUs }
         pieces.firstOrNull { sourceUs in it.sourceInUs until it.sourceOutUs }?.let { return at(it, sourceUs).coerceIn(0, total) }
         nc.firstOrNull { it.id == clip.id }?.let { c -> return at(c, sourceUs.coerceIn(c.sourceInUs, c.sourceOutUs)).coerceIn(0, total) }
         pieces.filter { it.sourceInUs > sourceUs }.minByOrNull { it.sourceInUs }?.let { return starts.getValue(it.id).coerceIn(0, total) }

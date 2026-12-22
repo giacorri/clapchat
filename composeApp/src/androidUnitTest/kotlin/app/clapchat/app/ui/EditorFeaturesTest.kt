@@ -57,6 +57,8 @@ import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StickerItem
 import app.clapchat.shared.model.StickerMotion
 import app.clapchat.shared.model.StickerMotions
+import app.clapchat.shared.model.Limits
+import app.clapchat.shared.model.SpeedPreset
 import app.clapchat.shared.model.VideoFx
 import app.clapchat.shared.model.VideoFxLook
 import app.clapchat.shared.model.ToolKind
@@ -112,6 +114,57 @@ class EditorFeaturesTest {
         keep()
         assertEquals(2.0, clips()[0].speed)
         assertEquals(2 * SECOND, clips()[0].durationUs)
+    }
+
+    private fun graph() = rule.onNodeWithTag(TestTags.SPEED_GRAPH)
+
+    @Test fun CC_EDIT_05_aPresetPutsItsCurveOnTheClipAndLookingAtTheTabDoesNot() = with(editor()) {
+        selectFirst()
+        tool("Speed")
+        rule.onNodeWithText("Curve").performClick()
+        idle()
+        assertEquals(null, platform.readFile("project-$projectId.json"), "looking saves nothing")
+        rule.onNodeWithText("Montage").performClick()
+        val c = clips()[0]
+        assertEquals(SpeedPreset.Montage, c.speedCurve?.preset)
+        assertEquals(TimelineOps.clipStartUs(project, clips()[1].id), c.durationUs)
+        rule.onNodeWithText("Reset").performClick()
+        assertEquals(TimelineOps.clips(Fixtures.threeClips()), clips())
+    }
+
+    @Test fun CC_EDIT_05_aPointDraggedUpSpeedsThatPartUpInOneUndoStep() = with(editor()) {
+        selectFirst()
+        tool("Speed")
+        rule.onNodeWithText("Curve").performClick()
+        rule.onNodeWithText("Hero").performClick()
+        val hero = assertNotNull(clips()[0].speedCurve)
+        val slow = 2
+        val c = clips()[0]
+        val inset = 14f
+        val at = androidx.compose.ui.geometry.Offset(
+            inset + (hero.points[slow].atUs - c.sourceInUs).toFloat() / c.sourceDurationUs * (graph().fetchSemanticsNode().size.width - 2 * inset),
+            inset + (132f - 2 * inset) / 2 * (1 - (kotlin.math.ln(hero.points[slow].speed) / -kotlin.math.ln(Limits.MIN_CURVE_SPEED)).toFloat()))
+        graph().performTouchInput { down(at); repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, -10f), delayMillis = 30) }; up() }
+        val mine = assertNotNull(clips()[0].speedCurve)
+        assertTrue(mine.points[slow].speed > 1.0, "${mine.points}")
+        assertEquals(hero.points - hero.points[slow], mine.points - mine.points[slow])
+        assertEquals(null, mine.preset)
+        assertTrue(clips()[0].durationUs < c.durationUs)
+        rule.onNodeWithText("Delete point").performClick()
+        assertEquals(hero.points.size - 1, clips()[0].speedCurve?.points?.size)
+        rule.onNodeWithContentDescription("Undo").performClick()
+        rule.onNodeWithContentDescription("Undo").performClick()
+        assertEquals(hero, clips()[0].speedCurve)
+    }
+
+    @Test fun CC_EDIT_05_theSoundOfACurvedClipCanBeTurnedOffInPlace(): Unit = with(editor()) {
+        selectFirst()
+        tool("Speed")
+        rule.onNodeWithText("Curve").performClick()
+        rule.onNodeWithText("Bullet").performClick()
+        rule.onNodeWithText("Sound on").performClick()
+        assertTrue(clips()[0].muted)
+        rule.onNodeWithText("Sound off").assertExists()
     }
 
     @Test fun CC_EDIT_06_freezeAsksTheServerForTheStillAndInsertsIt() {
