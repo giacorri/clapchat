@@ -64,7 +64,6 @@ class EndToEndTest {
         val config = env.copy(dataDir = data)
         val services = Services(config, "e2e")
         val work = Files.createTempDirectory("clapchat-e2e-src")
-        val mediaBefore = Files.list(config.mediaDir).use { it.toList().toSet() }
         try {
             // A real server on a free port: a render takes longer than the test harness's time limit.
             val server = embeddedServer(Netty, port = 0) { clapchat(services) }.start(wait = false)
@@ -76,8 +75,7 @@ class EndToEndTest {
             server.stop(500, 1000)
         } finally {
             work.toFile().deleteRecursively()
-            // Originals and the files tools made live in the shared media folder: remove the ones this test added.
-            Files.list(config.mediaDir).use { s -> s.filter { it !in mediaBefore }.forEach(Files::delete) }
+            deleteOwnMedia(data.resolve("assets"), config.mediaDir)
             // The backend project it created is printed so the run can clean it up.
             Files.list(data.resolve("backend")).use { s -> s.forEach { println("backend link: ${it.fileName} ${Files.readString(it)}") } }
             data.toFile().deleteRecursively()
