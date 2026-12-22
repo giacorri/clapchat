@@ -3,6 +3,7 @@ package app.clapchat.app.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
@@ -356,10 +357,25 @@ class EditorGesturesTest {
     @Test fun CC_GEST_11_swipingTheToolbarRevealsTheLastTools() {
         robot.open(Fixtures.threeClips())
         robot.tapClipAt(1 * SECOND)
-        rule.onNodeWithText("Delete").assertIsNotDisplayed()
+        rule.onNodeWithText("Keyframe").assertIsNotDisplayed()
         rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
-        rule.onNodeWithText("Delete").assertIsDisplayed().performClick()
-        assertEquals(listOf("b", "c"), clips().map { it.assetId })
+        rule.onNodeWithText("Keyframe").assertIsDisplayed()
+    }
+
+    @Test fun CC_EDIT_11_deleteAndDuplicateShowWithoutSwipingTheToolbar() {
+        robot.open(Fixtures.threeClips())
+        robot.tapClipAt(1 * SECOND)
+        listOf("Split", "Speed", "Delete", "Duplicate").forEach { rule.onNodeWithText(it).assertIsFullyOnScreen() }
+        rule.onNodeWithText("Duplicate").performClick()
+        assertEquals(listOf("a", "a", "b", "c"), clips().map { it.assetId })
+        rule.onNodeWithText("Delete").performClick()
+        assertEquals(listOf("a", "b", "c"), clips().map { it.assetId })
+    }
+
+    /** Displayed is not enough: a button cut by the screen's edge counts as displayed too. */
+    private fun SemanticsNodeInteraction.assertIsFullyOnScreen() {
+        val node = assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(node.size.width.toFloat(), node.boundsInRoot.width, 0.5f, "the whole button shows")
     }
 
     @Test fun CC_GEST_12_aToolPanelTakesTheTimelinesPlaceAndThePictureStays() {

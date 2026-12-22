@@ -205,14 +205,12 @@ class EditorFeaturesTest {
 
     @Test fun CC_EDIT_11_duplicateAddsACopyAfterTheClip() = with(editor()) {
         selectFirst()
-        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
         tool("Duplicate")
         assertEquals(listOf("a", "a", "b", "c"), clips().map { it.assetId })
     }
 
     @Test fun CC_EDIT_12_undoAndRedoInTheTopBar() = with(editor()) {
         selectFirst()
-        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
         tool("Delete")
         assertEquals(2, clips().size)
         rule.onNodeWithContentDescription("Undo").performClick()

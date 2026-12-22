@@ -526,6 +526,8 @@ private fun ToolRow(
                 1 -> selectedClip?.let { c ->
                     ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.split(it, playhead) } })
                     ToolButton(Icons.Speed, stringResource(Res.string.tool_speed), { open(Sheet.Speed) })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
+                    ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
                     ToolButton(if (c.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
                     if (model.mediaKind(c.assetId) == MediaKind.Video) ToolButton(Icons.ExtractAudio, stringResource(Res.string.tool_extract_audio), { model.extractAudio(c.id) },
                         enabled = TimelineOps.canExtractAudio(p, c.id))
@@ -542,8 +544,6 @@ private fun ToolRow(
                     if (ToolKind.Denoise in tools && video) ToolButton(Icons.Denoise, stringResource(Res.string.tool_denoise), { model.runTool(ToolRequest(ToolKind.Denoise, clipId = c.id)) })
                     if (ToolKind.Reframe in tools && video) ToolButton(Icons.Reframe, stringResource(Res.string.tool_reframe), { model.runTool(ToolRequest(ToolKind.Reframe, clipId = c.id)) })
                     FixTools(p, c.id, video, tools, open)
-                    ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
-                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
                 }
                 4 -> selectedOverlay?.let { o ->
                     ToolButton(Icons.Adjust, stringResource(Res.string.tool_adjust), { open(Sheet.Adjust) })

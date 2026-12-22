@@ -56,7 +56,7 @@ The Google Play listing could not be read, so nothing here rests on it.
 | Volume / mute | Volume control (A; n/s) | **done** (0-200 %, mute, per clip, overlay and music) | `UI/Sheets.kt:144-160`, `OPS:160-171` | `CC-EDIT-08` |
 | Detach / extract audio | Tap clip > **Extract audio** (Extract audio; n/s) | **done**: a clip with sound > **Extract audio** puts its sound on a lane under the video at the same place and length (trim and speed kept, its sound fades move with it), mutes the clip and selects the new sound; it moves, trims, splits, changes volume and fades and deletes by itself; one undo puts it all back; the agent can do it too (`extract_audio`); the export plays it from an audio-only copy of the clip's file, so it never sounds twice | `OPS` (`extractAudio`, `sounds`, `soundRows`), `UI/EditorScreen.kt` (tool), `UI/Timeline.kt` (`drawSound`), `SRV/Services.kt` (`ExportService`, audio copy), `SRV/backend/OpenChatCutBackend.kt` (`audioLayers`), `SRV/TimelineMcp.kt` | `CC-EDIT-09` |
 | Replace clip | Not found on any editor help page (unconfirmed) | **partial** (the operation exists for server tools only; no picker) | `OPS:331`, `:425`; not wired in `UI/EditorScreen.kt` | `CC-EDIT-10` |
-| Duplicate / delete | Standard toolbar (C: "trim, split, merge, arrange"; n/s) | **done** | `UI/EditorScreen.kt:288-289` | `CC-EDIT-11` |
+| Duplicate / delete | Standard toolbar (C: "trim, split, merge, arrange"; n/s) | **done**, on a clip both show without swiping the toolbar | `UI/EditorScreen.kt:288-289` | `CC-EDIT-11` |
 | Undo / redo | Not documented on the pages read (unconfirmed) | **done**, drags merge into one step | `UI/EditorScreen.kt:206-207`, `shared/.../model/History.kt` | `CC-EDIT-12` |
 
 ## 2. Canvas
