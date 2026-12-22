@@ -246,6 +246,96 @@ class EndToEndTest {
         assertEquals(expectedUs / 1e6, duration, 0.1)
     }
 
+    /** Every frame of [f] scaled down to [w]×[h] rgb24, in order. */
+    private fun allFrames(f: Path, w: Int, h: Int): List<ByteArray> {
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-i", f.toString(), "-fps_mode", "passthrough", "-vf", "scale=$w:$h:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-").start()
+        val b = p.inputStream.readBytes(); p.waitFor(60, TimeUnit.SECONDS)
+        return (0 until b.size / (w * h * 3)).map { b.copyOfRange(it * w * h * 3, (it + 1) * w * h * 3) }
+    }
+
+    private fun ByteArray.rgb(x: Int, y: Int, w: Int) = (0..2).map { this[(y * w + x) * 3 + it].toInt() and 0xFF }
+
+    /**
+     * Two clips of one colour each, one zoomed and one cropped, dissolve: in every frame of the window the corners hold
+     * the same blend as the middle (never black), going evenly from one colour to the other, and the length stays.
+     */
+    @Test fun CC_OVER_10_zoomedAndCroppedClipsDissolveIntoEachOtherEdgeToEdge() = withBackend {
+        val red = upload(halves(work, "fade-red.mp4", "0xC03030", "0xC03030", 3, "1080x1440"))
+        val blue = upload(halves(work, "fade-blue.mp4", "0x3030C0", "0x3030C0", 3))
+        var p = Project(id = "e2efade${System.currentTimeMillis()}", name = "Dissolve", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(red, blue))
+        val (a, b) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, a, 500_000, 1_500_000); p = TimelineOps.trimClip(p, b, 1_000_000, 2_000_000)
+        p = TimelineOps.setTransform(p, a) { it.copy(scale = 1.3) }
+        p = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip && it.id == b) it.copy(crop = Crop(0.1, 0.1, 0.6, 0.9)) else it }) })
+        p = TimelineOps.setTransition(p, a, TransitionKind.Crossfade, 400_000)
+        p = api.save(p)
+        val out = export(p, "dissolve")
+        val seconds = Regex("duration=([0-9.]+)").find(probe(out))!!.groupValues[1].toDouble()
+        assertEquals(TimelineOps.totalDurationUs(p) / 1e6, seconds, 0.05)
+
+        val (w, h) = 18 to 32
+        val frames = allFrames(out, w, h)
+        assertEquals(60, frames.size)
+        val before = frames[20].rgb(w / 2, h / 2, w); val after = frames[40].rgb(w / 2, h / 2, w)
+        println("dissolve reds in the middle: ${frames.subList(22, 38).map { it.rgb(w / 2, h / 2, w)[0] }}, top left: ${frames.subList(22, 38).map { it.rgb(0, 0, w)[0] }}")
+        frames.forEachIndexed { i, f ->
+            val mix = ((i - 24 + 0.5) / 12).coerceIn(0.0, 1.0)
+            for ((x, y) in listOf(w / 2 to h / 2, 0 to 0, w - 1 to 0, 0 to h - 1, w - 1 to h - 1)) {
+                val want = (0..2).map { c -> before[c] + (after[c] - before[c]) * mix }
+                val got = f.rgb(x, y, w)
+                assertTrue((0..2).all { abs(got[it] - want[it]) <= 12 }, "frame $i at $x,$y: $got, expected $want")
+            }
+        }
+    }
+
+    /** Short 3:4 clips in a 9:16 video, each zoomed its own way, all dissolving: the picture always fills the frame. */
+    @Test fun CC_OVER_10_shortZoomedClipsDissolveOneAfterTheOther() = withBackend {
+        val sources = listOf("testsrc2=s=1080x1440:r=30:d=2", "mandelbrot=s=1080x1440:r=30:start_scale=0.6:end_scale=0.05:end_pts=60",
+            "gradients=s=1080x1440:r=30:d=2:c0=0xE0A458:c1=0x3A6EA5:c2=0x6BBF59:n=3:speed=0.05", "smptehdbars=s=1080x1440:r=30:d=2")
+        val refs = sources.mapIndexed { i, s ->
+            val f = work.resolve("short-$i.mp4")
+            // Lifted off black, so that black in the export can only be a missing picture.
+            ffmpeg("-f", "lavfi", "-i", s, "-f", "lavfi", "-i", "sine=frequency=${300 + 150 * i}:duration=2", "-t", "2",
+                "-vf", "colorlevels=romin=0.25:gomin=0.25:bomin=0.25", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", f.toString())
+            upload(f)
+        }
+        var p = Project(id = "e2eshort${System.currentTimeMillis()}", name = "Short dissolves", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, refs)
+        TimelineOps.clips(p).forEachIndexed { i, c ->
+            p = TimelineOps.trimClip(p, c.id, 680_000, 1_320_000)
+            p = TimelineOps.setTransform(p, c.id) { it.copy(scale = 1.1 + 0.15 * i) }
+        }
+        p = TimelineOps.setKeyframes(p, TimelineOps.clips(p)[1].id, AnimatedProperty.Scale, listOf(Keyframe(0, 1.0, Easing.EaseInOut), Keyframe(640_000, 1.6, Easing.Linear)))
+        TimelineOps.clips(p).dropLast(1).forEach { p = TimelineOps.setTransition(p, it.id, TransitionKind.Crossfade, 300_000) }
+        p = api.save(p)
+        val out = export(p, "short-dissolves")
+        probe(out)
+        val (w, h) = 36 to 64
+        val frames = allFrames(out, w, h)
+        assertEquals(TimelineOps.totalDurationUs(p) * 30 / 1e6, frames.size.toDouble(), 1.0)
+        val darkest = frames.map { f -> (0 until w * h).minOf { i -> f.rgb(i % w, i / w, w).max() } }
+        println("darkest spot of each frame: $darkest")
+        assertTrue(darkest.min() > 40, "black shows: $darkest")
+    }
+
+    /** Above the main track the blurred canvas is a copy of the clip: it must look like OpenChatCut's own, and never go black. */
+    @Test fun CC_OVER_10_blurredCanvasesDissolveAndLookTheSameOnBothTracks() = withBackend {
+        val refs = listOf("0xC08040" to "0x40A0C0", "0x50B060" to "0xB05090").mapIndexed { i, (l, r) -> upload(halves(work, "canvas-$i.mp4", l, r, 3, "1280x720")) }
+        var cut = Project(id = "e2ecanvas${System.currentTimeMillis()}", name = "Canvases", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        cut = TimelineOps.addMedia(cut, refs)
+        TimelineOps.clips(cut).forEach { cut = TimelineOps.trimClip(cut, it.id, 1_000_000, 2_000_000) }
+        cut = cut.copy(tracks = cut.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip) it.copy(blurFill = 50) else it }) })
+        val fade = TimelineOps.setTransition(cut.copy(id = cut.id + "f"), TimelineOps.clips(cut)[0].id, TransitionKind.Crossfade, 400_000)
+        val (w, h) = 18 to 32
+        val plain = allFrames(export(api.save(cut), "canvas-cut"), w, h); val mixed = allFrames(export(api.save(fade), "canvas-dissolve"), w, h)
+        assertEquals(plain.size, mixed.size)
+        fun worst(i: Int) = (0 until w * h * 3).maxOf { abs((plain[i][it].toInt() and 0xFF) - (mixed[i][it].toInt() and 0xFF)) }
+        println("canvas, biggest difference from OpenChatCut's own: first clip ${worst(12)}, second clip ${worst(48)}; second clip column ${(0 until h step 3).map { plain[48].rgb(3, it, w) to mixed[48].rgb(3, it, w) }}")
+        assertTrue(worst(12) <= 6 && worst(48) <= 12, "the canvas changes look: ${worst(12)}, ${worst(48)}")
+        for (i in 24 until 36) for (y in 0 until h) for (x in 0 until w) assertTrue(mixed[i].rgb(x, y, w).max() > 40, "black at $x,$y in frame $i")
+    }
+
     @Test fun CC_EXPORT_03_portrait4KPreservesSinglePixelDetail() = withBackend {
         val format = AspectFormat.Portrait
         val preset = ExportPreset.FourK.request

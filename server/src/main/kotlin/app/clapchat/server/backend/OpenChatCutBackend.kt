@@ -146,8 +146,10 @@ class OpenChatCutBackend(
                     val (width, height) = p.format.size(request.canvasShortSide)
                     put("action", "update"); put("width", width); put("height", height); put("fit", "contain")
                 })
-                val tracks = ensureTracks(client, ::args, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
-                buildTimeline(client, ::args, request, occAssets, tracks, fps, warnings)
+                val map = p.format.size(request.canvasShortSide).let { (width, height) -> OccMapping(width, height, fps) }
+                val crossfades = CrossfadePlan.of(p, map, fps) { id -> occAssets.frames(id)?.let { it * fps / (occAssets.pool.fps ?: fps) } }
+                val tracks = ensureTracks(client, ::args, crossfades?.upperTracks ?: 0, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
+                buildTimeline(client, ::args, request, occAssets, tracks, map, crossfades, fps, warnings)
 
                 progress(RenderProgress(0.18, "Rendering"))
                 val path = export(client, ::args, request, progress)
@@ -262,31 +264,32 @@ class OpenChatCutBackend(
     }
 
     /**
-     * Video tracks bottom to top: the main one, one per overlay layer, the flashes (white over the whole video), the
+     * Video tracks bottom to top: the main one, the ones above it that crossfades need, one per overlay layer, the flashes (white over the whole video), the
      * text layers (each draws its own box), then the stickers on top.
      */
-    private data class Tracks(val video: String, val overlays: List<String>, val flash: List<String>, val text: List<String>, val stickers: List<String>, val audio: List<String>)
+    private data class Tracks(val video: List<String>, val overlays: List<String>, val flash: List<String>, val text: List<String>, val stickers: List<String>, val audio: List<String>)
 
     private suspend fun ensureTracks(
         client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
-        overlayLayers: Int, flashLayers: Int, textLayers: Int, stickerLayers: Int, audioLayers: Int,
+        crossfadeLayers: Int, overlayLayers: Int, flashLayers: Int, textLayers: Int, stickerLayers: Int, audioLayers: Int,
     ): Tracks {
         suspend fun list() = client.call("edit_track", args { put("action", "list") })["result"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
         var tracks = list()
         repeat(max(0, max(1, audioLayers) - tracks.count { it["trackType"].str() == "audio" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"audio"}""") })
         }
-        repeat(max(0, 1 + overlayLayers + flashLayers + textLayers + stickerLayers - tracks.count { it["trackType"].str() == "video" })) {
+        repeat(max(0, 1 + crossfadeLayers + overlayLayers + flashLayers + textLayers + stickerLayers - tracks.count { it["trackType"].str() == "video" })) {
             client.call("edit_track", args { put("action", "create"); put("json", """{"trackType":"video"}""") })
         }
         tracks = list()
         val videos = tracks.filter { it["trackType"].str() == "video" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
         val audio = tracks.filter { it["trackType"].str() == "audio" }.sortedBy { it["order"]?.jsonPrimitive?.intOrNull ?: 0 }.map { it["id"].str()!! }
-        val flashBase = 1 + overlayLayers
+        val overlayBase = 1 + crossfadeLayers
+        val flashBase = overlayBase + overlayLayers
         val textBase = flashBase + flashLayers
         val stickerBase = textBase + textLayers
         return Tracks(
-            video = videos.first(), overlays = videos.subList(1, flashBase),
+            video = videos.subList(0, overlayBase), overlays = videos.subList(overlayBase, flashBase),
             flash = List(flashLayers) { videos[flashBase + it] },
             text = List(textLayers) { videos[textBase + it] },
             stickers = List(stickerLayers) { videos[stickerBase + it] },
@@ -346,28 +349,37 @@ class OpenChatCutBackend(
         request: RenderRequest,
         occAssets: OccAssets,
         tracks: Tracks,
+        map: OccMapping,
+        crossfades: CrossfadePlan?,
         fps: Int,
         warnings: MutableList<String>,
     ) {
         val p = request.project
         if (TimelineOps.clips(p).isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
-        val (w, h) = p.format.size(request.canvasShortSide)
-        val map = OccMapping(w, h, fps)
         fun frames(us: Long) = map.frames(us)
         fun source(assetId: String) = request.assets.getValue(assetId).asset.let { OccMapping.Source(it.width, it.height) }
         // Where an effect starts or ends inside a clip, the clip goes in as two pieces, so the effect covers only its own.
-        val pieces = VideoFxLook.pieces(p)
+        val pieces = crossfades?.items?.map { it.piece } ?: VideoFxLook.pieces(p)
         val clips = pieces.map { it.clip }
+        crossfades?.lost?.takeIf { it > 0 }?.let {
+            warnings += "$it crossfade(s) became a cut: neither clip has any footage left beyond the cut. Trim one of them a little to make room."
+        }
 
         // Clips are appended one after another; speed then retimes them and OpenChatCut ripples the rest.
         val adds = buildJsonArray {
-            for (c in clips) {
+            clips.forEachIndexed { i, c ->
                 val a = request.assets.getValue(c.assetId).asset
+                val length = crossfades?.items?.get(i)?.frames
                 add(buildJsonObject {
                     put("type", if (a.kind == MediaKind.Image) "image" else "video")
                     put("assetId", occAssets.id(c.assetId))
-                    put("track", tracks.video)
-                    if (a.kind == MediaKind.Image) put("durationInFrames", frames(c.durationUs).coerceAtLeast(1))
+                    put("track", tracks.video[crossfades?.items?.get(i)?.layer ?: 0])
+                    if (a.kind == MediaKind.Image) put("durationInFrames", length ?: frames(c.durationUs).coerceAtLeast(1))
+                    // Never longer than planned, so that every clip still has its place ahead of it when it is moved there.
+                    else if (length != null) frames(c.sourceInUs).let { from ->
+                        val to = from + (length * c.speed).toInt().coerceAtLeast(1)
+                        sourceWindow(this, from * 1_000_000L / fps, to * 1_000_000L / fps, occAssets.frames(c.assetId), occAssets.pool.fps ?: fps)
+                    }
                     else sourceWindow(this, c.sourceInUs, c.sourceOutUs, occAssets.frames(c.assetId), occAssets.pool.fps ?: fps)
                 })
             }
@@ -377,21 +389,36 @@ class OpenChatCutBackend(
             ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place the clips")
         val itemOf = clips.map { it.id }.zip(placed).toMap()
 
+        // In a call of its own: OpenChatCut stretches the keyframes an item already has when its speed changes, and ours
+        // are at the times of the finished clip.
+        val speeds = buildJsonArray {
+            clips.filter { it.speed != 1.0 && request.assets.getValue(it.assetId).asset.kind == MediaKind.Video }.forEach { c ->
+                add(buildJsonObject { put("type", "video"); put("itemId", itemOf.getValue(c.id)); put("speed", c.speed) })
+            }
+        }
+        if (speeds.isNotEmpty()) client.call("edit_item", args { put("updates", speeds) })
+
         val looks = mutableListOf<Pair<String, String>>()
         val updates = buildJsonArray {
-            pieces.forEach { piece ->
+            // Last first: appended end to end, every clip of a crossfade moves right, into room its follower has left.
+            (if (crossfades != null) pieces.indices.reversed() else pieces.indices).forEach { i ->
+                val piece = pieces[i]; val item = crossfades?.items?.get(i)
                 val c = piece.clip
                 val a = request.assets.getValue(c.assetId).asset
                 val isVideo = a.kind == MediaKind.Video
                 val volume = if (c.muted || !a.hasAudio) 0.0 else c.volume
                 add(buildJsonObject {
                     put("type", if (isVideo) "video" else "image"); put("itemId", itemOf.getValue(c.id))
-                    if (isVideo && c.speed != 1.0) put("speed", c.speed)
+                    if (item != null) { put("fromFrame", item.startFrame); put("durationInFrames", item.frames) }
                     if (isVideo && volume != 1.0) put("volume", volume)
+                    if (item?.backdrop == true) {
+                        map.backdrop(this, source(c.assetId), c.blurFill, c.keyframes, c.effects)
+                        return@buildJsonObject
+                    }
                     // On a blurred canvas the whole clip shows, as in the preview.
                     map.visual(this, c.transform, c.crop, VideoFxLook.pieceKeyframes(piece), source(c.assetId), c.durationUs, volume.takeIf { isVideo }, c.effects, contain = c.blurFill > 0)
                     map.colour(this, c.effects).forEach { looks += itemOf.getValue(c.id) to it }
-                    if (c.blurFill > 0) { put("backgroundFill", true); put("backgroundFillStrength", c.blurFill) }
+                    if (c.blurFill > 0 && (item?.layer ?: 0) == 0) { put("backgroundFill", true); put("backgroundFillStrength", c.blurFill) }
                 })
             }
         }
@@ -461,7 +488,7 @@ class OpenChatCutBackend(
         // A sound taken out of a clip, or a mono one, plays from the stereo audio copy the export made of it.
         fun audioAsset(a: AudioItem) = RenderRequest.audioKey(a.assetId).takeIf { it in request.assets } ?: a.assetId
         val overlays = buildJsonArray {
-            clips.zipWithNext().forEach { (out, inc) -> transitionAdd(out, itemOf.getValue(out.id), itemOf.getValue(inc.id), ::frames)?.let { add(it) } }
+            clips.filterIndexed { i, _ -> crossfades?.items?.get(i)?.backdrop != true }.zipWithNext().forEach { (out, inc) -> transitionAdd(out, itemOf.getValue(out.id), itemOf.getValue(inc.id), ::frames)?.let { add(it) } }
             texts.forEach { t ->
                 add(buildJsonObject {
                     put("type", "text"); put("text", if (t.style.uppercase) t.text.uppercase() else t.text); put("track", tracks.text[layerOf.getValue(t.id)])
@@ -534,7 +561,14 @@ class OpenChatCutBackend(
             if (follow.isNotEmpty()) client.call("edit_item", args { put("updates", follow) })
         }
 
-        verifyLayout(client, args, clips, itemOf, ::frames, warnings)
+        var end = 0L
+        val expected = clips.mapIndexed { i, c ->
+            val item = crossfades?.items?.get(i)
+            val start = end
+            end += c.durationUs
+            Triple(itemOf.getValue(c.id), item?.startFrame ?: frames(start), item?.frames ?: frames(c.durationUs))
+        }
+        verifyLayout(client, args, expected, warnings)
     }
 
     /**
@@ -577,23 +611,19 @@ class OpenChatCutBackend(
     private suspend fun verifyLayout(
         client: McpClient,
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
-        clips: List<Clip>,
-        itemOf: Map<String, String>,
-        frames: (Long) -> Int,
+        expected: List<Triple<String, Int, Int>>,
         warnings: MutableList<String>,
     ) {
         val items = client.call("read_timeline", args { })["items"]?.jsonArray?.associateBy { it.jsonObject["id"].str() } ?: return
-        var t = 0L
-        for (c in clips) {
-            val item = items[itemOf[c.id]]?.jsonObject ?: continue
+        for ((id, from, frames) in expected) {
+            val item = items[id]?.jsonObject ?: continue
             val start = item["startFrame"]?.jsonPrimitive?.intOrNull ?: continue
             val len = item["durationInFrames"]?.jsonPrimitive?.intOrNull ?: continue
-            if (kotlin.math.abs(start - frames(t)) > 1 || kotlin.math.abs(len - frames(c.durationUs)) > 1) {
-                warnings += "OpenChatCut placed a clip at frame $start (expected ${frames(t)}); timing may differ slightly."
-                log.warn("Layout mismatch for clip {}: start {} len {} expected {} {}", c.id, start, len, frames(t), frames(c.durationUs))
+            if (kotlin.math.abs(start - from) > 1 || kotlin.math.abs(len - frames) > 1) {
+                warnings += "OpenChatCut placed a clip at frame $start (expected $from); timing may differ slightly."
+                log.warn("Layout mismatch for item {}: start {} len {} expected {} {}", id, start, len, from, frames)
                 return
             }
-            t += c.durationUs
         }
     }
 
@@ -719,9 +749,11 @@ class OpenChatCutBackend(
             "create_project", "target_project", "begin_edit_session", "review_edit_session", "discard_edit_session",
             "import_assets", "clear_timeline", "set_aspect_ratio", "edit_track", "edit_item", "read_timeline", "export_video",
         )
-        /** Our transition kinds mapped to OpenChatCut library transitions. */
+        /**
+         * Our transition kinds mapped to OpenChatCut library transitions. A crossfade is not one: see [CrossfadePlan].
+         * These two still draw both clips fitted to the canvas, without their crop, zoom and keyframes.
+         */
         val TRANSITIONS = mapOf(
-            TransitionKind.Crossfade to "builtin:tr-cross-dissolve",
             TransitionKind.Slide to "builtin:tr-whip-pan",
             TransitionKind.Zoom to "builtin:tr-anticipation-zoom",
         )

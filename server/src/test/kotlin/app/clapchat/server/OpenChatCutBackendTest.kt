@@ -7,12 +7,16 @@ import app.clapchat.server.backend.RenderRequest
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.ExportPreset
+import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Clip
+import app.clapchat.shared.model.Easing
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.StickerMotion
+import app.clapchat.shared.model.TransitionKind
 import app.clapchat.shared.model.VideoFx
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -208,7 +212,7 @@ class OpenChatCutBackendTest {
         val sped = fake.updates.single { it["type"]?.jsonPrimitive?.contentOrNull == "audio" && it["speed"] != null }
         assertEquals(2.0, sped["speed"]!!.jsonPrimitive.doubleOrNull)
         assertEquals(0.5, sped["volume"]!!.jsonPrimitive.doubleOrNull)
-        val mutedClip = fake.updates.filter { it["type"]?.jsonPrimitive?.contentOrNull == "video" }[1]
+        val mutedClip = fake.updates.last { it["type"]?.jsonPrimitive?.contentOrNull == "video" }
         assertEquals(0.0, mutedClip["volume"]!!.jsonPrimitive.doubleOrNull, "the clip itself is silent: its sound plays once")
     }
 
@@ -232,6 +236,172 @@ class OpenChatCutBackendTest {
         assertEquals(curve.map { (at, _) -> (at * p.fps / 1_000_000.0).roundToInt() }, keys.map { it["frame"]!!.jsonPrimitive.int }, "the same points as the preview's curve")
         assertEquals(curve.map { it.second }, keys.map { it["value"]!!.jsonPrimitive.double })
         assertTrue(fake.updates.none { it["type"]?.jsonPrimitive?.contentOrNull == "audio" && it["keyframes"] != null && it !== music }, "the voice itself is not ducked")
+    }
+
+    /** A clip of the crossfade tests as OpenChatCut was told to place it. */
+    private class PlacedClip(val add: JsonObject, val update: JsonObject) {
+        val track = add["track"]!!.jsonPrimitive.content
+        val from = update["fromFrame"]!!.jsonPrimitive.int
+        val frames = update["durationInFrames"]!!.jsonPrimitive.int
+        val sourceFrame = ((add["sourceStartSeconds"]?.jsonPrimitive?.double ?: 0.0) * 30).roundToInt()
+        fun keys(name: String): Map<Int, Double> = update["keyframes"]?.jsonObject?.get(name)?.jsonArray.orEmpty()
+            .associate { it.jsonObject["frame"]!!.jsonPrimitive.int to it.jsonObject["value"]!!.jsonPrimitive.double }
+
+        /** The value at timeline [frame], or null when the clip is not there or has no such keyframes. */
+        fun at(name: String, frame: Int): Double? {
+            val k = keys(name).toSortedMap(); val local = frame - from
+            if (local !in 0 until frames || k.isEmpty()) return null
+            val a = k.entries.lastOrNull { it.key <= local } ?: return k.values.first()
+            val b = k.entries.firstOrNull { it.key > local } ?: return a.value
+            return a.value + (b.value - a.value) * (local - a.key) / (b.key - a.key)
+        }
+    }
+
+    /** The main clips after an export, in timeline order; the update with a place in it is the last word on each. */
+    private fun placedClips(): List<PlacedClip> {
+        val adds = fake.adds.withIndex().filter { (_, a) -> a["type"]?.jsonPrimitive?.contentOrNull in listOf("video", "image") }
+        return adds.map { (i, a) -> PlacedClip(a, fake.updates.last { it["itemId"]!!.jsonPrimitive.content == "item-${i + 1}" && it["fromFrame"] != null }) }
+    }
+
+    /** No crossfade reaches OpenChatCut as its own transition, and on each track the clips never overlap. */
+    private fun assertSound(clips: List<PlacedClip>) {
+        assertTrue(fake.adds.none { it["type"]?.jsonPrimitive?.contentOrNull == "transition" }, "OpenChatCut's dissolve forgets crop and zoom")
+        clips.groupBy { it.track }.forEach { (t, l) ->
+            l.sortedBy { it.from }.zipWithNext { a, b -> assertTrue(a.from + a.frames <= b.from, "$t: ${a.from}+${a.frames} runs into ${b.from}") }
+        }
+    }
+
+    @Test fun CC_OVER_10_aCrossfadeIsTwoWholeClipsOverEachOtherWithTheirOwnCropZoomAndSound() = runBlocking {
+        val a = phoneClip("cf1"); val b = phoneClip("cf2")
+        var p = project(a, b)
+        val (c1, c2) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, c1, 0, 1_000_000)
+        p = TimelineOps.trimClip(p, c2, 1_000_000, 2_000_000)
+        p = TimelineOps.setTransform(p, c1) { it.copy(scale = 1.5) }
+        p = TimelineOps.setKeyframe(p, c2, AnimatedProperty.Scale, 0, 1.2, Easing.Linear)
+        p = TimelineOps.setKeyframe(p, c2, AnimatedProperty.Scale, 500_000, 2.0, Easing.Linear)
+        p = TimelineOps.setTransition(p, c1, TransitionKind.Crossfade, 400_000)
+        backend.render(request(p, a, b)) { }
+
+        val clips = placedClips()
+        assertSound(clips)
+        val (out, inc) = clips
+        // 12 frames around the cut at 30: each clip is one item that plays through the window.
+        assertEquals(listOf(0 to 36, 24 to 36), clips.map { it.from to it.frames })
+        assertEquals(listOf(0, 24), clips.map { it.sourceFrame }, "the incoming clip starts on the footage before its cut")
+        assertEquals(2, clips.map { it.track }.toSet().size)
+        assertEquals(1.5, out.update["transform"]!!.jsonObject["scale"]!!.jsonPrimitive.double)
+        assertEquals(1.2, inc.at("scale", 30)!!, 1e-6); assertEquals(2.0, inc.at("scale", 45)!!, 1e-6)
+        assertTrue(out.keys("opacity").isEmpty(), "the clip below stays opaque: two half-seen clips would let the black through")
+        assertEquals(0.5, (inc.at("opacity", 29)!! + inc.at("opacity", 30)!!) / 2, 0.002)
+        assertTrue(inc.at("opacity", 24)!! < 0.05 && inc.at("opacity", 35)!! > 0.95 && inc.at("opacity", 36) == 1.0)
+        // One sound at a time, changing over at the cut.
+        for (f in 0 until 60) assertEquals(1.0, (out.at("volume", f) ?: 0.0) + (inc.at("volume", f) ?: 0.0), 1e-6, "sound at frame $f")
+        assertEquals(1.0, out.at("volume", 29)); assertEquals(1.0, inc.at("volume", 30))
+    }
+
+    @Test fun CC_OVER_10_twentyTwoShortClipsDissolveInARowWithoutDriftOrGap() = runBlocking {
+        val a = phoneClip("s22")
+        var p = project(*Array(22) { a })
+        TimelineOps.clips(p).forEach { p = TimelineOps.trimClip(p, it.id, 680_000, 1_320_000) }
+        TimelineOps.clips(p).dropLast(1).forEach { p = TimelineOps.setTransition(p, it.id, TransitionKind.Crossfade, 400_000) }
+        backend.render(request(p, a)) { }
+        val clips = placedClips()
+        assertSound(clips)
+        assertEquals(22, clips.size)
+        assertEquals((TimelineOps.totalDurationUs(p) * 30 / 1e6).roundToInt(), clips.maxOf { it.from + it.frames }, "the video keeps its length")
+        for (f in 0 until clips.maxOf { it.from + it.frames }) {
+            val here = clips.filter { f in it.from until it.from + it.frames }
+            assertTrue(here.size in 1..2, "frame $f shows ${here.size} clips")
+            assertTrue(here.any { (it.at("opacity", f) ?: 1.0) == 1.0 }, "frame $f has nothing solid under the mix")
+            assertEquals(1.0, here.sumOf { it.at("volume", f) ?: 1.0 }, 1e-6, "sound at frame $f")
+        }
+    }
+
+    @Test fun CC_OVER_10_aCrossfadeMovesToTheSideThatHasFootage() = runBlocking {
+        val a = phoneClip("r1"); val b = phoneClip("r2")
+        // The first clip ends with its file; the second has a second to spare before its start.
+        var p = project(a, b)
+        val (c1, c2) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, c1, 1_000_000, 2_000_000); p = TimelineOps.trimClip(p, c2, 1_000_000, 2_000_000)
+        p = TimelineOps.setTransition(p, c1, TransitionKind.Crossfade, 400_000)
+        backend.render(request(p, a, b)) { }
+        val clips = placedClips()
+        assertSound(clips)
+        assertEquals(listOf(0 to 30, 18 to 42), clips.map { it.from to it.frames }, "the whole window is before the cut")
+        assertEquals(18, clips[1].sourceFrame)
+    }
+
+    @Test fun CC_OVER_10_withNoFootageOnEitherSideTheCrossfadeIsACutAndTheExportSaysSo() = runBlocking {
+        val a = phoneClip("n1"); val b = phoneClip("n2")
+        var p = TimelineOps.fitToMedia(project(a, b), mapOf("n1" to 2_000_000L, "n2" to 2_000_000L))
+        p = TimelineOps.setTransition(p, TimelineOps.clips(p)[0].id, TransitionKind.Crossfade, 400_000)
+        val result = backend.render(request(p, a, b)) { }
+        assertEquals(listOf(0 to 60, 60 to 60), placedClips().map { it.from to it.frames })
+        assertContains(result.warnings.single(), "became a cut")
+    }
+
+    @Test fun CC_OVER_10_blurredCanvasesDissolveToo() = runBlocking {
+        val a = phoneClip("b1"); val b = phoneClip("b2")
+        var p = project(a, b)
+        val (c1, c2) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, c1, 0, 1_000_000); p = TimelineOps.trimClip(p, c2, 1_000_000, 2_000_000)
+        p = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip) it.copy(blurFill = 50) else it }) })
+        p = TimelineOps.setTransition(p, c1, TransitionKind.Crossfade, 400_000)
+        backend.render(request(p, a, b)) { }
+        val clips = placedClips()
+        assertSound(clips)
+        // The clip above the main track cannot have OpenChatCut's canvas: a blurred copy of it goes just under it.
+        assertEquals(listOf(true, false, false), clips.map { it.update["backgroundFill"] != null })
+        val (canvas, picture) = clips.drop(1)
+        assertTrue(canvas.track < picture.track)
+        assertEquals(canvas.from to canvas.keys("opacity"), picture.from to picture.keys("opacity"))
+        assertTrue(canvas.update["filters"]!!.jsonObject["blur"]!!.jsonPrimitive.double > 10)
+        assertEquals(0.0, canvas.update["volume"]!!.jsonPrimitive.double)
+    }
+
+    @Test fun CC_OVER_10_aSlideNextToACrossfadeJoinsTheClipsThemselvesOnOneTrack() = runBlocking {
+        val a = phoneClip("w1")
+        var p = project(a, a, a)
+        val ids = TimelineOps.clips(p).map { it.id }
+        ids.forEach { p = TimelineOps.trimClip(p, it, 500_000, 1_500_000) }
+        p = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip) it.copy(blurFill = 50) else it }) })
+        p = TimelineOps.setTransition(p, ids[0], TransitionKind.Crossfade, 400_000)
+        p = TimelineOps.setTransition(p, ids[1], TransitionKind.Slide, 400_000)
+        backend.render(request(p, a)) { }
+        val clips = placedClips()
+        val slide = fake.adds.single { it["type"]?.jsonPrimitive?.contentOrNull == "transition" }
+        val (out, inc) = listOf("outgoingItemId", "incomingItemId").map { k -> clips.single { it.update["itemId"] == slide[k] } }
+        assertEquals(out.track, inc.track)
+        assertEquals(out.from + out.frames, inc.from)
+        assertTrue(listOf(out, inc).all { it.keys("scale").isEmpty() && it.update["volume"]?.jsonPrimitive?.double != 0.0 }, "not the blurred copies")
+    }
+
+    @Test fun CC_OVER_10_theClipThatHidesTheOtherLiesAboveIt() = runBlocking {
+        val a = phoneClip("z1"); val b = phoneClip("z2")
+        var p = project(a, b)
+        val (c1, c2) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, c1, 0, 1_000_000); p = TimelineOps.trimClip(p, c2, 1_000_000, 2_000_000)
+        // The second clip leaves black around it: faded in on top, the first would stay around it and then vanish.
+        p = TimelineOps.setTransform(p, c2) { it.copy(scale = 0.5) }
+        p = TimelineOps.setTransition(p, c1, TransitionKind.Crossfade, 400_000)
+        backend.render(request(p, a, b)) { }
+        val (out, inc) = placedClips()
+        assertTrue(out.track > inc.track)
+        assertTrue(inc.keys("opacity").isEmpty())
+        assertTrue(out.at("opacity", 23) == 1.0 && out.at("opacity", 24)!! > 0.95 && out.at("opacity", 35)!! < 0.05)
+    }
+
+    @Test fun CC_EDIT_04_aFasterClipGetsItsSpeedBeforeItsKeyframes() = runBlocking {
+        val a = phoneClip("k1")
+        var p = project(a)
+        val c = TimelineOps.clips(p).single().id
+        p = TimelineOps.setSpeed(p, c, 2.0)
+        p = TimelineOps.setKeyframe(p, c, AnimatedProperty.Scale, 0, 1.0); p = TimelineOps.setKeyframe(p, c, AnimatedProperty.Scale, 900_000, 2.0)
+        backend.render(request(p, a)) { }
+        // Sent together, OpenChatCut squeezes the keyframes by the speed as well.
+        assertEquals(listOf(true, false), fake.updates.map { it["speed"] != null })
+        assertEquals(listOf(false, true), fake.updates.map { it["keyframes"] != null })
     }
 
     @Test fun clipWhoseSoundOutlastsThePictureExports() = runBlocking {

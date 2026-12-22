@@ -77,6 +77,9 @@ interface Platform {
     suspend fun localThumbnail(uri: String): ImageBitmap?
     suspend fun decodeImage(bytes: ByteArray): ImageBitmap?
 
+    /** The picture [source] shows at [atUs], no larger than a proxy's; null where this phone cannot read one. */
+    suspend fun frame(source: MediaSource, atUs: Long): ImageBitmap? = null
+
     /** The video player for previews. */
     fun createPlayer(): PreviewPlayer
 

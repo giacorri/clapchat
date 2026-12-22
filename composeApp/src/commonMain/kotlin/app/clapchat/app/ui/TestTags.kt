@@ -4,6 +4,8 @@ package app.clapchat.app.ui
 object TestTags {
     const val TIMELINE = "timeline"
     const val PREVIEW = "preview"
+    /** The other clip of a crossfade, mixed over the one that plays. */
+    const val CROSSFADE = "crossfade"
     const val TOOLS = "tools"
     const val PANEL = "panel"
     const val AGENT_CHIP = "agent-chip"

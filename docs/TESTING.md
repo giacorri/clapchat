@@ -105,6 +105,9 @@ unless `CLAPCHAT_E2E=1`.
 - `CC_OVER_02_CC_OVER_06_stickersAndEffectsRenderWhereThePreviewShowsThem`: a sticker's pop measured by its width
   in the frame, a flash by its brightness over time, and the shake by where a bar lands, each against the shared
   model's own numbers.
+- `CC_OVER_10_…`: crossfades. Two plain colours, one zoomed and one cropped: the middle and all four corners of every
+  frame follow the same even mix, and the length stays. Four 0.64 s clips in a row: no black anywhere. Blurred
+  backgrounds: the copy used above the main track looks like OpenChatCut's own.
 - `CC_AI_02_aCutOutPersonExportsOverTheClipBelow`: a portrait cut out with nothing behind it (Remove background, run
   by the server's own job) as an overlay over a magenta clip; in the exported frame the magenta must show around the
   head, where an opaque overlay would cover it. Needs the Python helper (`CLAPCHAT_PYTHON`).

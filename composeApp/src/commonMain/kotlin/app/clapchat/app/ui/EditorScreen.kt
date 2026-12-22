@@ -183,17 +183,21 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
 
     // Preview sources: the server's proxy when ready, the phone's own file until then.
     val assetStates = assets.mapValues { it.value.state }
-    LaunchedEffect(shown, assetStates) {
-        val local = app.localMedia()
-        player.setTimeline(shown) { id ->
-            val ready = assetStates[id] == AssetState.Ready
-            val kind = TimelineOps.asset(shown, id)?.kind
-            when {
-                ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = kind == MediaKind.Image, keyframeEveryUs = Limits.PROXY_KEYFRAME_US)
-                local[id] != null -> MediaSource(local[id]!!, isImage = kind == MediaKind.Image)
-                else -> null
-            }
+    fun source(id: String): MediaSource? {
+        val local = app.localMedia()[id]
+        val image = TimelineOps.asset(shown, id)?.kind == MediaKind.Image
+        return when {
+            assetStates[id] == AssetState.Ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = image, keyframeEveryUs = Limits.PROXY_KEYFRAME_US)
+            local != null -> MediaSource(local, isImage = image)
+            else -> null
         }
+    }
+    val cutStills = remember { CutStills() }
+    LaunchedEffect(shown, assetStates) {
+        cutStills.keepAround(shown, { playhead }) { id, atUs -> source(id)?.let { app.platform.frame(it, atUs) } }
+    }
+    LaunchedEffect(shown, assetStates) {
+        player.setTimeline(shown, ::source)
         // The playhead moved to stay on the same picture after an agent's edit: the player follows it there.
         pendingSeek?.let { player.seekTo(it); pendingSeek = null }
     }
@@ -330,6 +334,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                         onTextTransform = { id, localUs, change -> model.editTransform(id, localUs, change) },
                         onSelectText = { id -> model.select(id) },
                         onEditText = { id -> model.select(id); open(Sheet.Text) },
+                        stills = cutStills,
                     )
                     if (TimelineOps.clips(shown).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
@@ -633,6 +638,7 @@ private fun pickMusic(app: AppModel, model: EditorModel) {
     app.platform.pickMedia(setOf(MediaKind.Audio)) { list -> list.firstOrNull()?.let { model.addMedia(listOf(it), null) } }
 }
 
+/** A crossfade is not here: the preview mixes the two pictures themselves ([CutStills]). */
 private fun transitionEffect(p: Project, at: Long): Fx {
     var t = 0L
     val clips = TimelineOps.clips(p)
@@ -645,10 +651,9 @@ private fun transitionEffect(p: Project, at: Long): Fx {
         if (abs(d) < half) {
             val k = 1f - abs(d).toFloat() / half // 0 at the edges of the window, 1 at the cut
             return when (tr.kind) {
-                TransitionKind.Crossfade -> Fx(alpha = 1f - 0.6f * k)
                 TransitionKind.Zoom -> Fx(scale = 1f + 0.25f * k)
                 TransitionKind.Slide -> Fx(shift = if (d < 0) -0.25f * k else 0.25f * k)
-                TransitionKind.Cut -> Fx()
+                TransitionKind.Crossfade, TransitionKind.Cut -> Fx()
             }
         }
     }

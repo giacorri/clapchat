@@ -104,21 +104,24 @@ object VideoFxLook {
      * fade only at the clip's own edges, the transition only on the clip's last piece, and the effects that cover it.
      */
     fun pieces(p: Project): List<Piece> {
+        var start = 0L
+        return pieces(p, TimelineOps.clips(p).map { c -> (c to start).also { start += c.durationUs } })
+    }
+
+    /** The same for [clips] that start where they are told, e.g. ones that overlap in a crossfade. */
+    fun pieces(p: Project, clips: List<Pair<Clip, Long>>): List<Piece> {
         val cuts = cuts(p)
         val fx = TimelineOps.fxItems(p)
-        var start = 0L
-        return TimelineOps.clips(p).flatMap { c ->
+        return clips.flatMap { (c, start) ->
             val end = start + c.durationUs
             val inside = cuts.filter { it - start >= MIN_PIECE_US && end - it >= MIN_PIECE_US }
             val bounds = listOf(start) + inside + listOf(end)
-            val out = bounds.zipWithNext().mapIndexed { k, (a, b) ->
+            bounds.zipWithNext().mapIndexed { k, (a, b) ->
                 val offset = a - start
                 val last = k == bounds.size - 2
                 val piece = if (bounds.size == 2) c else slice(c, offset, b - a, k, last)
                 Piece(piece, a, offset, fx.filter { it.startUs <= a && it.startUs + it.durationUs >= b })
             }
-            start = end
-            out
         }
     }
 
@@ -191,7 +194,9 @@ object VideoFxLook {
     /** The shader clock at timeline [atUs]: time since the start of the export piece under it. */
     fun timeUs(p: Project, atUs: Long): Long {
         val piece = pieces(p).lastOrNull { it.startUs <= atUs } ?: return atUs
-        return atUs - piece.startUs
+        // A clip that fades in starts, and with it its shader's clock, where its crossfade does.
+        val fadeIn = if (piece.offsetUs > 0) null else Crossfades.windows(p).firstOrNull { it.cutUs == piece.startUs }
+        return atUs - (fadeIn?.startUs ?: piece.startUs)
     }
 
     /** Scale factor of the main picture at timeline [atUs] from the zoom pulses playing there. */

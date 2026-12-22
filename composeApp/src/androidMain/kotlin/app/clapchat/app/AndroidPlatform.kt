@@ -281,6 +281,8 @@ class AndroidPlatform(
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
     }
 
+    override suspend fun frame(source: MediaSource, atUs: Long): ImageBitmap? = readFrame(context, source, atUs)
+
     override fun createPlayer(): PreviewPlayer = ExoPreviewPlayer(context).also { it.followLifecycle(activity.lifecycle) }
 
     override fun createListener(): Listener = AndroidListener(context)

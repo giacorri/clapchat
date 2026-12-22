@@ -55,13 +55,35 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
      */
     fun place(t: Transform, crop: Crop?, src: Source, contain: Boolean = false): Placement {
         if (src.width <= 0 || src.height <= 0) return Placement(pct(t.x), pct(t.y), t.scale, t.rotation, t.opacity)
-        val w = canvasW.toDouble(); val h = canvasH.toDouble()
+        val (w, h) = canvas
         val sw = src.width.toDouble(); val sh = src.height.toDouble()
-        val g = Geometry.place(w, h, sw, sh, t, crop, contain)
+        val g = geometry(t, crop, src, contain)
         return Placement((g.centerX / w - 0.5) * 100, (g.centerY / h - 0.5) * 100, g.scaleOverContained(w, h, sw, sh), g.rotation, g.opacity)
     }
 
+    val canvas: Pair<Double, Double> get() = canvasW.toDouble() to canvasH.toDouble()
+
+    /** Where [t] puts a source of known size, in canvas pixels. */
+    fun geometry(t: Transform, crop: Crop?, src: Source, contain: Boolean = false): Geometry.Placed =
+        Geometry.place(canvasW.toDouble(), canvasH.toDouble(), src.width.toDouble(), src.height.toDouble(), t, crop, contain)
+
     private fun pct(v: Double) = (v - 0.5) * 100
+
+    /**
+     * A clip as the blurred canvas behind itself, close to what OpenChatCut's `backgroundFill` of [strength] draws under
+     * clips on the main track (the only place it draws one). Its blur is measured before the scale, and stops at 30 px.
+     */
+    fun backdrop(out: JsonObjectBuilder, src: Source, strength: Int, opacity: List<KeyframeTrack>, effects: List<Effect>) {
+        val blur = min(canvasW, canvasH) * (0.005 + 0.0006 * strength)
+        val scale = 1 + 4 * blur / min(canvasW, canvasH)
+        val cover = place(Transform(), null, src).scale
+        visual(out, Transform(scale = scale), null, opacity, src, 0, null, emptyList())
+        val c = Looks.combined(effects).color
+        out.putJsonObject("filters") {
+            put("brightness", round(c.brightness * (0.85 - 0.0022 * strength))); put("contrast", round(c.contrast))
+            put("saturate", round(c.saturation * (1 - 0.0016 * strength))); put("blur", round(min(MAX_FILTER_BLUR, blur / cover)))
+        }
+    }
 
     /**
      * `transform` and `keyframes` for an item. Position, scale and rotation keyframes are sampled at
@@ -248,6 +270,7 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
         /** The canvas every look is tuned on; a larger one has its lengths in pixels scaled to match. */
         const val BASE_SHORT_SIDE = 1080
         private const val MAX_BLUR_PIXELS = 12.0
+        private const val MAX_FILTER_BLUR = 30.0
 
         /** A pass's parameters as `propertyOverrides`; a colour split in `<name>R/G/B` goes as one `[r, g, b]`. */
         fun shaderOverrides(out: JsonObjectBuilder, onBase: VideoFxLook.Pass, canvasShortSide: Int = BASE_SHORT_SIDE) {

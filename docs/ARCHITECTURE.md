@@ -104,6 +104,13 @@ How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixe
   pieces under them, a flash is a white solid with opacity keyframes and the pulse is sampled scale keyframes. The
   app's preview runs the same shader formulas (AGSL, `VideoFxPreview.android.kt`), so it shows what the export
   draws; an effect the export cannot reproduce exactly is not offered;
+- a crossfade is not one of OpenChatCut's transitions, which draw both clips fitted to the canvas without crop, zoom or
+  keyframes. `Crossfades` (shared) finds its window: centred on the cut, moved or shortened where a clip has no footage
+  left beyond it, never past half of a clip. `CrossfadePlan` lays the two clips over each other on neighbouring tracks
+  for that window, each one item played straight through; opacity keyframes on the one that covers the other make the
+  mix, volume keyframes change the sound over at the cut. The timeline keeps its length. With no footage left on
+  either side it is a cut, and the export says so. In the preview the player decodes one clip at a time, so `CutStills`
+  mixes in the other as a still, the picture it shows at the cut;
 - exports are 480p, 720p, 1080p or 4K, with a bitrate from the preset or a size target. The companion's info
   response advertises the backend's maximum short side (`maxExportShortSide`). Older responses default
   to 1080p. OpenChatCut's `export_video` scales to 1080p at most, so for 4K the timeline itself is made that size and

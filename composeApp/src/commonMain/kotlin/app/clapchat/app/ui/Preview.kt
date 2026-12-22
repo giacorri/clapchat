@@ -57,7 +57,16 @@ import app.clapchat.app.PreviewPlayer
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Geometry
+import app.clapchat.shared.model.Crossfades
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.Looks
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.OverlayItem
 import app.clapchat.shared.model.Project
@@ -99,8 +108,61 @@ class PreviewFrames {
 
 val LocalPreviewFrames = staticCompositionLocalOf { PreviewFrames() }
 
+/**
+ * The pictures on both sides of each crossfade: the outgoing clip's last one and the incoming clip's first. The player
+ * decodes one clip at a time, so while one plays the other is mixed in as a still. The still is the very picture the
+ * player shows on the other side of the cut, so where the two change roles nothing moves.
+ */
+@Stable
+class CutStills {
+    private data class Key(val assetId: String, val atUs: Long)
+    private val pictures = mutableStateMapOf<Key, ImageBitmap>()
+
+    // Half a frame inside the window: the picture nearest to it is the one the player shows, whatever the rounding.
+    private fun first(c: Clip) = Key(c.assetId, c.sourceInUs + HALF_FRAME_US)
+    private fun last(c: Clip) = Key(c.assetId, (c.sourceOutUs - HALF_FRAME_US).coerceAtLeast(c.sourceInUs))
+
+    fun incoming(w: Crossfades.Window): ImageBitmap? = pictures[first(w.incoming)]
+    fun outgoing(w: Crossfades.Window): ImageBitmap? = pictures[last(w.outgoing)]
+
+    /**
+     * Reads the pictures of the crossfades of [p] with [read], the ones coming up first, and lets go of those far from
+     * the [playhead]. Runs until cancelled.
+     */
+    suspend fun keepAround(p: Project, playhead: () -> Long, read: suspend (assetId: String, atUs: Long) -> ImageBitmap?) {
+        val windows = Crossfades.windows(p)
+        fun wanted(): List<Key> {
+            val at = playhead()
+            val (ahead, behind) = windows.partition { it.endUs >= at }
+            return (ahead + behind.asReversed()).take(KEPT).flatMap { listOf(first(it.incoming), last(it.outgoing)) }
+        }
+        wanted().let { near -> pictures.keys.retainAll { it in near } }
+        if (windows.isEmpty()) return
+        // A clip being trimmed changes many times a second: only where it rests is worth reading.
+        delay(SETTLE_MS)
+        val tried = mutableSetOf<Key>()
+        fun next(): Key? = wanted().firstOrNull { it !in pictures && it !in tried }
+        while (true) {
+            val key = next() ?: snapshotFlow { next() }.filterNotNull().first()
+            val picture = read(key.assetId, key.atUs)
+            if (picture == null) tried += key else {
+                val near = wanted()
+                pictures.keys.retainAll { it in near }
+                if (key in near) pictures[key] = picture
+            }
+        }
+    }
+
+    private companion object {
+        /** Crossfades whose two pictures stay in memory, about 3 MB each. */
+        const val KEPT = 16
+        const val SETTLE_MS = 150L
+        const val HALF_FRAME_US = 500_000L / Limits.PROXY_FPS
+    }
+}
+
 /** A preview hint of the transition under the playhead; the real one is rendered by the server. */
-data class Fx(val alpha: Float = 1f, val scale: Float = 1f, val shift: Float = 0f)
+data class Fx(val scale: Float = 1f, val shift: Float = 0f)
 
 /**
  * The output frame: the clip under the playhead placed by [Geometry] (crop, rotation, zoom,
@@ -122,6 +184,7 @@ fun PreviewStage(
     onTextTransform: (itemId: String, localUs: Long, change: (Transform) -> Transform) -> Unit,
     onSelectText: (String) -> Unit = {},
     onEditText: (String) -> Unit = {},
+    stills: CutStills = remember { CutStills() },
 ) {
     val frames = LocalPreviewFrames.current
     DisposableEffect(images) {
@@ -246,19 +309,13 @@ fun PreviewStage(
         Box(Modifier.fillMaxSize().testTag(TestTags.PREVIEW).then(gestures)) {
             val placed = pictureOnScreen(p, player.picture, playhead)
             if (placed != null) {
-                val (clip, asset, local) = placed
-                // A zoom pulse scales the picture as the export's sampled keyframes do.
-                val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local).let { it.copy(scale = it.scale * VideoFxLook.zoomAt(p, playhead)) }
-                if (clip.blurFill > 0) {
-                    images.thumbnails[asset?.id ?: clip.assetId]?.let { img ->
-                        Image(img, null, Modifier.fillMaxSize().blur((4 + clip.blurFill * 0.3f).dp).graphicsLayer { alpha = 0.85f }, contentScale = ContentScale.Crop)
-                    }
-                }
-                val look = Looks.combined(clip.effects).color
-                val shaders = fxFrame(p, playhead, asset?.width ?: 0, asset?.height ?: 0, contain = clip.blurFill > 0)
-                Placed(asset?.width ?: 0, asset?.height ?: 0, w, h, t, clip.crop, contain = clip.blurFill > 0, fx = fx, selected = clip.id == selectedId) {
-                    Box(Modifier.fillMaxSize().videoFx(shaders)) {
-                        player.Surface(Modifier.fillMaxSize(), if (look.isNeutral) null else Geometry.colorMatrix(look))
+                MainPicture(p, placed, playhead, images, w, h, fx, selected = placed.clip.id == selectedId) { colours -> player.Surface(Modifier.fillMaxSize(), colours) }
+                crossfadeOver(p, placed.clip.id, playhead, stills)?.let { (other, still, share) ->
+                    // The other clip's whole frame, black bars and blurred canvas included, over the one that plays.
+                    Box(Modifier.fillMaxSize().testTag(TestTags.CROSSFADE).graphicsLayer { alpha = share; compositingStrategy = CompositingStrategy.Offscreen }.background(Color.Black)) {
+                        MainPicture(p, other, playhead, images, w, h) { colours ->
+                            Image(still, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = colours?.let { ColorFilter.colorMatrix(ColorMatrix(it)) })
+                        }
                     }
                 }
             }
@@ -299,6 +356,40 @@ private fun pictureOnScreen(p: Project, picture: PreviewPicture?, playhead: Long
     return held ?: onScreen(p, picture, playhead).also { last[0] = it }
 }
 
+/** The clip to mix over the playing one at [playhead], its still and how much of it shows; null outside a crossfade. */
+private fun crossfadeOver(p: Project, playing: String, playhead: Long, stills: CutStills): Triple<OnScreen, ImageBitmap, Float>? {
+    val w = Crossfades.at(p, playhead) ?: return null
+    // By the picture on the surface, not by the playhead: it changes a little before or after the cut.
+    val (clip, still, share) = when (playing) {
+        w.outgoing.id -> Triple(w.incoming, stills.incoming(w), w.mix(playhead))
+        w.incoming.id -> Triple(w.outgoing, stills.outgoing(w), 1 - w.mix(playhead))
+        else -> return null
+    }
+    val local = if (clip.id == w.incoming.id) playhead - w.cutUs else clip.durationUs + playhead - w.cutUs
+    return Triple(OnScreen(clip, TimelineOps.asset(p, clip.assetId), local.coerceIn(0, clip.durationUs)), still ?: return null, share.toFloat())
+}
+
+/** A clip of the main track with its blurred canvas, place, colours and effects; [content] draws its picture with a 4x5 colour matrix. */
+@Composable
+private fun MainPicture(
+    p: Project, shown: OnScreen, playhead: Long, images: ClipImages, w: Double, h: Double,
+    fx: Fx = Fx(), selected: Boolean = false, content: @Composable (FloatArray?) -> Unit,
+) {
+    val (clip, asset, local) = shown
+    // A zoom pulse scales the picture as the export's sampled keyframes do.
+    val t = TimelineOps.transformAt(clip.transform, clip.keyframes, local).let { it.copy(scale = it.scale * VideoFxLook.zoomAt(p, playhead)) }
+    if (clip.blurFill > 0) {
+        images.thumbnails[asset?.id ?: clip.assetId]?.let { img ->
+            Image(img, null, Modifier.fillMaxSize().blur((4 + clip.blurFill * 0.3f).dp).graphicsLayer { alpha = 0.85f }, contentScale = ContentScale.Crop)
+        }
+    }
+    val look = Looks.combined(clip.effects).color
+    val shaders = fxFrame(p, playhead, asset?.width ?: 0, asset?.height ?: 0, contain = clip.blurFill > 0)
+    Placed(asset?.width ?: 0, asset?.height ?: 0, w, h, t, clip.crop, contain = clip.blurFill > 0, fx = fx, selected = selected) {
+        Box(Modifier.fillMaxSize().videoFx(shaders)) { content(if (look.isNeutral) null else Geometry.colorMatrix(look)) }
+    }
+}
+
 /** Places [content] like the export does: [Geometry] gives the picture's centre and drawn size. */
 @Composable
 private fun Placed(
@@ -319,7 +410,7 @@ private fun Placed(
     val rcy = g.centerY + ox * kotlin.math.sin(r) + oy * kotlin.math.cos(r)
     Box(
         Modifier.fillMaxSize().graphicsLayer {
-            alpha = fx.alpha; scaleX = fx.scale; scaleY = fx.scale; translationX = fx.shift * size.width
+            scaleX = fx.scale; scaleY = fx.scale; translationX = fx.shift * size.width
         },
     ) {
         Box(
