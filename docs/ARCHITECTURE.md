@@ -113,8 +113,8 @@ How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixe
   mixes in the other as a still, the picture it shows at the cut;
 - exports are 480p, 720p, 1080p or 4K, with a bitrate from the preset or a size target. The companion's info
   response advertises the backend's maximum short side (`maxExportShortSide`). Older responses default
-  to 1080p. OpenChatCut's `export_video` scales to 1080p at most, so for 4K the timeline itself is made that size and
-  rendered as it is; lengths in pixels are scaled with it (`OccMapping`). The app offers 4K at 30 fps when the backend supports it and `ExportQuality` finds enough visible
+  to 1080p. OpenChatCut's `export_video` scales to 1080p at most, so for 4K the finished timeline
+  is made that size for the render, with its own copy nested in it (`enlarge`), which enlarges everything together. The app offers 4K at 30 fps when the backend supports it and `ExportQuality` finds enough visible
   source detail in at least half the main track's duration.
 
 Tested against OpenChatCut v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`). A new backend implements the same

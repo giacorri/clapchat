@@ -368,6 +368,9 @@ class EndToEndTest {
         p = TimelineOps.addMedia(p, listOf(upload(source)))
         p = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip) it.copy(blurFill = 50) else it }) })
         p = TimelineOps.addText(p, "Same look", 0) { "t" }
+        // Without a box it wraps at a margin of its own: a long one shows whether the lines break at the same words.
+        p = TimelineOps.addText(p, "A long line that has to break where it breaks in the smaller video, word by word", 0) { "long" }
+        p = TimelineOps.updateText(p, "long") { it.copy(durationUs = 2_000_000, transform = it.transform.copy(y = 0.82), style = it.style.copy(size = 0.03, background = null)) }
         p = TimelineOps.updateText(p, "t") { it.copy(durationUs = 2_000_000, style = it.style.copy(fontFamily = "Anton", size = 0.07, background = "#000000B3")) }
         p = TimelineOps.addFx(p, VideoFx.Blur, 1_000_000, 1_000_000) { "fx" }
         p = api.save(p)

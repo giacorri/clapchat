@@ -48,15 +48,16 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import kotlinx.serialization.json.int
 import kotlinx.serialization.json.double
 import kotlin.math.roundToInt
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -115,12 +116,22 @@ class OpenChatCutBackendTest {
         )
         backend.render(render) { }
         val sent = fake.exportStarts.single()
-        // Its tool refuses "4k": the timeline is made that size and rendered as it is.
+        // Its tool refuses "4k": the timeline is rendered at that size with its own copy inside, then put back.
         assertEquals(null, sent["resolution"])
-        assertEquals(listOf(2160 to 3840), fake.canvases)
+        assertEquals(listOf("clear", "list", "duplicate t1", "clear", "update 2160x3840", "insert t4k", "export", "clear", "update 1080x1920", "list", "delete t4k", "clear"), fake.timelineSteps)
         assertEquals("h264", sent["codec"]?.jsonPrimitive?.content)
         assertEquals(30, sent["fps"]?.jsonPrimitive?.intOrNull)
         assertEquals(45_000_000L, sent["videoBitrate"]?.jsonPrimitive?.longOrNull)
+    }
+
+    @Test fun CC_EXPORT_03_a4KVideoIsKeptWhenTidyingUpAfterItFails() = runBlocking {
+        val a = phoneClip("four-k-tidy")
+        fake.keepsCopies = true
+        val render = request(project(a), a).copy(shortSide = ExportPreset.FourK.request.shortSide)
+        val result = backend.render(render) { }
+        assertTrue(java.nio.file.Files.size(render.output) > 0)
+        assertTrue(result.warnings.any { "the video is fine" in it }, "${result.warnings}")
+        assertEquals(1, fake.discards, "the draft must not lock the project")
     }
 
     @Test fun CC_EXPORT_04_theRenderHoldsOnlyTheUsersOwnItemsNoWatermark() = runBlocking {
@@ -484,7 +495,11 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     val adds = mutableListOf<JsonObject>()
     val exportStarts = mutableListOf<JsonObject>()
     val ratios = mutableListOf<String>()
-    val canvases = mutableListOf<Pair<Int, Int>>()
+    /** What was done to the timelines, with the render among it. */
+    val timelineSteps = mutableListOf<String>()
+    private var copyName: String? = null
+    /** Deleting a timeline fails, as when the editor is busy. */
+    var keepsCopies = false
     val updates = mutableListOf<JsonObject>()
     var imports = 0; private set
     var discards = 0; private set
@@ -556,9 +571,23 @@ class FakeOpenChatCut(private val mediaDir: Path) {
                     put("assets", buildJsonArray { (committed + drafted).forEach { add(buildJsonObject { put("id", it.id); put("name", it.name); put("durationInFrames", it.frames); put("offline", false) }) } })
                 })
             }
-            "clear_timeline" -> buildJsonObject { put("ok", true) }
+            "clear_timeline" -> { timelineSteps += "clear"; buildJsonObject { put("ok", true) } }
             "set_aspect_ratio" -> { ratios += a["ratio"]!!.jsonPrimitive.content; buildJsonObject { put("ok", true) } }
-            "manage_timelines" -> { canvases += a["width"]!!.jsonPrimitive.int to a["height"]!!.jsonPrimitive.int; buildJsonObject { put("ok", true) } }
+            "manage_timelines" -> {
+                val action = a["action"]!!.jsonPrimitive.content
+                timelineSteps += listOfNotNull(action, a["timelineId"]?.jsonPrimitive?.content, a["width"]?.let { "${it.jsonPrimitive.content}x${a["height"]!!.jsonPrimitive.content}" }).joinToString(" ")
+                when (action) {
+                    "list" -> buildJsonObject {
+                        put("result", buildJsonArray {
+                            add(buildJsonObject { put("id", "t1"); put("active", true) })
+                            if (copyName != null) add(buildJsonObject { put("id", "t4k"); put("name", copyName); put("active", false) })
+                        })
+                    }
+                    "duplicate" -> { copyName = a["name"]!!.jsonPrimitive.content; buildJsonObject { put("ok", true); putJsonObject("duplicated") { put("id", "t4k") } } }
+                    "delete" -> if (keepsCopies) buildJsonObject { put("error", "busy") } else { copyName = null; buildJsonObject { put("ok", true) } }
+                    else -> buildJsonObject { put("ok", true) }
+                }
+            }
             "edit_track" -> buildJsonObject {
                 if (a["action"]?.jsonPrimitive?.content == "create") {
                     val type = Json.parseToJsonElement(a["json"]!!.jsonPrimitive.content).jsonObject["trackType"]!!.jsonPrimitive.content
@@ -572,7 +601,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             "read_timeline" -> buildJsonObject { put("items", JsonArray(emptyList())) }
             "export_video" -> {
                 a["resolution"]?.jsonPrimitive?.content?.let { if (it !in listOf("480p", "720p", "1080p")) return failed("/resolution must be equal to one of the allowed values") }
-                if ("renderId" !in a) exportStarts += a
+                if ("renderId" !in a) { exportStarts += a; timelineSteps += "export" }
                 if (endlessRender) buildJsonObject {
                     put("renderId", "r1"); put("status", "running"); put("progress", 30); put("processedFrames", 9); put("totalFrames", 30)
                 }

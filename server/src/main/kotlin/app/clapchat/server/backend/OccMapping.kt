@@ -267,16 +267,10 @@ class OccMapping(private val canvasW: Int, private val canvasH: Int, private val
             VideoFxLook.Shader.LightLeak -> "builtin:fx-light-leak"
         }
 
-        /** The canvas every look is tuned on; a larger one has its lengths in pixels scaled to match. */
-        const val BASE_SHORT_SIDE = 1080
-        private const val MAX_BLUR_PIXELS = 12.0
         private const val MAX_FILTER_BLUR = 30.0
 
         /** A pass's parameters as `propertyOverrides`; a colour split in `<name>R/G/B` goes as one `[r, g, b]`. */
-        fun shaderOverrides(out: JsonObjectBuilder, onBase: VideoFxLook.Pass, canvasShortSide: Int = BASE_SHORT_SIDE) {
-            // The soft blur is the only one of these shaders that measures in pixels.
-            val pass = if (onBase.shader != VideoFxLook.Shader.SoftBlur) onBase
-            else onBase.copy(params = onBase.params.mapValues { (_, v) -> (v * canvasShortSide / BASE_SHORT_SIDE).coerceAtMost(MAX_BLUR_PIXELS) })
+        fun shaderOverrides(out: JsonObjectBuilder, pass: VideoFxLook.Pass) {
             val colours = pass.params.keys.filter { it.endsWith("R") && pass.params.containsKey(it.dropLast(1) + "G") }.map { it.dropLast(1) }
             pass.params.forEach { (k, v) -> if (colours.none { k == it + "R" || k == it + "G" || k == it + "B" }) out.put(k, v) }
             colours.forEach { c -> out.put(c, buildJsonArray { listOf("R", "G", "B").forEach { add(kotlinx.serialization.json.JsonPrimitive(pass.params.getValue(c + it))) } }) }

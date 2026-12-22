@@ -39,6 +39,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -139,27 +140,33 @@ class OpenChatCutBackend(
                 val occAssets = importAssets(client, ::args, p.id, link, request)
 
                 progress(RenderProgress(0.12, "Building the timeline"))
-                client.call("clear_timeline", args { })
-                client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
-                // `export_video` scales to 1080p at most, but renders a timeline of any size as it is.
-                if (request.is4K) client.call("manage_timelines", args {
-                    val (width, height) = p.format.size(request.canvasShortSide)
-                    put("action", "update"); put("width", width); put("height", height); put("fit", "contain")
-                })
-                val map = p.format.size(request.canvasShortSide).let { (width, height) -> OccMapping(width, height, fps) }
+                val map = p.format.size(1080).let { (width, height) -> OccMapping(width, height, fps) }
                 val crossfades = CrossfadePlan.of(p, map, fps) { id -> occAssets.frames(id)?.let { it * fps / (occAssets.pool.fps ?: fps) } }
-                val tracks = ensureTracks(client, ::args, crossfades?.upperTracks ?: 0, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
-                buildTimeline(client, ::args, request, occAssets, tracks, map, crossfades, fps, warnings)
+                suspend fun build(warnings: MutableList<String>) {
+                    client.call("clear_timeline", args { })
+                    client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
+                    val tracks = ensureTracks(client, ::args, crossfades?.upperTracks ?: 0, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
+                    buildTimeline(client, ::args, request, occAssets, tracks, map, crossfades, fps, warnings)
+                }
+                build(warnings)
 
                 progress(RenderProgress(0.18, "Rendering"))
+                if (request.is4K) enlarge(client, ::args, request)
                 val path = export(client, ::args, request, progress)
 
                 progress(RenderProgress(0.94, "Downloading the video"))
                 download(path, request.output)
 
                 // Commit the draft so the desktop editor shows what was exported; not needed for the file.
-                runCatching { client.call("review_edit_session", args { put("summary", "Timeline from the Clapchat app") }) }
-                    .onFailure { warnings += "The OpenChatCut project was not updated (${it.message}); the video is fine." }
+                try {
+                    if (request.is4K) { shrink(client, ::args, request); build(mutableListOf()) }
+                    client.call("review_edit_session", args { put("summary", "Timeline from the Clapchat app") })
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    warnings += "The OpenChatCut project was not updated (${e.message}); the video is fine."
+                    runCatching { client.call("discard_edit_session", args { }) }
+                }
             } catch (e: Exception) {
                 // Also on cancellation, so the draft does not lock the project for the next export.
                 withContext(NonCancellable) { runCatching { client.call("discard_edit_session", args { }) } }
@@ -465,7 +472,7 @@ class OpenChatCutBackend(
                 piece.fx.flatMap { VideoFxLook.passes(it.kind, it.intensity) }.forEach { pass ->
                     add(buildJsonObject {
                         put("type", "effect"); put("targetItemId", itemOf.getValue(piece.clip.id)); put("assetId", OccMapping.shaderAsset(pass.shader))
-                        putJsonObject("propertyOverrides") { OccMapping.shaderOverrides(this, pass, request.canvasShortSide) }
+                        putJsonObject("propertyOverrides") { OccMapping.shaderOverrides(this, pass) }
                     })
                 }
             }
@@ -627,6 +634,47 @@ class OpenChatCutBackend(
         }
     }
 
+    /**
+     * `export_video` scales to 1080p at most, but renders the open timeline at its own size whatever that is: for the
+     * render that timeline becomes a 4K one with a copy of itself nested in it. Everything is enlarged together
+     * (letters as outlines, clips from their full resolution), so the video is the 1080p one with more pixels; a timeline
+     * built at 4K would change whatever OpenChatCut measures in pixels, like the margins text wraps at. The open
+     * timeline stays the same one throughout, as versions after v0.2.18 let nobody but the person at the editor change
+     * it. Once the video is safe, [shrink] and a new build put it back.
+     */
+    private suspend fun enlarge(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, request: RenderRequest) {
+        val list = timelines(client, args, "list")
+        val main = list["result"]?.jsonArray?.map { it.jsonObject }?.firstOrNull { it["active"]?.jsonPrimitive?.booleanOrNull == true }?.get("id").str()
+            ?: throw timelineError("list", list)
+        val copied = timelines(client, args, "duplicate") { put("timelineId", main); put("name", COPY_NAME); put("activate", false) }
+        val copy = (copied["duplicated"] as? JsonObject)?.get("id").str() ?: throw timelineError("duplicate", copied)
+        client.call("clear_timeline", args { })
+        resize(client, args, request, Limits.MAX_EXPORT_SHORT_SIDE)
+        timelines(client, args, "insert") { put("timelineId", copy); put("startFrame", 0) }
+    }
+
+    private suspend fun shrink(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, request: RenderRequest) {
+        client.call("clear_timeline", args { })
+        resize(client, args, request, 1080)
+        timelines(client, args, "list")["result"]?.jsonArray?.map { it.jsonObject }?.filter { it["name"].str() == COPY_NAME }?.forEach { copy ->
+            timelines(client, args, "delete") { put("timelineId", copy["id"].str()) }
+        }
+    }
+
+    private suspend fun resize(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, request: RenderRequest, shortSide: Int) {
+        val (w, h) = request.project.format.size(shortSide)
+        timelines(client, args, "update") { put("width", w); put("height", h); put("fit", "contain") }
+    }
+
+    private suspend fun timelines(
+        client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject, action: String, more: JsonObjectBuilder.() -> Unit = {},
+    ): JsonObject = client.call("manage_timelines", args { put("action", action); more() }).also {
+        if (action != "list" && it["ok"]?.jsonPrimitive?.booleanOrNull != true) throw timelineError(action, it)
+    }
+
+    private fun timelineError(action: String, r: JsonObject) =
+        BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut refused to $action a timeline: ${r["error"].str() ?: r}")
+
     private suspend fun export(
         client: McpClient,
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
@@ -634,7 +682,7 @@ class OpenChatCutBackend(
         progress: suspend (RenderProgress) -> Unit,
     ): String {
         val resolution = when {
-            // Its own size, set on the timeline.
+            // The size of the timeline, see [enlarge].
             request.is4K -> null
             request.shortSide >= 1080 -> "1080p"
             request.shortSide >= 720 -> "720p"
@@ -722,7 +770,6 @@ class OpenChatCutBackend(
     }
 
     private val RenderRequest.is4K get() = shortSide >= Limits.MAX_EXPORT_SHORT_SIDE
-    private val RenderRequest.canvasShortSide get() = if (is4K) Limits.MAX_EXPORT_SHORT_SIDE else OccMapping.BASE_SHORT_SIDE
 
     private fun linkFile(projectId: String): Path = stateDir.resolve("openchatcut-$projectId.json")
     private fun loadLink(projectId: String): OccLink? = linkFile(projectId).takeIf { it.exists() }?.let { json.decodeFromString(OccLink.serializer(), it.readText()) }
@@ -731,6 +778,9 @@ class OpenChatCutBackend(
     companion object {
         /** OpenChatCut itself waits up to a few seconds for an aborted render to settle. */
         const val CANCEL_TIMEOUT_MS = 15_000L
+
+        /** The nested copy a 4K render makes, see [enlarge]. */
+        private const val COPY_NAME = "Clapchat 4K"
 
         /**
          * The source window in seconds, kept inside the length OpenChatCut measured ([assetFrames] at
