@@ -439,6 +439,8 @@ LOCK_TRACK_SIDE = 960
 LOCK_MAX_ZOOM = 2.0
 # Tilt and size are held too when that asks for at most this much more zoom than holding the position alone.
 LOCK_TURN_COST = 1.12
+# How far the result may show past an edge of the picture that the subject itself crosses, as a share of that side.
+LOCK_OVER = 0.04
 # How well a frame must match the subject (correlation, 1 = the same): no other place worth trying (a near miss a few
 # pixels off still scores about 0.9), sure enough to compare others with, too weak for this view, not found.
 LOCK_EXACT, LOCK_SURE, LOCK_WEAK, LOCK_LOST = 0.95, 0.85, 0.7, 0.6
@@ -621,27 +623,120 @@ def least_zoom(path, width, height):
     return 1 / top, centre
 
 
-def camera_path(poses, fps, width, height):
-    """How the frame has to move so the subject stays put: (path, zoom, centre, held). Position, tilt and size when it
-    costs little zoom, else the position; a subject that wanders too far keeps its slow movement, without the shake."""
+def reach(poses, box):
+    """Half the width and height a subject of size [box] takes in each frame. It counts as the ellipse in its box: when it
+    tilts, the corners that swing out are background."""
+    import numpy as np
+    c, s = np.cos(poses[:, 3]), np.sin(poses[:, 3])
+    return np.stack([np.hypot(box[0] * c, box[1] * s), np.hypot(box[0] * s, box[1] * c)], 1) / 2 * poses[:, 2:3]
+
+
+def bounds(path, poses, box):
+    """The part of the result's plane the subject takes over the whole clip, from the point that [path] holds:
+    (left, top), (right, bottom)."""
+    import numpy as np
+    dx, dy = (poses[:, :2] - path[:, :2]).T
+    c, s = np.cos(path[:, 3]) / path[:, 2], np.sin(path[:, 3]) / path[:, 2]
+    at = np.stack([c * dx + s * dy, c * dy - s * dx], 1)
+    half = reach(np.stack([dx, dy, poses[:, 2] / path[:, 2], poses[:, 3] - path[:, 3]], 1), box)
+    return (at - half).min(axis=0), (at + half).max(axis=0)
+
+
+def whole_zoom(path, width, height, subject, over):
+    """Like least_zoom, with the [subject] (its bounds) whole in the result, which may show past the picture's left, top,
+    right and bottom by [over] pixels; an infinite zoom when there is no such place. Every limit is linear in the centre
+    and in 1 / zoom, so this is a small linear program: solve it for a few limits, add the one that breaks most, repeat."""
+    from itertools import combinations
+
+    import numpy as np
+    c, s = path[:, 2] * np.cos(path[:, 3]), path[:, 2] * np.sin(path[:, 3])
+    half_w = (np.abs(c) + np.abs(s) * height / width) / 2
+    half_h = (np.abs(s) + np.abs(c) * height / width) / 2
+    (left, top), (right, bottom) = subject
+    tall = height / width
+    # rows @ (centre x, centre y, width / zoom) <= limits; the first ones alone already bound the answer.
+    rows = np.concatenate([
+        [[0, 0, 1], [0, 0, -1], [1, 0, -0.5], [-1, 0, -0.5], [0, 1, -tall / 2], [0, -1, -tall / 2]],
+        np.stack([-c, s, half_w], 1), np.stack([c, -s, half_w], 1), np.stack([-s, -c, half_h], 1), np.stack([s, c, half_h], 1)])
+    limits = np.concatenate([
+        [width, 0, left, -right, top, -bottom],
+        path[:, 0] + over[0], width - path[:, 0] + over[2], path[:, 1] + over[1], height - path[:, 1] + over[3]])
+    used = list(range(6))
+    while True:
+        corners = np.array(list(combinations(used, 3)))
+        corners = corners[np.abs(np.linalg.det(rows[corners])) > 1e-9]
+        found = np.linalg.solve(rows[corners], limits[corners][..., None])[..., 0]
+        found = found[(found @ rows[used].T <= limits[used] + 1e-6).all(axis=1)]
+        if len(found) == 0:
+            return float("inf"), np.zeros(2)
+        best = found[found[:, 2].argmax()]
+        broken = rows @ best - limits
+        if broken.max() <= 1e-5:
+            break
+        used.append(int(broken.argmax()))
+    if best[2] < 1e-3 * width:
+        return float("inf"), np.zeros(2)
+    centre, size = best[:2], best[2]
+    # The room to spare leaves the subject where the shot had it.
+    wanted = (np.array([width, height]) / 2 - path[:, :2].mean(axis=0)) * size / width
+    for way in ((1, 1), (1, 0), (0, 1)):
+        step = (wanted - centre) * way
+        slope = rows[:, :2] @ step
+        room = limits + 1e-5 - rows @ np.append(centre, size)
+        far = slope > 1e-9
+        centre = centre + step * min(1.0, float((room[far] / slope[far]).min(initial=1.0)))
+    return width / size, centre
+
+
+def camera_path(poses, fps, width, height, box):
+    """How the frame has to move so the subject, [box] pixels wide and high, stays put: (path, zoom, centre, held).
+    Position, tilt and size when it costs little zoom, else the position; a subject that wanders too far keeps its slow
+    movement, without the shake. The subject stays whole when it can, with the least zoom that does it."""
     import cv2
     import numpy as np
     still = poses.copy()
     still[:, 2:] = (1.0, 0.0)
-    zoom, centre = least_zoom(still, width, height)
-    whole_zoom, whole_centre = least_zoom(poses, width, height)
-    if whole_zoom <= min(LOCK_MAX_ZOOM, zoom * LOCK_TURN_COST):
-        return poses, whole_zoom, whole_centre, True
-    if zoom <= LOCK_MAX_ZOOM:
-        return still, zoom, centre, True
-    slow = cv2.GaussianBlur(poses[:, :2], (1, 0), sigmaX=0.01, sigmaY=fps, borderType=cv2.BORDER_REPLICATE)
-    for share in np.linspace(0.95, 0, 20):
-        eased = still.copy()
-        eased[:, :2] = poses[:, :2] - slow + slow * share + slow.mean(axis=0) * (1 - share)
-        zoom, centre = least_zoom(eased, width, height)
-        if zoom <= LOCK_MAX_ZOOM:
-            return eased, zoom, centre, False
-    return None
+
+    def hold(least):
+        zoom, centre = least(still)
+        full_zoom, full_centre = least(poses)
+        if full_zoom <= min(LOCK_MAX_ZOOM, zoom * LOCK_TURN_COST):
+            return poses, full_zoom, full_centre, True
+        return (still, zoom, centre, True) if zoom <= LOCK_MAX_ZOOM else None
+
+    def ease(least):
+        slow = cv2.GaussianBlur(poses[:, :2], (1, 0), sigmaX=0.01, sigmaY=fps, borderType=cv2.BORDER_REPLICATE)
+        for share in np.linspace(0.95, 0, 20):
+            eased = still.copy()
+            eased[:, :2] = poses[:, :2] - slow + slow * share + slow.mean(axis=0) * (1 - share)
+            zoom, centre = least(eased)
+            if zoom <= LOCK_MAX_ZOOM:
+                return eased, zoom, centre, False
+        return None
+
+    def edges(path):
+        return least_zoom(path, width, height)
+
+    plain = hold(edges) or ease(edges)
+    if plain is not None:
+        path, zoom, centre, _ = plain
+        view = np.array([width, height]) / 2 / zoom
+        low, high = bounds(path, poses, box)
+        if (low >= centre - view - 0.5).all() and (high <= centre + view + 0.5).all():
+            return plain
+
+    size = np.array([width, height])
+    half = reach(poses, box)
+    crossed = np.concatenate([(poses[:, :2] - half).min(axis=0) <= 0, (poses[:, :2] + half).max(axis=0) >= size])
+
+    def whole(over):
+        return lambda path: whole_zoom(path, width, height, bounds(path, poses, box), over)
+
+    inside, past = whole(np.zeros(4)), whole(crossed * LOCK_OVER * np.tile(size, 2))
+    plan = hold(inside) or hold(past)
+    if plan is None and (plain is None or not plain[3]):
+        plan = ease(inside) or ease(past)
+    return plan or plain
 
 
 def cmd_lock(args):
@@ -686,7 +781,7 @@ def cmd_lock(args):
     # From pixels of the small copy to the full picture's, measured from its corner.
     poses[:, 0] = (poses[:, 0] + 0.5) * w / tw
     poses[:, 1] = (poses[:, 1] + 0.5) * h / th
-    plan = camera_path(poses, fps, w, h)
+    plan = camera_path(poses, fps, w, h, ((right - left) * w, (bottom - top) * h))
     if plan is None:
         return emit({"error": "far"})
     path, zoom, centre, held = plan
@@ -710,6 +805,7 @@ def cmd_lock(args):
                 shift = corner * (pw / w) + m @ np.array([0.5, 0.5]) - 0.5
                 plane = planes[at:at + pw * ph].reshape(ph, pw)
                 at += pw * ph
+                # Past the edge the last line is repeated: a mirrored strip would show a second piece of the subject.
                 moved = cv2.warpAffine(plane, np.hstack([m, shift[:, None]]), (pw, ph), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
                 out.stdin.write(moved.tobytes())
             if i % 5 == 0:

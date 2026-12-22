@@ -92,7 +92,8 @@ assets in the media folder, with proxies like uploads, and the same request made
   `vidstabdetect` + `vidstabtransform` (needs an ffmpeg with `libvidstab`: Debian's has it, Homebrew's `ffmpeg` does
   not, so point `CLAPCHAT_STABILIZE_FFMPEG` at `ffmpeg-full`). Its Subject choice (`clapchat_ai.py lock`) needs the
   Python helper's OpenCV instead, and `/api/v1/info` says so in `holdsSubject`: each frame is aligned to the picked box
-  (position, tilt and size), then moved so the box stays put, with the least zoom that hides the edges. It keeps a small
+  (position, tilt and size), then moved so the box stays put and whole, with the least zoom that hides the edges. Where the subject itself
+  crosses an edge of the shot, the result may show up to 4 % past it (`LOCK_OVER`), filled with the last line. It keeps a small
   grey copy of the frames in the job's work folder (up to 0.5 MB a frame) until it ends. Remove background runs
   [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (MobileNetV3, fp32 ONNX, 15 MB, **GPL-3.0**,
   compatible with this project's AGPL-3.0) through onnxruntime. "Nothing behind" is a ProRes 4444 `.mov` with alpha

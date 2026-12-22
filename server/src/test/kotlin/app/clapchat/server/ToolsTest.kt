@@ -39,6 +39,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.readBytes
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -552,6 +554,35 @@ class ToolsTest {
         assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, hold(Crop(0.5, 0.5, 0.5, 0.5))) }.status)
         assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, hold(Crop(0.3, 0.3, 0.6, 0.6), atUs = 9_000_000)) }.status)
         assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Stabilize, clip.id, fix = PictureFix(StabilizeLevel.Subject))) }.status)
+    }
+
+    @Test fun CC_AI_07_aPickedSubjectCloseToTheEdgeStaysWholeAndStill() = withServer {
+        needAi()
+        // The subject's right side swings between 429 and 484 of 480 pixels: now and then a little of it is out of the shot.
+        val src = upload(subjectClip(dir, "edge.mp4", 3, right = 138, marked = true), "a")
+        val p = api.save(project(src, format = AspectFormat.Landscape))
+        val pickedAt = 1_500_000L; val frame = 46 // ffmpeg draws the overlay one step ahead of the 45th frame
+        val left = 298 + 18 * sin(frame * 0.9) + 8 * sin(frame * 2.3); val top = 80 + 14 * sin(frame * 0.7 + 1) + 8 * cos(frame * 1.9)
+        val box = Crop(left / 480, top / 360, minOf(1.0, (left + 160) / 480), (top + 200) / 360)
+        val res = run(p.id, ToolRequest(ToolKind.Stabilize, TimelineOps.clips(p)[0].id, fix = PictureFix(StabilizeLevel.Subject, subject = Subject(box, pickedAt))))
+        assertEquals("Subject held still", res.summary)
+        val made = file(assertNotNull(res.asset))
+
+        // Red difference along the row through the subject's middle: the marked side, all 10 pixels of it, in every frame.
+        val rows = grayFrames(made, 480, 1, before = "crop=480:20:0:170,format=yuv444p,extractplanes=v")
+        assertEquals(90, rows.size)
+        val marks = rows.map { row -> row.indices.filter { (row[it].toInt() and 0xFF) > 190 } }
+        println("marked side: ${marks.minOf { it.size }}..${marks.maxOf { it.size }} px wide, from ${marks.minOfOrNull { it.firstOrNull() ?: 480 }}")
+        assertTrue(marks.all { it.size >= 10 }, "the subject's far side is cut: ${marks.map { it.size }}")
+        // Past the edge of the shot the last column is repeated, so the mark looks wider there: its start tells it fits.
+        assertTrue(marks.all { it.first() in 430..465 }, "the subject was moved from around 448: ${marks.map { it.first() }}")
+        assertTrue(marks.minOf { it.size } <= 13, "too much zoom: ${marks.map { it.size }}")
+
+        fun shift(f: Path) = shiftPerFrame(grayFrames(f, 100, 120, before = "scale=480:360,crop=100:120:320:120"), 100, 120, reach = 24)
+        val before = shift(testFile(dir, "edge.mp4")); val after = shift(made)
+        println("subject by the edge moves $before px a frame as shot, $after held")
+        assertTrue(before > 8, "the subject shakes in the test clip ($before px a frame)")
+        assertTrue(after < 0.35, "the subject still moves: $before px a frame before, $after after")
     }
 
     @Test fun CC_AI_07_CC_AI_02_theAgentStabilizesAndRemovesTheBackgroundOverMcp() = withServer {

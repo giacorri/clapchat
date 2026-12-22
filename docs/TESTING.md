@@ -85,7 +85,7 @@ the export's test project to `fx-preview/`, to compare with the export's own fra
   other way: the view must follow the person only, and hold still when there is just the disc.
   Stabilize needs an ffmpeg with `libvidstab` (measured: a shaken portrait's frame-to-frame shift drops below a fifth
   of what it was); holding a subject still is measured on a toy that shakes over a background sliding on its own (under
-  0.35 px a frame, from over 8); Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours.
+  0.35 px a frame, from over 8), and on the same toy shaking across the right edge, whose marked far side must show whole in every frame; Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours.
 
 ## End-to-end export (real backend)
 `EndToEndTest` renders through OpenChatCut and checks the files with ffprobe and ffmpeg. It is skipped
