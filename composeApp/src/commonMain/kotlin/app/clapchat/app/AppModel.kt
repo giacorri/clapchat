@@ -5,6 +5,7 @@ import app.clapchat.shared.api.Addresses
 import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.Pairing
 import app.clapchat.shared.api.PairingRead
 import app.clapchat.shared.api.ProjectSummary
@@ -17,9 +18,12 @@ import app.clapchat.shared.model.newId
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -43,6 +47,9 @@ fun Throwable.plain(): String = when (this) {
         else -> message ?: "Something went wrong."
     }
 }
+
+/** How long a deleted project can be brought back. */
+internal const val UNDO_DELETE_MS = 4_000L
 
 private const val SHOW_AGENT_ACTIONS_FILE = "show-agent-actions.txt"
 
@@ -130,7 +137,8 @@ class AppModel(
         val c = client() ?: return
         scope.launch {
             try {
-                _projects.value = c.projects()
+                val listed = c.projects()
+                _projects.value = listed.filterNot { it.id in deleted.value }
                 _listError.value = null
                 runCatching { c.info() }.onSuccess { _info.value = it; learnAddresses(it) }
             } catch (e: Exception) {
@@ -202,15 +210,48 @@ class AppModel(
         return p
     }
 
-    fun deleteProject(id: String) {
-        _projects.value = _projects.value?.filterNot { it.id == id }
-        platform.deleteFile("project-$id.json")
-        val c = client() ?: return
-        scope.launch { runCatching { c.deleteProject(id) } }
+    private val _pendingDelete = MutableStateFlow<ProjectSummary?>(null)
+    /** The project being deleted while Undo is still offered; the server is told when [UNDO_DELETE_MS] pass. */
+    val pendingDelete: StateFlow<ProjectSummary?> = _pendingDelete
+    private var undoWindow: Job? = null
+    /** Deleted here, so a list the server answered before the deletion reached it cannot bring them back. */
+    private val deleted = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Lives here, not in the screen: leaving the list or deleting another project must not lose the deletion. */
+    fun requestDelete(s: ProjectSummary) {
+        _pendingDelete.getAndUpdate { s }?.takeIf { it.id != s.id }?.let { deleteProject(it.id) }
+        undoWindow?.cancel()
+        undoWindow = scope.launch {
+            delay(UNDO_DELETE_MS)
+            if (_pendingDelete.compareAndSet(s, null)) deleteProject(s.id)
+        }
     }
 
-    fun restoreSummary(s: ProjectSummary, index: Int) {
-        _projects.value = _projects.value?.toMutableList()?.apply { add(index.coerceIn(0, size), s) }
+    fun undoDelete() {
+        undoWindow?.cancel()
+        _pendingDelete.value = null
+    }
+
+    fun deleteProject(id: String) {
+        val c = client() ?: return
+        val before = _projects.value
+        deleted.update { it + id }
+        _projects.update { list -> list?.filterNot { it.id == id } }
+        scope.launch {
+            try {
+                c.deleteProject(id)
+            } catch (e: Exception) {
+                // Already gone on the server is what was asked for.
+                if ((e as? ApiException)?.error?.code != ErrorCodes.NOT_FOUND) {
+                    deleted.update { it - id }
+                    val s = before?.find { it.id == id }
+                    if (s != null) _projects.update { list -> list?.let { l -> (l.filterNot { it.id == id } + s).sortedByDescending { it.updatedAt } } }
+                    _listError.value = e.plain()
+                    return@launch
+                }
+            }
+            platform.deleteFile("project-$id.json")
+        }
     }
 
     private val _showAgentActions = MutableStateFlow(platform.readFile(SHOW_AGENT_ACTIONS_FILE)?.trim() != "false")

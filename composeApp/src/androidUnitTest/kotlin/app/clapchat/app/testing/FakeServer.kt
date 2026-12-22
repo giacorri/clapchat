@@ -47,6 +47,8 @@ class FakeServer(
     companion object { const val URL = "http://clapchat.test:8790" }
 
     val projects = mutableMapOf<String, Project>()
+    /** The server refuses to delete projects, as when it is in trouble. */
+    var deleteDown = false
     val assets = mutableMapOf<String, Asset>()
     val exportRequests = mutableListOf<ExportRequest>()
     val toolRequests = mutableListOf<ToolRequest>()
@@ -212,6 +214,11 @@ class FakeServer(
                 val saved = p.copy(revision = (projects[p.id]?.revision ?: 0) + 1)
                 projects[p.id] = saved
                 json(saved)
+            }
+            path.startsWith(ApiPaths.PROJECTS + "/") && m == HttpMethod.Delete -> when {
+                deleteDown -> respondError(HttpStatusCode.ServiceUnavailable)
+                projects.remove(path.removePrefix(ApiPaths.PROJECTS + "/")) == null -> respondError(HttpStatusCode.NotFound)
+                else -> respond("", HttpStatusCode.NoContent)
             }
             path.startsWith(ApiPaths.PROJECTS + "/") && m == HttpMethod.Get -> {
                 val p = projects[path.removePrefix(ApiPaths.PROJECTS + "/")] ?: return@run respondError(HttpStatusCode.NotFound)

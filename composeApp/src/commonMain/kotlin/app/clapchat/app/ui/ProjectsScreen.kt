@@ -59,7 +59,6 @@ import app.clapchat.app.generated.*
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.ProjectSummary
 import app.clapchat.shared.model.Project
-import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalFoundationApi::class)
@@ -69,19 +68,11 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
     val error by model.listError.collectAsState()
     val haptics = LocalHapticFeedback.current
     var confirmDelete by remember { mutableStateOf<ProjectSummary?>(null) }
-    var undoable by remember { mutableStateOf<Pair<ProjectSummary, Int>?>(null) }
+    val undoable by model.pendingDelete.collectAsState()
     var opening by remember { mutableStateOf<String?>(null) }
     val newName = stringResource(Res.string.projects_default_name, "")
 
     LaunchedEffect(Unit) { model.refreshProjects() }
-
-    // Deleting is undoable for a few seconds; only then the server is told.
-    LaunchedEffect(undoable) {
-        val (s, _) = undoable ?: return@LaunchedEffect
-        delay(4_000)
-        model.deleteProject(s.id)
-        undoable = null
-    }
 
     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
         LazyVerticalGrid(
@@ -107,7 +98,7 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
                 unreachable -> item(span = { GridItemSpan(2) }) { Unreachable(error.orEmpty()) { model.refreshProjects() } }
                 list == null -> items(4) { Column { Skeleton(Modifier.fillMaxWidth().aspectRatio(0.8f)); Spacer(Modifier.height(8.dp)); Skeleton(Modifier.width(90.dp).height(14.dp)) } }
                 list.isEmpty() && undoable == null -> item(span = { GridItemSpan(2) }) { EmptyState() }
-                else -> itemsIndexed(list.filterNot { it.id == undoable?.first?.id }, key = { _, it -> it.id }) { i, p ->
+                else -> itemsIndexed(list.filterNot { it.id == undoable?.id }, key = { _, it -> it.id }) { i, p ->
                     ProjectCard(
                         model, p, tr,
                         modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = Motion.bouncy()),
@@ -131,10 +122,7 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
             undoable != null, Modifier.align(Alignment.BottomCenter).padding(16.dp, 0.dp, 16.dp, 96.dp),
             enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut(),
         ) {
-            Banner(stringResource(Res.string.projects_deleted), color = Palette.accent, icon = Icons.Delete, action = stringResource(Res.string.undo), actionIcon = Icons.Undo, onAction = {
-                undoable = null
-                model.refreshProjects()
-            })
+            Banner(stringResource(Res.string.projects_deleted), color = Palette.accent, icon = Icons.Delete, action = stringResource(Res.string.undo), actionIcon = Icons.Undo, onAction = model::undoDelete)
         }
     }
 
@@ -145,7 +133,7 @@ fun ProjectsScreen(model: AppModel, tr: Transitions, onOpen: (Project) -> Unit, 
             title = { Text(stringResource(Res.string.delete_project_title), style = Type.heading) },
             text = { Text(stringResource(Res.string.delete_project_body), style = Type.body) },
             confirmButton = {
-                TextButton({ undoable = p to 0; confirmDelete = null }) { IconLabel(Icons.Delete, stringResource(Res.string.delete), Palette.danger) }
+                TextButton({ model.requestDelete(p); confirmDelete = null }) { IconLabel(Icons.Delete, stringResource(Res.string.delete), Palette.danger) }
             },
             dismissButton = { TextButton({ confirmDelete = null }) { IconLabel(Icons.Close, stringResource(Res.string.cancel), Palette.text) } },
         )
