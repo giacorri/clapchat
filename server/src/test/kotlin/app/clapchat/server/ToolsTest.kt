@@ -292,8 +292,9 @@ class ToolsTest {
         val res = run(p.id, ToolRequest(ToolKind.Captions, language = "en"))
         val caps = res.captions
         val text = caps.joinToString(" ") { it.text }.lowercase()
-        // The tiny model mishears some synthetic words; these two it gets.
-        assertTrue("automatic" in text && "nice" in text, text)
+        // The tiny model mishears some synthetic words, not the same ones on every processor; these two, one for each
+        // sentence, it gets on all of them (CT2_FORCE_CPU_ISA=GENERIC, AVX, AVX2).
+        assertTrue("automatic" in text && "today" in text, text)
         // Speech starts 1 s into the file, 0.5 s into the trimmed clip.
         assertTrue(abs(caps.first().startUs - (clipStart + 500_000)) < 400_000, "first caption at ${caps.first().startUs}")
         caps.forEach { c ->
