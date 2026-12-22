@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -286,6 +287,34 @@ class EditorScreenshotTest {
         rule.onNodeWithTag(TestTags.motion("in", "Pop")).performClick()
         rule.mainClock.advanceTimeBy(1_000)
         shot("panel_sticker_animate")
+    }
+
+    /** The originals on the server: the camera's folder with a picture, date and length for each, one not read yet. */
+    @Test fun panelOriginals() {
+        val day = app.clapchat.shared.api.ServerFolder("/disk/2026-01-31", "2026-01-31")
+        fun video(n: Int, us: Long?) = app.clapchat.shared.api.ServerVideo("/disk/2026-01-31/VID_000$n.mp4", "VID_000$n.mp4", 7_000_000_000, "2026-01-31T1$n:07:24", us, 3840, 2880, true)
+        val robot = editor(paired = true) { it.originals = mapOf("" to app.clapchat.shared.api.OriginalsList(day, "",
+            folders = listOf(app.clapchat.shared.api.ServerFolder("/disk/2026-01-31/evening", "evening")), videos = listOf(video(4, 728 * SECOND), video(3, 22 * SECOND), video(2, null)))) }
+        robot.tool("Originals")
+        robot.idle(); rule.mainClock.advanceTimeBy(1_000)
+        shot("panel_originals")
+    }
+
+    @Test fun panelOriginalsOffline() {
+        val robot = editor(paired = true) { it.originals = mapOf("" to app.clapchat.shared.api.OriginalsList(folders = listOf(app.clapchat.shared.api.ServerFolder("/disk", "Camera disk", offline = true)))) }
+        robot.tool("Originals")
+        robot.idle(); rule.mainClock.advanceTimeBy(1_000)
+        shot("panel_originals_offline")
+    }
+
+    /** A tool of minutes says so and waits for Start. */
+    @Test fun toolAsk() {
+        val robot = editor(paired = true) { it.estimate = app.clapchat.shared.api.ToolEstimate(260) }
+        robot.tapClipAt(1 * SECOND)
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        robot.tool("Reverse")
+        robot.idle(); rule.mainClock.advanceTimeBy(1_000)
+        shot("tool_ask")
     }
 
     @Test fun panelMusicLibrary() {

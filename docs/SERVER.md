@@ -31,9 +31,7 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `CLAPCHAT_TOOLS_ENCODER` | `CLAPCHAT_PROXY_ENCODER` | Encoder for files the tools write: `cpu` (libx264) or `nvenc` |
 | `CLAPCHAT_TOOLS_NICE` | `19` | Niceness of the tools' ffmpeg and Python processes; `off` for normal priority |
 | `CLAPCHAT_TOOLS_THREADS` | CPU cores (max 8) | Parallel slow-motion workers and speech-recognition threads |
-| `CLAPCHAT_TOOLS_TIMEOUT_SECONDS` | `3600` | Longest a single tool step may take |
-| `CLAPCHAT_REVERSE_MAX_SECONDS` | `60` | Longest clip window that can be reversed |
-| `CLAPCHAT_SLOWMO_MAX_SECONDS` | `15` | Longest clip window that can be slowed down |
+| `CLAPCHAT_TOOLS_STALL_SECONDS` | `600` | A tool or a fast export is stopped when [nothing of it has moved](#how-long-and-how-large) for this long |
 | `CLAPCHAT_PYTHON` | `python3` (image: `/opt/venv/bin/python`) | Python with the packages of `server/tools/requirements.txt` |
 | `CLAPCHAT_AI_HELPER` | bundled | Path of `clapchat_ai.py`, to run a modified copy |
 | `CLAPCHAT_WHISPER_MODEL` | `small` | faster-whisper model (`tiny`, `base`, `small`, `medium`, `large-v3`) or a local model folder |
@@ -45,7 +43,6 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `CLAPCHAT_RIFE_GPU` | auto | Vulkan GPU id for RIFE (`-1` for CPU) |
 | `CLAPCHAT_RNNOISE_MODEL` | — | RNNoise model (`.rnnn`): adds ffmpeg's `arnndn` speech denoiser to Clean sound |
 | `CLAPCHAT_STABILIZE_FFMPEG` | `CLAPCHAT_FFMPEG` | An ffmpeg built with `libvidstab`, when the main one lacks it (Homebrew: `ffmpeg-full`) |
-| `CLAPCHAT_FIX_MAX_SECONDS` | `60` | Longest clip window that can be stabilized or cut out (a transparent cut-out: at most 30 s) |
 | `CLAPCHAT_MATTE_MODEL` | downloaded | Robust Video Matting ONNX file for Remove background; by default fetched once into `<models>/rvm` and checked by SHA-256 |
 | `CLAPCHAT_PERSON_MODEL` | downloaded | YOLOX-tiny ONNX file for Reframe; by default fetched once into `<models>/yolox` and checked by SHA-256 |
 | `CLAPCHAT_MATTE_DEVICE` | `auto` | `auto` (CUDA, then Core ML, then CPU, whichever onnxruntime offers), `cuda`, `coreml` or `cpu` |
@@ -55,7 +52,7 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `OPENCHATCUT_MCP_TOKEN` | — | External MCP token configured in OpenChatCut |
 | `OPENCHATCUT_MEDIA_DIR` | — | Where OpenChatCut sees `CLAPCHAT_MEDIA_DIR` (inside its `AGENT_IMPORT_ROOTS`) |
 | `OPENCHATCUT_HOST_HEADER` | — | Host header to send when OpenChatCut only accepts its own host name |
-| `OPENCHATCUT_EXPORT_TIMEOUT_SECONDS` | `3600` | Longest render to wait for |
+| `OPENCHATCUT_STALL_SECONDS` | `1800` | A render is stopped when it has not moved for this long |
 
 ## Home and away: several addresses
 Give the server every address it can be reached on, for example its home network address and its VPN name:
@@ -104,7 +101,7 @@ assets in the media folder, with proxies like uploads, and the same request made
   moving background a pixel changes by as much as the background shows through it, so opacity and clean colour come out
   of the changes over time, once those of the light are taken out; frames are read one at a time (about 1 GB at 720p and
   2 GB at 1440x1920). A shot where nothing moves, or nothing stays, is refused with a plain message. "Nothing behind" is a ProRes 4444 `.mov` with alpha
-  (about 19 MB per second at 1080p, hence the 30 s limit) that OpenChatCut imports as a transparent clip; blur and
+  (about 19 MB per second at 1080p) that OpenChatCut imports as a transparent clip; blur and
   colour are ordinary MP4s. A fix job can be stopped (`DELETE /api/v1/tools/{job}`): its process and partial file go.
   Fixed files no clip uses are deleted after `CLAPCHAT_FIX_KEEP_HOURS`, checked after each job and every hour.
 - The first caption job downloads the Whisper model (`small`: about 480 MB) into `CLAPCHAT_MODELS_DIR`.
@@ -160,7 +157,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"path": "/mnt/camera/VID_0001.mp4"}' http://localhost:8790/api/v1/assets/link
 ```
 
-The answer is an asset like any other: wait for its `state` to be `ready`, then use its id in a project. Linking the
+In the app, **Originals** in the editor's toolbar shows those folders and adds a video from them. It reads
+`GET /api/v1/originals?path=<folder>` (without a path: the allowed folders) and draws each video from its light copy when
+there is one. The answer of `link` is an asset like any other: wait for its `state` to be `ready`, then use its id in a project. Linking the
 same file again gives the same asset. Only files whose real path, links resolved, is inside those folders are taken.
 
 - **The original is only read.** The media folder holds a symbolic link; deleting the project or the asset deletes the
@@ -175,6 +174,17 @@ same file again gives the same asset. Only files whose real path, links resolved
 - **macOS** asks once, on the Mac's own screen, whether the server's Java may read a removable disk. Until someone
   answers, the asset says that the disk does not answer.
 - **Docker:** mount the folder into the container (read-only is enough) and give its path there.
+
+## How long and how large
+Clips, tools and exports have no longest length. What decides is measured:
+
+- **Time.** The app asks `POST /api/v1/projects/{id}/tools/estimate` what a tool would take; from half a minute on it says
+  so and waits for a yes. The guess starts from a desktop computer's speed and follows what this server's jobs really
+  took (`<data>/tool-costs.json`). A job says how long is left and can always be stopped.
+- **Space.** A tool is refused only when its files would not leave 2 GiB free on the disk; the message says how much to free.
+- **Memory.** The [fast export](ARCHITECTURE.md#fast-export) opens as many clips at once as a quarter of the free memory holds.
+- **Stuck work.** A job is stopped when nothing of it moves (no frame, no byte, no processor time), however long it has
+  been running.
 
 ## Pairing again
 `docker exec clapchat /opt/clapchat/bin/clapchat-server pair` prints the QR code again; add

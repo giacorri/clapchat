@@ -15,6 +15,7 @@ import app.clapchat.server.backend.FfmpegBackend
 import app.clapchat.server.backend.LinkedWindows
 import app.clapchat.server.backend.NoBackend
 import app.clapchat.server.backend.OpenChatCutBackend
+import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.LibraryList
@@ -94,6 +95,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     val store = Store(config)
     val media = Media(config)
     val assets = AssetService(config, store, media)
+    val originals = Originals(config, media, store.cacheDir.resolve("originals"))
     val library = Library(store, assets)
     val stickers = Stickers(store, assets)
     val http = HttpClient(CIO) {
@@ -103,7 +105,7 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
     private val video = VideoTools(config.tools, Proc(config.tools), config.ffmpeg, config.ffprobe)
     val backend: EditingBackend = backend ?: when (config.backend) {
         "openchatcut" -> FfmpegBackend(LinkedWindows(OpenChatCutBackend(config.openChatCut, http, store.backendDir), store, media, video, config.diskReserveBytes),
-            config.ffmpeg, config.ffprobe, config.fastExport)
+            config.ffmpeg, config.ffprobe, config.fastExport, config.tools.stallSeconds * 1000)
         else -> NoBackend()
     }
     val exports = ExportService(store, this.backend, media, SpeedCurves(store, media, video))
@@ -165,7 +167,7 @@ fun Application.clapchat(s: Services) {
             get(ApiPaths.INFO) {
                 call.respond(ServerInfo("Clapchat", Version.current, ApiPaths.VERSION, s.backend.status(), s.config.proxyShortSide,
                     addresses = ServerAddresses.all(s.config), tools = s.tools.available(), holdsSubject = s.tools.holdsSubject(), keepsStill = s.tools.keepsStill(),
-                    maxExportShortSide = s.backend.maxExportShortSide))
+                    maxExportShortSide = s.backend.maxExportShortSide, originals = s.config.linkRoots.isNotEmpty()))
             }
 
             // --- projects
@@ -200,6 +202,10 @@ fun Application.clapchat(s: Services) {
                 call.respond(status)
             }
             post(ApiPaths.LINK) { call.respond(HttpStatusCode.Created, s.assets.link(call.receive<LinkOriginal>())) }
+            get(ApiPaths.ORIGINALS) { call.respond(s.originals.list(call.request.queryParameters["path"])) }
+            get(ApiPaths.ORIGINAL_THUMBNAIL) {
+                call.respond(LocalPathContent(s.originals.thumbnail(call.request.queryParameters["path"] ?: throw badRequest("Which video? Give its path."))))
+            }
             get("${ApiPaths.ASSETS}/{id}") { call.respond(s.store.asset(call.id())?.served() ?: throw notFound("Asset")) }
             get("${ApiPaths.ASSETS}/{id}/proxy") {
                 val dir = s.store.assetCache(call.id())
@@ -213,7 +219,11 @@ fun Application.clapchat(s: Services) {
             get("${ApiPaths.ASSETS}/{id}/thumbnail") {
                 val dir = s.store.assetCache(call.id())
                 dir.resolve(Media.ALPHA_THUMBNAIL).takeIf { it.exists() }?.let { return@get call.respond(LocalPathContent(it, ContentType.Image.PNG)) }
-                val file = dir.resolve("thumbnail.jpg").takeIf { it.exists() } ?: throw notFound("Thumbnail")
+                val file = dir.resolve("thumbnail.jpg").takeIf { it.exists() }
+                    // A linked original may wait behind long ones: its picture needs none of that.
+                    ?: s.store.asset(call.id())?.takeIf { it.asset.kind == MediaKind.Video && s.store.isLinked(it) }
+                        ?.let { r -> runCatching { s.store.original(r).toRealPath() }.getOrNull() }?.let { s.originals.thumbnail(it.toString()) }
+                    ?: throw notFound("Thumbnail")
                 call.respond(LocalPathContent(file, ContentType.Image.JPEG))
             }
             get("${ApiPaths.ASSETS}/{id}/filmstrip") {
@@ -262,6 +272,10 @@ fun Application.clapchat(s: Services) {
             post("${ApiPaths.PROJECTS}/{id}/tools") {
                 val project = s.store.project(call.id()) ?: throw notFound("Project")
                 call.respond(HttpStatusCode.Accepted, s.tools.start(project, call.receive<ToolRequest>()))
+            }
+            post("${ApiPaths.PROJECTS}/{id}/tools/estimate") {
+                val project = s.store.project(call.id()) ?: throw notFound("Project")
+                call.respond(s.tools.estimate(project, call.receive<ToolRequest>()))
             }
             get("${ApiPaths.TOOLS}/{id}") { call.respond(s.store.tool(call.id()) ?: throw notFound("Tool job")) }
             delete("${ApiPaths.TOOLS}/{id}") { call.respond(s.tools.cancel(call.id()) ?: throw notFound("Tool job")) }

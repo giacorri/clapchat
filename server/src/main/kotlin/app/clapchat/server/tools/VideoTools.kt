@@ -1,5 +1,6 @@
 package app.clapchat.server.tools
 
+import app.clapchat.server.Machine
 import app.clapchat.server.TimeStretch
 import app.clapchat.shared.model.Retimed
 import app.clapchat.shared.model.StabilizeLevel
@@ -60,7 +61,9 @@ internal object VidstabMotion {
 }
 
 /** ffmpeg recipes of the server tools. Times are seconds of source time. */
-class VideoTools(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, private val ffprobe: String) {
+class VideoTools(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, private val ffprobe: String,
+                 /** The most RIFE's pictures may take on the disk at a time. */
+                 private val rifeDiskBytes: Long = 2_000_000_000) {
 
     suspend fun info(file: Path): StreamInfo {
         val out = proc.run(listOf(ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file.toString()), 60).stdout
@@ -107,13 +110,37 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
             part
         }
         val list = work.resolve("rev.txt").also { f -> f.writeText(parts.reversed().joinToString("\n") { "file '${it.name}'" }) }
-        val audio = if (hasAudio) work.resolve("rev_audio.m4a").also {
-            proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(startS), "-t", t(lenS), "-i", src.toString(), "-vn", "-af", "areverse") + aac + listOf(it.toString()))
-        } else null
+        val audio = if (hasAudio) work.resolve("rev_audio.m4a").also { reverseSound(src, startS, lenS, work, it) } else null
         proc.run(listOf(ffmpeg, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", list.toString()) +
             (audio?.let { listOf("-i", it.toString(), "-map", "0:v", "-map", "1:a", "-shortest") } ?: listOf("-map", "0:v")) +
             listOf("-c", "copy", "-movflags", "+faststart", out.toString()))
         progress(1.0)
+    }
+
+    /** ffmpeg's areverse keeps the whole sound in memory: here it is turned round on the disk, a piece at a time from the end. */
+    private suspend fun reverseSound(src: Path, startS: Double, lenS: Double, work: Path, out: Path) {
+        val raw = work.resolve("rev.pcm")
+        val turned = work.resolve("rev_turned.pcm")
+        val format = listOf("-f", "s16le", "-ar", "$SOUND_RATE", "-ac", "2")
+        proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(startS), "-t", t(lenS), "-i", src.toString(), "-map", "0:a:0", "-vn") + format + raw.toString())
+        runInterruptible(Dispatchers.IO) {
+            FileChannel.open(raw, StandardOpenOption.READ).use { ch ->
+                turned.outputStream().buffered(1 shl 16).use { o ->
+                    val buffer = ByteBuffer.allocate(1 shl 20)
+                    var end = ch.size() / STEREO_FRAME * STEREO_FRAME
+                    while (end > 0) {
+                        val from = max(0, end - buffer.capacity())
+                        buffer.clear().limit((end - from).toInt())
+                        while (buffer.hasRemaining() && ch.read(buffer, from + buffer.position()) >= 0) Unit
+                        for (i in buffer.limit() - STEREO_FRAME downTo 0 step STEREO_FRAME) o.write(buffer.array(), i, STEREO_FRAME)
+                        end = from
+                    }
+                }
+            }
+        }
+        raw.deleteIfExists()
+        proc.run(listOf(ffmpeg, "-y", "-v", "error") + format + listOf("-i", turned.toString()) + aac + out.toString())
+        turned.deleteIfExists()
     }
 
     /**
@@ -288,7 +315,7 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
      */
     suspend fun slowMotion(src: Path, info: StreamInfo, w: Int, h: Int, hasAudio: Boolean, startS: Double, lenS: Double, factor: Int, work: Path, out: Path, progress: (Double) -> Unit) {
         val video = work.resolve("slow_video.mp4")
-        if (config.rifeBin != null) rife(src, info, startS, lenS, factor, work, video, progress)
+        if (config.rifeBin != null) rife(src, info, w, h, startS, lenS, factor, work, video, progress)
         else minterpolate(src, info, w, h, startS, lenS, factor, work, video, progress)
         val audio = if (hasAudio) work.resolve("slow_audio.m4a").also {
             val tempo = List(if (factor == 4) 2 else 1) { "atempo=0.5" }.joinToString(",")
@@ -308,7 +335,7 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         val bounds = (0..pieces).map { it * frames / pieces }
         val done = DoubleArray(pieces)
         val perWorker = w.toLong() * h * MINTERPOLATE_BYTES_PER_PIXEL
-        val gate = Semaphore(min(pieces, max(1, (availableMemory() / 2 / perWorker).toInt())))
+        val gate = Semaphore(min(pieces, max(1, (Machine.availableMemory() / 2 / perWorker).toInt())))
         val parts = coroutineScope {
             (0 until pieces).map { k ->
                 async {
@@ -332,35 +359,44 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         concat(parts, work, out)
     }
 
-    /** Memory free for the tools: what the system has available, within the container's limit if there is one. */
-    private fun availableMemory(): Long {
-        val meminfo = runCatching {
-            java.io.File("/proc/meminfo").readLines().first { it.startsWith("MemAvailable:") }.split(Regex("\\s+"))[1].toLong() * 1024
-        }.getOrNull()
-        val cgroup = runCatching {
-            val max = java.io.File("/sys/fs/cgroup/memory.max").readText().trim().toLong()
-            max - java.io.File("/sys/fs/cgroup/memory.current").readText().trim().toLong()
-        }.getOrNull()
-        // Without /proc (not Linux), assume a modest machine rather than an unlimited one.
-        return listOfNotNull(meminfo, cgroup).minOrNull() ?: (4L shl 30)
-    }
-
-    private suspend fun rife(src: Path, info: StreamInfo, startS: Double, lenS: Double, factor: Int, work: Path, out: Path, progress: (Double) -> Unit) {
+    private suspend fun rife(src: Path, info: StreamInfo, w: Int, h: Int, startS: Double, lenS: Double, factor: Int, work: Path, out: Path, progress: (Double) -> Unit) {
         val bin = config.rifeBin!!
         val model = config.rifeModel ?: Path.of(bin).toAbsolutePath().parent.resolve("rife-v4.6").toString()
-        val input = work.resolve("rife_in").createDirectories()
-        val output = work.resolve("rife_out").createDirectories()
-        proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(startS), "-t", t(lenS), "-i", src.toString(), "-an",
-            "-vf", "fps=${info.fpsText}", "-q:v", "2", input.resolve("%08d.jpg").toString()))
-        val count = input.listDirectoryEntries("*.jpg").size
-        if (count < 2) throw ToolException("This clip is too short to slow down")
-        progress(0.1)
-        proc.run(listOf(bin, "-i", input.toString(), "-o", output.toString(), "-n", (count * factor).toString(), "-m", model, "-f", "%08d.png") +
-            (config.rifeGpu?.let { listOf("-g", it) } ?: emptyList()), failure = "Frame interpolation (RIFE) failed. Check the server log.")
-        progress(0.8)
-        proc.run(listOf(ffmpeg, "-y", "-v", "error", "-framerate", info.fpsText, "-i", output.resolve("%08d.png").toString()) + videoCodec() +
-            listOf("-r", info.fpsText, out.toString()))
+        // Its pictures are PNG files, some 20 MB each on a large camera: a piece at a time, the disk holds only one piece's.
+        val piece = rifePiece(w, h, factor)
+        val total = max(1, (lenS * info.fps).roundToInt())
+        val parts = mutableListOf<Path>()
+        var first = 0
+        while (first < total) {
+            // A single frame left over goes with the piece before: there is nothing to put between it and itself.
+            val last = if (total - first - piece < 2) total else first + piece
+            val input = work.resolve("rife_in").createDirectories()
+            val output = work.resolve("rife_out").createDirectories()
+            // One frame more than the piece, for the in-betweens that lead to the next one.
+            proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(startS + first / info.fps), "-t", t(min(lenS - first / info.fps, (last - first + 2) / info.fps)), "-i", src.toString(), "-an",
+                "-vf", "fps=${info.fpsText}", "-frames:v", "${last - first + 1}", "-q:v", "2", input.resolve("%08d.jpg").toString()))
+            val count = input.listDirectoryEntries("*.jpg").size
+            if (count < 2) { if (parts.isEmpty()) throw ToolException("This clip is too short to slow down"); break }
+            proc.run(listOf(bin, "-i", input.toString(), "-o", output.toString(), "-n", (count * factor).toString(), "-m", model, "-f", "%08d.png") +
+                (config.rifeGpu?.let { listOf("-g", it) } ?: emptyList()), failure = "Frame interpolation (RIFE) failed. Check the server log.")
+            parts.add(work.resolve("slow_%04d.mp4".format(parts.size)).also {
+                proc.run(listOf(ffmpeg, "-y", "-v", "error", "-framerate", info.fpsText, "-i", output.resolve("%08d.png").toString()) + videoCodec() +
+                    listOf("-frames:v", "${(if (last < total) min(count, last - first) else count) * factor}", "-r", info.fpsText, it.toString()))
+            })
+            input.toFile().deleteRecursively()
+            output.toFile().deleteRecursively()
+            first = last
+            progress(0.95 * first / total)
+        }
+        concat(parts, work, out)
     }
+
+    /** Frames of the source RIFE gets at a time: what keeps its pictures under [rifeDiskBytes], and enough to be worth starting it. */
+    private fun rifePiece(w: Int, h: Int, factor: Int): Int =
+        (rifeDiskBytes / (w.toLong() * h * RIFE_BYTES_PER_PIXEL * factor)).toInt().coerceAtLeast(RIFE_MIN_FRAMES)
+
+    /** The most the pictures of one RIFE piece take on the disk. */
+    fun rifeBytes(w: Int, h: Int, factor: Int): Long = (rifePiece(w, h, factor) + 1) * factor * w.toLong() * h * RIFE_BYTES_PER_PIXEL
 
     private suspend fun concat(parts: List<Path>, work: Path, out: Path) {
         val list = work.resolve("${out.name}.txt").also { f -> f.writeText(parts.joinToString("\n") { "file '${it.name}'" }) }
@@ -439,6 +475,9 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         private const val MIN_PIECE_FRAMES = 20
         private const val MINTERPOLATE_BYTES_PER_PIXEL = 600L
         private const val DENOISE_DB = 18
+        private const val STEREO_FRAME = 4
+        private const val RIFE_BYTES_PER_PIXEL = 2L
+        private const val RIFE_MIN_FRAMES = 12
         private val MP4_AUDIO = setOf("aac", "mp3", "ac3", "eac3", "alac", "opus")
         /** vid.stab's shakiness (1-10: how much movement to look for) and smoothing (frames each way) per level. */
         val VIDSTAB = mapOf(

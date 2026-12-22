@@ -31,6 +31,12 @@ import app.clapchat.app.testing.FakePlatform
 import app.clapchat.app.testing.FakeServer
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.api.Asset
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.OriginalsList
+import app.clapchat.shared.api.ServerFolder
+import app.clapchat.shared.api.ServerVideo
+import app.clapchat.shared.api.ToolEstimate
 import app.clapchat.shared.api.Caption
 import app.clapchat.shared.model.SourceRange
 import app.clapchat.shared.api.ToolResult
@@ -761,6 +767,81 @@ class EditorFeaturesTest {
             tool("Reframe")
             awaitProject { p -> TimelineOps.clips(p)[0].keyframes.any { it.property == AnimatedProperty.X } }
         }
+    }
+
+    @Test fun CC_EDIT_14_longWorkSaysItsTimeAndWaitsForAYes() {
+        val server = FakeServer(tools = listOf(ToolKind.Reverse))
+        server.toolResult = { _, _ -> ToolResult(asset = AssetRef("a-back", "a-back.mp4", MediaKind.Video, 4 * SECOND, 1920, 1080, true), sourceInUs = 0, sourceOutUs = 4 * SECOND) }
+        server.estimate = ToolEstimate(260)
+        server.holdTools = true
+        server.toolEta = 190
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Reverse"); idle()
+            rule.onNodeWithText("This takes about 4 min on the server. You can go on editing.").assertIsDisplayed()
+            assertEquals(0, server.toolRequests.size)
+            rule.onNodeWithContentDescription("Not now").performClick(); idle()
+            assertTrue(rule.onAllNodes(hasTestTag(TestTags.TOOL_ASK)).fetchSemanticsNodes().isEmpty())
+            tool("Reverse"); idle()
+            rule.onNodeWithText("Start").performClick(); idle()
+            assertEquals(1, server.toolRequests.size)
+            rule.onNodeWithText("Working · 3 min left").assertIsDisplayed()
+            rule.onNodeWithTag(TestTags.TOOL_STOP).performClick(); idle()
+            assertEquals(1, server.cancelledTools.size)
+            // The disk cannot hold it: said before anything starts.
+            server.estimate = ToolEstimate(260, 1, "Not enough space on the server: free 3.0 GB more.")
+            tool("Reverse"); idle()
+            rule.onNodeWithText("Not enough space on the server: free 3.0 GB more.").assertExists()
+            assertEquals(1, server.toolRequests.size)
+        }
+    }
+
+    @Test fun CC_EDIT_13_originalsOnTheServerAreBrowsedAndAddedInARow() {
+        val server = FakeServer()
+        val day = "/disk/day"
+        fun shot(n: Int, us: Long? = 90 * SECOND) = ServerVideo("$day/VID_$n.mp4", "VID_$n.mp4", 7_000_000_000, "2026-01-31T14:0$n:24", us, 3840, 2880, true)
+        server.originals = mapOf(
+            "" to OriginalsList(ServerFolder("/disk", "disk"), folders = listOf(ServerFolder(day, "day"))),
+            "/disk" to OriginalsList(ServerFolder("/disk", "disk"), folders = listOf(ServerFolder(day, "day"))),
+            day to OriginalsList(ServerFolder(day, "day"), "/disk", videos = listOf(shot(1), shot(2), shot(3, null).copy(readable = false))),
+        )
+        with(editor(server)) {
+            val before = TimelineOps.clips(Fixtures.threeClips()).map { it.assetId }
+            tool("Originals"); idle()
+            rule.onNodeWithTag(TestTags.original("day")).performClick(); idle()
+            rule.onNodeWithText("31 Jan 2026, 14:01").assertIsDisplayed()
+            rule.onNodeWithText("1:30 · VID_1.mp4").assertIsDisplayed()
+            assertTrue(rule.onAllNodes(hasTestTag(TestTags.originalAdd("VID_3.mp4"))).fetchSemanticsNodes().isEmpty(), "a broken file cannot be added")
+            rule.onNodeWithTag(TestTags.originalAdd("VID_2.mp4")).performClick()
+            awaitProject { TimelineOps.clips(it).size == before.size + 1 }
+            rule.onNodeWithTag(TestTags.originalAdd("VID_1.mp4")).performClick()
+            awaitProject { TimelineOps.clips(it).size == before.size + 2 }
+            assertEquals(listOf(before[0], "orig-VID_2.mp4", "orig-VID_1.mp4") + before.drop(1), clips().map { it.assetId }, "after the clip at the playhead, then one after the other")
+            assertEquals(90 * SECOND, clips()[1].durationUs)
+            assertEquals(0, platform.pickRequests.size)
+            // The disk goes: said in words, with a way out.
+            server.originals = mapOf("" to OriginalsList(folders = listOf(ServerFolder("/disk", "disk", offline = true))))
+            rule.onNodeWithContentDescription("Up one folder").performClick(); idle()
+            rule.onNodeWithText("There is nothing at that path. If it is on an external disk, connect it.").assertIsDisplayed()
+            rule.onNodeWithText("Up one folder").performScrollTo().performClick(); idle()
+            rule.onNodeWithText("Not connected").assertExists()
+            Unit
+        }
+    }
+
+    @Test fun CC_EDIT_13_whileItsLightCopyIsMadeThePreviewSaysSo() {
+        val server = FakeServer()
+        server.assets["a"] = Asset("a", "a.mp4", MediaKind.Video, 7_000_000_000, AssetState.Processing)
+        with(editor(server)) {
+            work.awaitUntil(what = "the preview's words") { runCatching { rule.onNodeWithText("Preparing the preview of this clip").assertExists() }.isSuccess }
+            server.assets["a"] = Asset("a", "a.mp4", MediaKind.Video, 7_000_000_000, AssetState.Ready, 4 * SECOND, 1920, 1080, true)
+            work.awaitUntil(what = "the picture") { runCatching { rule.onNodeWithText("Preparing the preview of this clip").assertDoesNotExist() }.isSuccess }
+        }
+    }
+
+    @Test fun CC_EDIT_13_withoutAllowedFoldersThereIsNoOriginalsButton() {
+        with(editor(FakeServer())) { assertTrue(rule.onAllNodes(hasText("Originals")).fetchSemanticsNodes().isEmpty()) }
     }
 
     @Test fun CC_AI_08_slowMotionAsksForFourTimesSlower() {

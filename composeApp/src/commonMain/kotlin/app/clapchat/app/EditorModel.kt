@@ -14,6 +14,8 @@ import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolState
 import app.clapchat.shared.api.LibraryItem
 import app.clapchat.shared.api.LibraryKind
+import app.clapchat.shared.api.LinkOriginal
+import app.clapchat.shared.api.ServerVideo
 import app.clapchat.shared.model.AnimatedProperty
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +75,8 @@ data class EditorState(
     val notice: String? = null,
     /** A server tool at work (captions, slow motion…); one at a time. */
     val tool: ToolUi? = null,
+    /** A tool that takes long, held until the person says to start it. */
+    val ask: ToolAsk? = null,
     /** What the last turn of an agent (or another editor) changed, until shown long enough or undone. */
     val agent: AgentChip? = null,
 )
@@ -89,6 +93,9 @@ data class AgentChip(val turn: Int, val label: String, val keptYours: Boolean = 
  * [fromChat] marks a replay asked for again (no haptics, no playhead change).
  */
 data class AgentReplay(val seq: Int, val turn: Int, val before: Project, val after: Project, val fromChat: Boolean = false)
+
+/** [request] would take about [seconds] on the server. */
+data class ToolAsk(val request: ToolRequest, val seconds: Long)
 
 data class ToolUi(val kind: ToolKind, val progress: Double, val message: String, val itemId: String? = null, val fix: app.clapchat.shared.model.PictureFix? = null)
 
@@ -132,6 +139,8 @@ class EditorModel(
     private val turnGapMs: Long = AGENT_TURN_GAP_MS,
 ) {
     companion object {
+        /** A tool expected to take longer than this many seconds says so and waits for a yes. */
+        const val ASK_FROM_S = 30L
         /** The gap that closes a turn of an outside MCP client in docs/AGENT-VISUALS.md §1.6. */
         const val AGENT_TURN_GAP_MS = 8_000L
         /** Turns whose snapshots stay in memory for Replay (§2.4). */
@@ -423,6 +432,25 @@ class EditorModel(
         }
     }
 
+    /**
+     * A video on the server's own disks as a clip after [afterClipId], used where it is: nothing is copied or uploaded.
+     * One undo step; [onAdded] gets the new clip's id.
+     */
+    fun addOriginal(video: ServerVideo, afterClipId: String?, onAdded: (String) -> Unit = {}, onFail: (String) -> Unit = {}) {
+        scope.launch {
+            val c = app.client() ?: return@launch onFail("Not connected to the server.")
+            runCatching { c.linkOriginal(LinkOriginal(video.path)) }.onSuccess { a ->
+                app.knowAsset(a)
+                val ref = AssetRef(a.id, a.name, MediaKind.Video, video.durationUs ?: a.durationUs, video.width, video.height, video.hasAudio)
+                val id = newId()
+                history.seal()
+                edit { TimelineOps.addMedia(it, listOf(ref), afterClipId) { id } }
+                history.seal()
+                onAdded(id)
+            }.onFailure { onFail(it.plain()) }
+        }
+    }
+
     /** A built-in sticker at [atUs], selected so it can be placed at once; a frame covers the whole picture. */
     fun addSticker(item: app.clapchat.shared.api.StickerInfo, atUs: Long, onAdded: () -> Unit = {}, onFail: (String) -> Unit = {}) {
         scope.launch {
@@ -675,11 +703,13 @@ class EditorModel(
 
     /**
      * Runs a server tool and turns its result into one undoable edit. The server works on its copy
-     * of the project, so local edits are saved and uploads finished first.
+     * of the project, so local edits are saved and uploads finished first. One that takes longer than [ASK_FROM_S] waits
+     * in [EditorState.ask] until it is run again [agreed].
      */
-    fun runTool(req: ToolRequest) {
+    fun runTool(req: ToolRequest, agreed: Boolean = false) {
         val c = app.client() ?: return
         if (_state.value.tool != null) return
+        _state.update { it.copy(ask = null) }
         toolRun = scope.launch {
             fun show(progress: Double, message: String) = _state.update { it.copy(tool = ToolUi(req.tool, progress, message, req.clipId, req.fix)) }
             try {
@@ -690,10 +720,17 @@ class EditorModel(
                     if (pending > 0) { show(0.0, "Uploading $pending clip(s)"); delay(1000); continue }
                     break
                 }
-                var job = startToolWhenReady(c, req) { show(0.0, it) }
+                val waiting: (String) -> Unit = { show(0.0, it) }
+                val cost = whenReady(waiting) { c.toolEstimate(project.id, req) }
+                cost?.problem?.let { why -> _state.update { it.copy(notice = why) }; return@launch }
+                if (cost != null && cost.seconds > ASK_FROM_S && !agreed) {
+                    _state.update { it.copy(ask = ToolAsk(req, cost.seconds)) }
+                    return@launch
+                }
+                var job = whenReady(waiting) { c.startTool(project.id, req) }
                 toolJobId = job.id
                 while (job.state != ToolState.Done && job.state != ToolState.Failed) {
-                    show(job.progress, job.message.ifBlank { "Working" })
+                    show(job.progress, job.message.ifBlank { "Working" } + (job.etaSeconds?.let { " · ${spell(it)} left" } ?: ""))
                     delay(1000)
                     job = runCatching { c.tool(job.id) }.getOrElse { job }
                 }
@@ -730,7 +767,7 @@ class EditorModel(
     fun cancelTool() {
         toolRun?.cancel()
         toolRun = null
-        _state.update { it.copy(tool = null) }
+        _state.update { it.copy(tool = null, ask = null) }
         val id = toolJobId ?: return
         toolJobId = null
         val c = app.client() ?: return
@@ -750,10 +787,10 @@ class EditorModel(
         runTool(ToolRequest(tool, clipId = itemId, fix = wanted))
     }
 
-    private suspend fun startToolWhenReady(c: app.clapchat.shared.api.ClapchatClient, req: ToolRequest, waiting: (String) -> Unit): ToolJob {
+    private suspend fun <T> whenReady(waiting: (String) -> Unit, call: suspend () -> T): T {
         while (true) {
             try {
-                return c.startTool(project.id, req)
+                return call()
             } catch (e: ApiException) {
                 if (e.error.code != ErrorCodes.ASSETS_NOT_READY) throw e
                 waiting("The server is preparing your clips")

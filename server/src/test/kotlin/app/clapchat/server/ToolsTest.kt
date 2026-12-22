@@ -62,14 +62,14 @@ class ToolsTest {
 
     private class Env(val api: ClapchatClient, val dir: Path, val services: Services, val url: String)
 
-    private fun withServer(block: suspend Env.() -> Unit) {
+    private fun withServer(diskReserveBytes: Long = Config().diskReserveBytes, block: suspend Env.() -> Unit) {
         val dir = Files.createTempDirectory("clapchat-tools")
         val tools = ToolsConfig(
             python = System.getenv("CLAPCHAT_PYTHON") ?: "python3",
             whisperModel = System.getenv("CLAPCHAT_WHISPER_MODEL") ?: "tiny",
             threads = 4,
         )
-        val services = Services(Config(dataDir = dir, backend = "none", tools = tools), token, FakeBackend(ByteArray(1)))
+        val services = Services(Config(dataDir = dir, backend = "none", tools = tools, diskReserveBytes = diskReserveBytes), token, FakeBackend(ByteArray(1)))
         // A real server: slow motion takes longer than the test host's time limit.
         val server = embeddedServer(Netty, port = 0) { clapchat(services) }.start(wait = false)
         try {
@@ -146,12 +146,81 @@ class ToolsTest {
         assertEquals(1_500_000L to 2_300_000L, back.sourceInUs to back.sourceOutUs)
     }
 
-    @Test fun CC_EDIT_07_reverseRefusesLongClips() = withServer {
+    @Test fun CC_EDIT_07_aLongClipIsReversedAndItsTimeIsToldFirst() = withServer {
         val long = upload(testClip(dir, "long.mp4", 62, "160x120"), "long")
         val p = api.save(project(long))
-        val e = assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.Reverse, TimelineOps.clips(p)[0].id)) }
-        assertEquals(400, e.status)
-        assertTrue("60 s" in e.error.message, e.error.message)
+        val req = ToolRequest(ToolKind.Reverse, TimelineOps.clips(p)[0].id)
+        val guess = assertNotNull(api.toolEstimate(p.id, req))
+        assertEquals(null, guess.problem)
+        assertTrue(guess.seconds > 0 && guess.bytes > 0, "$guess")
+        val rev = assertNotNull(run(p.id, req).asset)
+        assertTrue(abs(rev.durationUs - 62_000_000) < 100_000, "length ${rev.durationUs}")
+        assertTrue(durationS(file(rev), "a:0") in 61.8..62.2, "the sound is whole")
+        val input = grayFrames(testFile(dir, "long.mp4"))
+        val output = grayFrames(file(rev))
+        assertTrue(mad(output.first(), input.last()) < 4.0 && mad(output.last(), input.first()) < 4.0)
+        assertEquals(0, api.toolEstimate(p.id, req)?.seconds, "made already: nothing to wait for")
+        assertTrue(Files.exists(dir.resolve("tool-costs.json")), "the next guess knows how long this one took")
+    }
+
+    @Test fun CC_AI_07_whatTheDiskCannotHoldIsRefusedInPlainWordsAndNothingElseIs() = withServer(diskReserveBytes = Long.MAX_VALUE / 4) {
+        val p = project(AssetRef("a", "in.mp4", MediaKind.Video, 90_000_000, 160, 120, true))
+        services.store.saveAsset(AssetRecord(app.clapchat.shared.api.Asset("a", "in.mp4", MediaKind.Video, 1, AssetState.Ready, 90_000_000, 160, 120, true), "mp4"))
+        testClip(dir, "in.mp4", 90, "160x120").let { Files.move(it, services.store.original(services.store.asset("a")!!)) }
+        api.save(p)
+        val id = TimelineOps.clips(p)[0].id
+        for (req in listOf(ToolRequest(ToolKind.Reverse, id), ToolRequest(ToolKind.SlowMotion, id, factor = 4.0), ToolRequest(ToolKind.Denoise, id))) {
+            val e = assertFailsWith<ApiException> { api.startTool(p.id, req) }
+            assertEquals(413 to ErrorCodes.NO_SPACE, e.status to e.error.code)
+            assertContains(e.error.message, "Not enough space on the server")
+            assertEquals(e.error.message, api.toolEstimate(p.id, req)?.problem, "the estimate says the same before starting")
+        }
+        assertEquals(0, api.toolEstimate(p.id, ToolRequest(ToolKind.CutSilences, id))?.seconds)
+    }
+
+    @Test fun CC_AI_07_fixesTakeClipsOfAnyLengthAndTellTheirTime() = withServer {
+        val p = api.save(project(upload(testClip(dir, "long.mp4", 90, "160x120"), "a")))
+        val id = TimelineOps.clips(p)[0].id
+        for (fix in listOf(PictureFix(stabilize = StabilizeLevel.Medium), PictureFix(backdrop = Backdrop.Blur), PictureFix(backdrop = Backdrop.Clear))) {
+            val tool = if (fix.backdrop == Backdrop.Original) ToolKind.Stabilize else ToolKind.RemoveBackground
+            val guess = assertNotNull(api.toolEstimate(p.id, ToolRequest(tool, id, fix = fix)))
+            assertEquals(null, guess.problem)
+            assertTrue(guess.seconds > 0, "$fix: $guess")
+        }
+    }
+
+    @Test fun CC_EDIT_07_aLongReverseStopsWhenAskedAndLeavesNothing() = withServer {
+        val p = api.save(project(upload(testClip(dir, "long.mp4", 90), "a")))
+        val job = api.startTool(p.id, ToolRequest(ToolKind.Reverse, TimelineOps.clips(p)[0].id))
+        while (api.tool(job.id).state == ToolState.Queued) delay(20)
+        delay(500)
+        assertEquals(ToolState.Failed, api.cancelTool(job.id).state)
+        val stoppedAt = System.currentTimeMillis()
+        while (Files.list(dir.resolve("work")).use { it.count() } > 0L && System.currentTimeMillis() - stoppedAt < 5_000) delay(50)
+        assertEquals(0L, Files.list(dir.resolve("work")).use { it.count() })
+        assertEquals(listOf("a"), services.store.assets().map { it.asset.id })
+    }
+
+    @Test fun CC_AI_08_slowMotionInPiecesHasEveryFrameOnce() = runBlocking {
+        val dir = Files.createTempDirectory("clapchat-rife")
+        try {
+            // Stands in for RIFE: each picture repeated, so what comes out says which frames went in.
+            val rife = dir.resolve("rife").also { Files.writeString(it, """
+                #!/bin/sh
+                n=0
+                for f in "$2"/*.jpg; do for k in 1 2; do n=$((n+1)); ffmpeg -v error -i "${'$'}f" "$4/$(printf %08d ${'$'}n).png" < /dev/null; done; done
+                echo "${'$'}n" >> '$dir/pieces'
+            """.trimIndent().replace("${'$'}", "$")); it.toFile().setExecutable(true) }
+            val config = ToolsConfig(rifeBin = rife.toString(), rifeModel = "any")
+            val video = app.clapchat.server.tools.VideoTools(config, app.clapchat.server.tools.Proc(config), "ffmpeg", "ffprobe", rifeDiskBytes = 1)
+            val src = testClip(dir, "in.mp4", 2, "160x120")
+            val out = dir.resolve("out.mp4")
+            video.slowMotion(src, video.info(src), 160, 120, false, 0.0, 2.0, 2, Files.createDirectories(dir.resolve("work")), out) { _ -> }
+            val input = grayFrames(src); val made = grayFrames(out)
+            assertTrue(Files.readAllLines(dir.resolve("pieces")).size > 3, "drawn in pieces")
+            assertEquals(input.size * 2, made.size)
+            made.forEachIndexed { i, f -> assertTrue(mad(f, input[i / 2]) < 4.0, "frame $i is ${mad(f, input[i / 2])} away from ${i / 2}") }
+        } finally { dir.toFile().deleteRecursively() }
     }
 
     @Test fun CC_CANVAS_05_flipsMirrorThePictureAndToggleBack() = withServer {
@@ -276,7 +345,8 @@ class ToolsTest {
         val src = upload(testClip(dir, "long.mp4", 16, "160x120"), "a")
         val p = api.save(project(src))
         val id = TimelineOps.clips(p)[0].id
-        assertTrue("15 s" in assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.SlowMotion, id, factor = 2.0)) }.error.message)
+        val slow = assertNotNull(run(p.id, ToolRequest(ToolKind.SlowMotion, id, factor = 2.0)).asset)
+        assertTrue(abs(slow.durationUs - 32_000_000) < 200_000, "no longest clip: ${slow.durationUs}")
         assertEquals(400, assertFailsWith<ApiException> { api.startTool(p.id, ToolRequest(ToolKind.SlowMotion, id, factor = 3.0)) }.status)
     }
 

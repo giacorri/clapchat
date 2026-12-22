@@ -63,9 +63,9 @@ class LinkedOriginalsTest {
     }
 
     /** 12 s, a keyframe every 2 s and B-frames between: harder to cut without re-encoding than what cameras write. */
-    private fun film(file: Path, seconds: Int = 12, fromS: Double = 0.0): Path = file.also {
+    private fun film(file: Path, seconds: Int = 12, fromS: Double = 0.0, shotAt: java.time.Instant = java.time.Instant.EPOCH): Path = file.also {
         ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30:duration=${seconds + fromS}", "-f", "lavfi", "-i", "anoisesrc=seed=7:amplitude=0.4:sample_rate=48000:duration=${seconds + fromS}",
-            "-ss", "$fromS", "-vf", "noise=alls=8:all_seed=3", "-c:v", "libx264", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-f", "mp4", it.toString())
+            "-ss", "$fromS", "-vf", "noise=alls=8:all_seed=3", "-c:v", "libx264", "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac", "-metadata", "creation_time=$shotAt", "-f", "mp4", it.toString())
     }
 
     private suspend fun ClapchatClient.ready(id: String): Asset {
@@ -103,6 +103,79 @@ class LinkedOriginalsTest {
         listOf("proxy", "thumbnail", "filmstrip", "waveform").forEach { assertNotNull(api.bytes("/api/v1/assets/big/$it"), it) }
         assertEquals("big", api.linkOriginal(LinkOriginal(file.toString())).id, "the same file again is the same asset")
         assertEquals(before, state(file))
+    }
+
+    @Test fun CC_EDIT_13_aVideoJustAddedDoesNotWaitForALongOnesBetterPreview() {
+        for (n in 1..2) { film(disk.resolve("VID_$n.mp4")); film(disk.resolve("LRV_$n.lrv")) }
+        // The preview of "one" from its original takes for ever.
+        val slow = dir.resolve("slow-ffmpeg").also {
+            it.writeText("#!/bin/sh\ncase \"$*\" in *one.mp4*proxy.tmp*) exec sleep 60;; esac\nexec '${config.ffmpeg}' \"$@\"\n"); it.toFile().setExecutable(true)
+        }
+        withServer(config.copy(ffmpeg = slow.toString(), lightCopies = listOf(LightCopyName.parse("VID_*.mp4=LRV_*.lrv")))) { api, s ->
+            api.linkOriginal(LinkOriginal(disk.resolve("VID_1.mp4").toString(), "one"))
+            api.ready("one")
+            delay(500)
+            api.linkOriginal(LinkOriginal(disk.resolve("VID_2.mp4").toString(), "two"))
+            assertNotNull(api.bytes("/api/v1/assets/two/thumbnail"), "its picture is there from the start")
+            api.ready("two")
+            assertEquals(AssetService.LIGHT_PROXY, s.store.asset("one")!!.proxyVersion)
+        }
+    }
+
+    @Test fun CC_EDIT_13_theAppBrowsesTheAllowedFoldersAndSeesOnlyTheirVideos() {
+        val day = disk.resolve("day one").createDirectories()
+        val outside = dir.resolve("private").createDirectories()
+        film(outside.resolve("secret.mp4"), 1)
+        val first = film(day.resolve("VID_1.mp4"), 2); film(day.resolve("VID_2.mp4"), 3, shotAt = java.time.LocalDateTime.of(2026, 1, 31, 9, 15).atZone(java.time.ZoneId.systemDefault()).toInstant())
+        // The light copy is another picture: the thumbnail says which file it was drawn from.
+        ffmpeg("-f", "lavfi", "-i", "color=red:size=320x240:rate=30:duration=2", "-f", "mp4", day.resolve("LRV_1.lrv").toString())
+        day.resolve("broken.mp4").writeText("x"); day.resolve("notes.txt").writeText("x"); day.resolve("._VID_1.mp4").writeText("x")
+        Files.createSymbolicLink(day.resolve("escape.mp4"), outside.resolve("secret.mp4"))
+        Files.createSymbolicLink(day.resolve("way out"), outside)
+        Files.setLastModifiedTime(first, java.nio.file.attribute.FileTime.from(java.time.LocalDateTime.of(2026, 1, 31, 14, 7, 24).atZone(java.time.ZoneId.systemDefault()).toInstant()))
+        val before = state(first)
+        val c = config.copy(lightCopies = listOf(LightCopyName.parse("VID_*.mp4=LRV_*.lrv")))
+        withServer(c) { api, s ->
+            assertTrue(api.info().originals)
+            val top = api.originals()
+            assertEquals(listOf("day one"), top.folders.map { it.name }, "one allowed folder opens by itself")
+            assertEquals(null, top.parent)
+            val list = api.originals(top.folders.single().path)
+            assertEquals(disk.toString(), list.parent)
+            assertEquals(emptyList(), list.folders, "a link out of the allowed folders is not shown")
+            assertEquals(listOf("VID_1.mp4", "VID_2.mp4", "broken.mp4"), list.videos.map { it.name }.sorted())
+            val v = list.videos.single { it.name == "VID_1.mp4" }
+            assertEquals("2026-01-31T14:07:24", v.date)
+            val stamped = list.videos.single { it.name == "VID_2.mp4" }.date
+            assertEquals("2026-01-31T09:15:00", stamped, "when the camera started, not when the file was written")
+            assertEquals(320 to 240, v.width to v.height)
+            assertTrue(v.hasAudio && abs(v.durationUs!! - 2_000_000) < 50_000)
+            assertFalse(list.videos.single { it.name == "broken.mp4" }.readable)
+            val picture = dir.resolve("picture.jpg").also { Files.write(it, assertNotNull(api.bytes("/api/v1/originals/thumbnail?path=" + java.net.URLEncoder.encode(v.path, "UTF-8")))) }
+            val p = ProcessBuilder("ffmpeg", "-v", "error", "-i", picture.toString(), "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-").start().inputStream.readBytes()
+            assertTrue((p[0].toInt() and 255) > 200 && (p[1].toInt() and 255) < 60, "drawn from the light copy")
+            for (path in listOf(outside.toString(), dir.toString(), "$day/way out", "$disk/../private", "/etc")) {
+                assertEquals(403, assertFailsWith<ApiException>(path) { api.originals(path) }.status)
+                assertEquals(null, api.bytes("/api/v1/originals/thumbnail?path=" + java.net.URLEncoder.encode("$path/secret.mp4", "UTF-8")))
+            }
+            val a = api.ready(api.linkOriginal(LinkOriginal(v.path)).id)
+            assertTrue(s.store.original(s.store.asset(a.id)!!).isSymbolicLink())
+            assertEquals(before, state(first))
+            // The disk goes away: said, and back again without a restart.
+            disk.moveTo(away)
+            assertEquals(listOf("disk" to true), api.originals().folders.map { it.name to it.offline })
+            assertTrue("connect it" in assertFailsWith<ApiException> { api.originals(day.toString()) }.error.message)
+            away.moveTo(disk)
+            assertEquals(3, api.originals(day.toString()).videos.size)
+        }
+        withServer(config.copy(linkRoots = emptyList())) { api, _ ->
+            assertFalse(api.info().originals)
+            assertEquals(403, assertFailsWith<ApiException> { api.originals(disk.toString()) }.status)
+        }
+        withServer(config.copy(linkRoots = listOf(disk, outside))) { api, _ ->
+            assertEquals(listOf("disk", "private"), api.originals().folders.map { it.name })
+            assertEquals("", api.originals(disk.toString()).parent)
+        }
     }
 
     @Test fun onlyFilesReallyInsideTheAllowedFoldersCanBeLinked() {

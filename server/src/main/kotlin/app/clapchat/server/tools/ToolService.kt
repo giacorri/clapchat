@@ -12,6 +12,7 @@ import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.ToolEstimate
 import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolResult
@@ -70,6 +71,7 @@ class ToolService(private val config: Config, private val store: Store, private 
     private val video = VideoTools(cfg, proc, config.ffmpeg, config.ffprobe)
     private val ai = AiHelper(cfg, proc, config.ffmpeg, config.dataDir.resolve("bin"))
     private val workRoot: Path = config.dataDir.resolve("work")
+    private val costs = ToolCosts(config.dataDir.resolve("tool-costs.json"), config.dataDir, store.mediaDir, config.diskReserveBytes)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queue = Channel<String>(Channel.UNLIMITED)
     private val checked = CompletableDeferred<AiCheck>()
@@ -156,11 +158,59 @@ class ToolService(private val config: Config, private val store: Store, private 
                 if (fix.keep == Keep.Person && s?.matte != true) throw unavailable("Background removal is not installed on the server (onnxruntime). See docs/SERVER.md.")
             }
         }
-        plan(project, req)
+        costs.check(steps(project, req))
         val job = ToolJob(id = newId(), projectId = project.id, request = req, state = ToolState.Queued, message = "Waiting to start", createdAt = System.currentTimeMillis())
         store.saveTool(job)
         queue.trySend(job.id)
         return job
+    }
+
+    /** How long [req] would take and whether the disk holds it; anything else wrong with it is thrown as [start] would. */
+    suspend fun estimate(project: Project, req: ToolRequest): ToolEstimate = costs.estimate(steps(project, req))
+
+    /** The steps of [req] that take time and space; none for a tool that is done in a moment or leaves no file. */
+    private suspend fun steps(project: Project, req: ToolRequest): List<ToolStep> {
+        val targets = plan(project, req)
+        val t = targets.firstOrNull()
+        suspend fun fps(r: AssetRecord) = try { video.info(store.original(r)).fps } catch (_: ToolException) { 30.0 }
+        suspend fun units(r: AssetRecord, us: Long, w: Int = r.asset.width, h: Int = r.asset.height) = w.toDouble() * h / 1e6 * us / 1e6 * fps(r)
+        return when (req.tool) {
+            ToolKind.Reverse -> if (t!!.origin?.tool == ToolKind.Reverse || made(AssetOrigin(t.record.asset.id, ToolKind.Reverse, t.inUs, t.outUs)) != null) emptyList()
+                else listOf(ToolStep(ToolCosts.REVERSE, units(t.record, t.lenUs), copies = 1))
+            ToolKind.SlowMotion -> {
+                val factor = req.factor!!.toInt()
+                val a = t!!.record.asset
+                if (made(AssetOrigin(a.id, ToolKind.SlowMotion, t.inUs, t.outUs, factor.toDouble())) != null) emptyList() else listOf(ToolStep(if (cfg.rifeBin != null) ToolCosts.SLOW_RIFE else ToolCosts.SLOW, units(t.record, t.lenUs * factor), copies = 2,
+                    scratch = if (cfg.rifeBin != null) video.rifeBytes(a.width, a.height, factor) else 0))
+            }
+            ToolKind.FlipH, ToolKind.FlipV, ToolKind.Denoise -> {
+                val r = t!!.record; val a = r.asset
+                if (a.kind != MediaKind.Video || t.origin?.tool == req.tool) return emptyList()
+                val linked = store.isLinked(r)
+                val us = if (linked) PictureFixes.workWindow(t.inUs, t.outUs, a.durationUs).let { it.second - it.first } else a.durationUs
+                val source = (a.size * (us.toDouble() / a.durationUs.coerceAtLeast(1))).roundToLong()
+                val denoise = req.tool == ToolKind.Denoise
+                listOf(ToolStep(if (denoise) ToolCosts.DENOISE else ToolCosts.FLIP, units(r, us), scratch = if (linked) source else 0, resultBytes = source.takeIf { denoise }))
+            }
+            ToolKind.Stabilize, ToolKind.RemoveBackground -> {
+                val plan = planFix(project, req)
+                val a = plan.original.asset
+                val us = plan.work.second - plan.work.first
+                val steady = AssetOrigin(a.id, ToolKind.Stabilize, plan.work.first, plan.work.second, fix = PictureFix(stabilize = plan.fix.stabilize, subject = plan.fix.subject))
+                val cutOut = AssetOrigin(a.id, ToolKind.RemoveBackground, plan.work.first, plan.work.second, fix = plan.fix)
+                listOfNotNull(
+                    if (plan.fix.stabilize == StabilizeLevel.Off || made(steady) != null) null else if (plan.fix.stabilize == StabilizeLevel.Subject) {
+                        val (w, h) = ToolMath.evenFit(a.width, a.height, LOCK_LONG_SIDE)
+                        ToolStep(ToolCosts.HOLD, units(plan.original, us, w, h), scratch = (us / 1e6 * fps(plan.original) * LOCK_FRAME_BYTES).toLong())
+                    } else ToolStep(ToolCosts.STEADY, units(plan.original, us)),
+                    if (plan.fix.backdrop == Backdrop.Original || made(cutOut) != null) null else {
+                        val (w, h) = ToolMath.evenFit(a.width, a.height, MATTE_LONG_SIDE)
+                        ToolStep(if (plan.fix.keep == Keep.Still) ToolCosts.STILL else if (plan.fix.backdrop == Backdrop.Clear) ToolCosts.CUT_OUT else ToolCosts.BACKDROP, units(plan.original, us, w, h))
+                    },
+                )
+            }
+            else -> emptyList()
+        }
     }
 
     // --- planning: which clips, and is the request possible -------------------------------------
@@ -194,10 +244,7 @@ class ToolService(private val config: Config, private val store: Store, private 
 
         return when (req.tool) {
             ToolKind.Stabilize, ToolKind.RemoveBackground -> { planFix(project, req); emptyList() }
-            ToolKind.Reverse -> listOf(videoOnly(one(), "Reverse")).onEach {
-                if (it.origin?.tool != ToolKind.Reverse && it.lenUs > cfg.reverseMaxSeconds * 1e6)
-                    throw badRequest("Reverse works on up to ${cfg.reverseMaxSeconds.toInt()} s. Trim or split the clip first.")
-            }
+            ToolKind.Reverse -> listOf(videoOnly(one(), "Reverse"))
             ToolKind.FlipH, ToolKind.FlipV -> listOf(one()).onEach { if (it.record.asset.kind == MediaKind.Audio) throw badRequest("Sound has no picture to flip") }
             ToolKind.Freeze -> {
                 val at = req.atUs ?: throw badRequest("Pick the moment to freeze")
@@ -212,10 +259,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             ToolKind.SlowMotion -> {
                 val f = req.factor
                 if (f != 2.0 && f != 4.0) throw badRequest("Slow motion is 2× or 4×")
-                listOf(videoOnly(one(), "Slow motion")).onEach {
-                    if (it.lenUs > cfg.slowMotionMaxSeconds * 1e6)
-                        throw badRequest("Slow motion works on up to ${cfg.slowMotionMaxSeconds.toInt()} s. Trim or split the clip first.")
-                }
+                listOf(videoOnly(one(), "Slow motion"))
             }
             ToolKind.CutSilences -> many({ it.record.asset.hasAudio && it.lenUs > 0 }, "No clip with sound to work on")
             ToolKind.Captions -> many({ it.record.asset.hasAudio && !it.clip.muted && it.lenUs > 0 }, "No clip with sound to caption")
@@ -245,8 +289,6 @@ class ToolService(private val config: Config, private val store: Store, private 
         if (!fix.isNone) needOriginal(r)
         val what = if (req.tool == ToolKind.Stabilize) "Stabilize" else "Remove background"
         if (r.asset.kind != MediaKind.Video) throw badRequest("$what works on video clips, not photos")
-        val max = if (fix.backdrop == Backdrop.Clear) min(cfg.fixMaxSeconds, CLEAR_MAX_SECONDS) else cfg.fixMaxSeconds
-        if (!fix.isNone && src.outUs - src.inUs > max * 1e6) throw badRequest("$what works on up to ${max.toInt()} s. Trim or split the clip first.")
         val plan = FixPlan(id, r, src.inUs, src.outUs, fix)
         if (fix.stabilize == StabilizeLevel.Subject) {
             val s = fix.subject?.takeIf { it.isValid } ?: throw badRequest("Pick what to hold still first")
@@ -260,10 +302,22 @@ class ToolService(private val config: Config, private val store: Store, private 
     private inner class Reporter(job: ToolJob) {
         @Volatile var job = job
         private var lastSave = 0L
+        private val startedAt = System.currentTimeMillis()
+        /** How long the job should take, by [ToolCosts]. */
+        var guessS = 0.0
+        /** The file had been made before: this job says nothing about how long making it takes. */
+        var reused = false
+
+        /** The guess at first, then what the work done so far tells. */
+        private fun eta(progress: Double): Long? {
+            val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
+            val left = if (progress < 0.15) guessS - elapsed else elapsed / progress * (1 - progress)
+            return left.takeIf { guessS > 0 && it >= 1 }?.roundToLong()
+        }
 
         @Synchronized fun report(fraction: Double, message: String = job.message) {
             val changed = message != job.message
-            job = job.copy(progress = fraction.coerceIn(job.progress, 0.99), message = message)
+            job = job.copy(progress = fraction.coerceIn(job.progress, 0.99), message = message).let { it.copy(etaSeconds = eta(it.progress)) }
             val now = System.currentTimeMillis()
             if (changed || now - lastSave > 400) { store.saveTool(job); lastSave = now }
         }
@@ -295,6 +349,9 @@ class ToolService(private val config: Config, private val store: Store, private 
         val final = try {
             val project = store.project(queued.projectId) ?: throw ToolException("The project was deleted", ErrorCodes.NOT_FOUND)
             val targets = try { plan(project, queued.request) } catch (e: ApiFailure) { throw ToolException(e.error.message, e.error.code) }
+            // Again: the disk may have filled while the job waited its turn.
+            val steps = try { steps(project, queued.request).also(costs::check) } catch (e: ApiFailure) { throw ToolException(e.error.message, e.error.code) }
+            r.guessS = costs.seconds(steps)
             val result = when (queued.request.tool) {
                 ToolKind.Reverse -> reverse(targets.single(), work, r)
                 ToolKind.FlipH, ToolKind.FlipV -> flip(targets.single(), queued.request.tool, work, r)
@@ -307,6 +364,7 @@ class ToolService(private val config: Config, private val store: Store, private 
                 ToolKind.Stabilize, ToolKind.RemoveBackground -> fix(project, queued.request, work, r)
             }
             log.info("Tool {} {} done in {} ms: {}", queued.request.tool, id, System.currentTimeMillis() - started, result.summary)
+            if (!r.reused) costs.learn(steps, (System.currentTimeMillis() - started) / 1000.0, result.asset?.let { store.asset(it.id)?.asset?.size })
             r.job.copy(state = ToolState.Done, progress = 1.0, message = result.summary, result = result)
         } catch (e: CancellationException) {
             log.info("Tool {} {} stopped", queued.request.tool, id)
@@ -611,8 +669,9 @@ class ToolService(private val config: Config, private val store: Store, private 
      * (proxy, thumbnail, filmstrip), Ready before it is returned. The same [origin] made earlier is reused.
      */
     private suspend fun derive(src: AssetRecord, origin: AssetOrigin, label: String, ext: String, work: Path, r: Reporter, make: suspend (Path) -> Unit): AssetRef {
-        store.assets().firstOrNull { it.origin == origin && it.asset.state == AssetState.Ready && store.original(it).exists() }?.let {
+        made(origin)?.let {
             log.info("Reusing {} for {} of {}", it.asset.id, origin.tool, src.asset.id)
+            r.reused = true
             return ref(it)
         }
         val out = work.resolve("result.$ext")
@@ -627,11 +686,14 @@ class ToolService(private val config: Config, private val store: Store, private 
         Files.move(out, store.original(record), StandardCopyOption.REPLACE_EXISTING)
         store.saveAsset(record)
         r.report(0.9, "Preparing the preview")
-        assets.process(id)
+        try { assets.process(id) } catch (e: CancellationException) { store.deleteAsset(id); throw e }
         val done = store.asset(id) ?: throw ToolException("The new file disappeared")
         if (done.asset.state != AssetState.Ready) throw ToolException("The new file could not be read: ${done.asset.error}")
         return ref(done)
     }
+
+    private fun made(origin: AssetOrigin): AssetRecord? =
+        store.assets().firstOrNull { it.origin == origin && it.asset.state == AssetState.Ready && store.original(it).exists() }
 
     private fun ref(r: AssetRecord) = r.ref()
 
@@ -642,12 +704,12 @@ class ToolService(private val config: Config, private val store: Store, private 
         const val MIN_SILENCE_S = 0.4
         const val SILENCE_PAD_S = 0.12
         const val TRACK_FPS = 8.0
-        /** A transparent cut-out is ProRes 4444, about 19 MB a second at 1080p: kept shorter than other fixes. */
-        const val CLEAR_MAX_SECONDS = 30.0
         /** Longest side of a cut-out; larger sources are cut out at this size. */
         const val MATTE_LONG_SIDE = 1920
         /** Longest side of a clip with its subject held still; larger sources are made at this size. */
         const val LOCK_LONG_SIDE = 3840
+        /** The most `clapchat_ai.py lock` keeps of each frame while it works. */
+        const val LOCK_FRAME_BYTES = 500_000L
         const val SWEEP_EVERY_MS = 3_600_000L
     }
 }

@@ -77,7 +77,7 @@ data class Config(
                     token = env["OPENCHATCUT_MCP_TOKEN"],
                     hostHeader = env["OPENCHATCUT_HOST_HEADER"]?.takeIf { it.isNotBlank() },
                     mediaDir = env["OPENCHATCUT_MEDIA_DIR"]?.trimEnd('/'),
-                    exportTimeoutSeconds = env["OPENCHATCUT_EXPORT_TIMEOUT_SECONDS"]?.toLong() ?: 3600,
+                    stallSeconds = env["OPENCHATCUT_STALL_SECONDS"]?.toLong() ?: 1800,
                 ),
                 tools = ToolsConfig.fromEnv(env),
                 agent = AgentConfig.fromEnv(env),
@@ -113,5 +113,6 @@ data class OpenChatCutConfig(
     val hostHeader: String? = null,
     /** Where OpenChatCut sees [Config.mediaDir]; it must be inside its AGENT_IMPORT_ROOTS. */
     val mediaDir: String? = null,
-    val exportTimeoutSeconds: Long = 3600,
+    /** A render is stopped when it has not moved for this long; it says little while it opens large clips. */
+    val stallSeconds: Long = 1800,
 )

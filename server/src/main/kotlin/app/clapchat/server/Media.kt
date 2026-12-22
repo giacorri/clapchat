@@ -3,7 +3,13 @@ package app.clapchat.server
 import app.clapchat.shared.api.Waveform
 import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +19,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
+import java.time.Instant
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -26,7 +33,8 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /** [alpha]: a still picture with transparency (a sticker), whose previews keep it. */
-data class Probe(val kind: MediaKind, val durationUs: Long, val width: Int, val height: Int, val hasAudio: Boolean, val alpha: Boolean = false)
+/** [shotAt]: when a video was started, as its camera wrote it. */
+data class Probe(val kind: MediaKind, val durationUs: Long, val width: Int, val height: Int, val hasAudio: Boolean, val alpha: Boolean = false, val shotAt: Instant? = null)
 
 open class MediaException(message: String) : Exception(message)
 
@@ -81,7 +89,9 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
                 // A transparent video (a cut-out person): ProRes 4444 or similar, or VP9 marked with alpha_mode.
                 val alpha = video.str("pix_fmt").orEmpty().let { it.startsWith("yuva") || it.startsWith("gbrap") || it.startsWith("rgba") || it.startsWith("argb") || it.startsWith("bgra") } ||
                     video["tags"]?.jsonObject?.str("alpha_mode") == "1"
-                Probe(MediaKind.Video, ((if (picture != null && duration > 0) minOf(picture, duration) else picture ?: duration) * 1e6).toLong(), w, h, audio, alpha = alpha)
+                Probe(MediaKind.Video, ((if (picture != null && duration > 0) minOf(picture, duration) else picture ?: duration) * 1e6).toLong(), w, h, audio, alpha = alpha,
+                    // Without a clock a camera writes the format's zero, in 1904 or 1970.
+                    shotAt = root["format"]?.jsonObject?.get("tags")?.jsonObject?.str("creation_time")?.let { runCatching { Instant.parse(it) }.getOrNull() }?.takeIf { it.epochSecond > 946_684_800 })
             }
         }
     }
@@ -125,14 +135,14 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
             listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2") + (if (wholeS > 0) listOf("-t", "%.6f".format(Locale.ROOT, wholeS)) else emptyList()) +
             listOf("-movflags", "+faststart", tmp.toString())
         // A slow machine takes a few times the length of the video.
-        run(cmd, maxOf(3600, probe.durationUs / 1_000_000 * 10))
+        run(cmd)
         if (wholeS > 0 && probe(tmp).durationUs / 1e6 < wholeS - 1) throw MediaException("The preview stops before the end of the file")
         if (probe.alpha) {
             val layer = target.resolveSibling("layer.tmp.mp4")
             run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:a:0?", "-filter_complex",
                 "[0:v:0]$scale,format=yuva444p,split[c][o];[c]premultiply=inplace=1,format=yuv420p[colour];[o]alphaextract,format=yuv420p[opacity];[colour][opacity]vstack[v]",
                 "-map", "[v]", "-r", Limits.PROXY_FPS.toString()) + video +
-                listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", layer.toString()), 3600)
+                listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", layer.toString()))
             Files.move(layer, target.resolveSibling(LAYER_PROXY), StandardCopyOption.REPLACE_EXISTING)
         }
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
@@ -229,11 +239,11 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
         if (probe.kind != MediaKind.Video || probe.durationUs <= 0) return@withContext
         val fps = frames / (probe.durationUs / 1e6)
         run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-vf",
-            flatten(probe) + "fps=%.6f,scale=-2:$height,tile=${frames}x1".format(fps), "-frames:v", "1", "-q:v", "6", target.toString()), 600)
+            flatten(probe) + "fps=%.6f,scale=-2:$height,tile=${frames}x1".format(fps), "-frames:v", "1", "-q:v", "6", target.toString()))
     }
 
     /** A JPEG's EXIF quarter turn: ffprobe tells it on the frame, not on the stream, and ffmpeg applies it when it decodes. */
-    private fun turned(photo: Path): Boolean {
+    private suspend fun turned(photo: Path): Boolean {
         val out = run(listOf(config.ffprobe, "-v", "error", "-print_format", "json", "-select_streams", "v:0", "-read_intervals", "%+#1",
             "-show_entries", "frame=width:frame_side_data=rotation", photo.toString()), probeTimeoutS)
         val frame = Json.parseToJsonElement(out).jsonObject["frames"]?.jsonArray?.firstOrNull()?.jsonObject ?: return false
@@ -259,20 +269,31 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
 
     private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull
 
-    private fun run(cmd: List<String>, timeoutS: Long): String {
+    /**
+     * Runs [cmd] to its end; a stop of the caller ends it too. Without [timeoutS] it goes on as long as it moves ([Advance]):
+     * a preview takes as long as its film.
+     */
+    private suspend fun run(cmd: List<String>, timeoutS: Long? = null): String = coroutineScope {
         log.debug("run {}", cmd.joinToString(" "))
         val p = ProcessBuilder(cmd).redirectErrorStream(false).start()
-        // Reading its output waits for as long as it runs, so the time limit is kept from outside.
+        // Reading its output waits for as long as it runs, so the time limit and a stop come from outside.
         val late = AtomicBoolean()
-        val limit = CompletableFuture.runAsync({ if (p.isAlive) { late.set(true); p.destroyForcibly() } }, CompletableFuture.delayedExecutor(timeoutS, TimeUnit.SECONDS))
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val advance = Advance(config.tools.stallSeconds * 1000, p.toHandle())
+                if (timeoutS != null) delay(timeoutS * 1000) else while (!advance.stalled()) delay(2_000)
+                late.set(true)
+            } finally { p.destroyForcibly() }
+        }
         val errors = CompletableFuture.supplyAsync { p.errorStream.bufferedReader().readText() }
         val out = p.inputStream.bufferedReader().readText()
         val err = errors.get()
         p.waitFor()
-        limit.cancel(false)
-        if (late.get()) throw MediaTimeout("${cmd.first()} timed out")
+        currentCoroutineContext().ensureActive()
+        watch.cancel()
+        if (late.get()) throw MediaTimeout("${cmd.first()} did not go on")
         if (p.exitValue() != 0) throw MediaException("${cmd.first()} failed: ${err.lines().lastOrNull { it.isNotBlank() } ?: "exit ${p.exitValue()}"}")
-        return out
+        out
     }
 
     companion object {

@@ -4,6 +4,7 @@ import app.clapchat.server.backend.BackendException
 import app.clapchat.server.backend.EditingBackend
 import app.clapchat.server.backend.RenderAsset
 import app.clapchat.server.backend.RenderRequest
+import app.clapchat.server.tools.ToolCosts.Companion.gigabytes
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
@@ -40,7 +41,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.util.Locale
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
@@ -66,6 +66,8 @@ class AssetService(private val config: Config, private val store: Store, private
     private val processing = Mutex()
     /** Linked originals can take a quarter of an hour each: they queue apart, so an upload does not wait for them. */
     private val processingLinked = Mutex()
+    /** Their previews made again from the originals: a video just added must not wait for one to get its first. */
+    private val refreshingLinked = Mutex()
     private val linking = Mutex()
 
     private fun queueOf(r: AssetRecord) = if (store.isLinked(r)) processingLinked else processing
@@ -92,11 +94,9 @@ class AssetService(private val config: Config, private val store: Store, private
         val coming = store.uploads().sumOf { (it.size - offset(it.id)).coerceAtLeast(0) }
         // The file is received in the uploads folder and ends in the media folder, which may be on another disk.
         val missing = listOf(store.uploadsDir, store.mediaDir).maxOf { req.size + coming + config.diskReserveBytes - freeBytes(it) }
-        if (missing > 0) throw ApiFailure(413, ApiError(ErrorCodes.BAD_REQUEST,
+        if (missing > 0) throw ApiFailure(413, ApiError(ErrorCodes.NO_SPACE,
             "Not enough space on the server for ${req.name} (${gigabytes(req.size)}): free ${gigabytes(missing)} more and try again."))
     }
-
-    private fun gigabytes(bytes: Long) = if (bytes >= 1_000_000_000) "%.1f GB".format(Locale.ROOT, bytes / 1e9) else "${(bytes + 999_999) / 1_000_000} MB"
 
     /**
      * An asset from a file already on this machine, inside one of [Config.linkRoots]: only a symbolic link to it goes in the
@@ -119,17 +119,8 @@ class AssetService(private val config: Config, private val store: Store, private
         record.served()
     }
 
-    /** The real file at [path], links resolved. What lies outside the allowed folders gets one answer, whether it exists or not. */
-    private fun allowedOriginal(path: String): Path {
-        if (config.linkRoots.isEmpty()) throw ApiFailure(403, ApiError(ErrorCodes.BAD_REQUEST, "Using files where they are is off. Set CLAPCHAT_LINK_ROOTS on the server."))
-        val asked = runCatching { Path.of(path) }.getOrNull()?.takeIf { it.isAbsolute }?.normalize() ?: throw badRequest("The path must be absolute")
-        val real = runCatching { asked.toRealPath() }.getOrNull()
-        if (real == null && config.linkRoots.any { asked.startsWith(it.toAbsolutePath().normalize()) })
-            throw ApiFailure(404, ApiError(ErrorCodes.NOT_FOUND, "There is no file at that path. If it is on an external disk, connect it."))
-        if (real == null || config.linkRoots.none { root -> runCatching { root.toRealPath() }.getOrNull()?.let { real.startsWith(it) } == true })
-            throw ApiFailure(403, ApiError(ErrorCodes.BAD_REQUEST, "That path is not in a folder the server may use files from (CLAPCHAT_LINK_ROOTS)."))
-        if (!Files.isRegularFile(real) || !Files.isReadable(real)) throw badRequest("That path is not a file the server can read")
-        return real
+    private fun allowedOriginal(path: String): Path = config.allowed(path).also {
+        if (!Files.isRegularFile(it) || !Files.isReadable(it)) throw badRequest("That path is not a file the server can read")
     }
 
     fun status(id: String): UploadStatus {
@@ -210,7 +201,6 @@ class AssetService(private val config: Config, private val store: Store, private
                 alpha = probe.alpha && probe.kind == MediaKind.Video,
             )))
             log.info("Asset {} ready ({} {} us{})", assetId, probe.kind, probe.durationUs, if (light == null) "" else ", from its light copy")
-            // Behind the others waiting for their first preview.
             if (light != null) scope.launch { if (refreshProxy(assetId)) log.info("Asset {}: preview made from the original", assetId) }
         } catch (e: CancellationException) {
             throw e
@@ -290,7 +280,7 @@ class AssetService(private val config: Config, private val store: Store, private
 
     private suspend fun refreshProxy(assetId: String): Boolean {
         val queued = store.asset(assetId) ?: return false
-        return queueOf(queued).withLock { refreshProxyNow(assetId) }
+        return (if (store.isLinked(queued)) refreshingLinked else processing).withLock { refreshProxyNow(assetId) }
     }
 
     private suspend fun refreshProxyNow(assetId: String): Boolean {
@@ -485,7 +475,8 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         } catch (e: Exception) {
             log.error("Export {} crashed", id, e)
             store.exportFile(id).deleteIfExists()
-            job = job.copy(state = ExportState.Failed, error = offline(needed) ?: ApiError(ErrorCodes.INTERNAL, "Export failed: ${e.message}"), etaSeconds = null)
+            job = job.copy(state = ExportState.Failed, error = offline(needed)
+                ?: if (Machine.saysDiskFull(e.message)) ApiError(ErrorCodes.NO_SPACE, Machine.DISK_FULL) else ApiError(ErrorCodes.INTERNAL, "Export failed: ${e.message}"), etaSeconds = null)
         }
         store.saveExport(job)
     }

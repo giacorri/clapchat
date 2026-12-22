@@ -3,6 +3,8 @@ package app.clapchat.app
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AnimatedProperty
+import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.ServerVideo
 import app.clapchat.shared.api.ToolRequest
 import android.net.Uri
 import androidx.activity.ComponentActivity
@@ -131,6 +133,54 @@ class PhoneEndToEndTest {
             galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
             app.deleteProject(project.id)
             file.delete()
+            scenario.close()
+        }
+    }
+
+    /** A video already on the server's disks, found folder by folder and added from the phone: nothing is uploaded, and it exports. */
+    @Test fun CC_EDIT_13_anOriginalOnTheServerIsAddedAndExportedFromThePhone() {
+        assumeTrue("pass -e clapchatUrl and -e clapchatToken to run against a server", url != null && token != null)
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val scenario = ActivityScenario.launch(ComponentActivity::class.java).moveToState(Lifecycle.State.CREATED)
+        lateinit var platform: Platform
+        scenario.onActivity { platform = AndroidPlatform(it) }
+        val app = AppModel(platform)
+        runBlocking { app.testAndPair(listOf(url!!), token!!) }.getOrElse { fail("pairing failed: ${it.message}") }
+        val client = app.client()!!
+        assumeTrue("the server has no LINK_ROOTS", runBlocking { client.info() }.originals)
+        val video = runBlocking {
+            val folders = ArrayDeque(client.originals(null).folders.filter { !it.offline })
+            var found: ServerVideo? = null
+            while (found == null && folders.isNotEmpty()) {
+                val list = client.originals(folders.removeFirst().path)
+                found = list.videos.firstOrNull { it.readable && it.durationUs != null }
+                folders.addAll(list.folders.filter { !it.offline })
+            }
+            found
+        } ?: fail("no readable video in the server's folders")
+        val project = app.newProject("Originals ${System.currentTimeMillis()}")
+        val editor = EditorModel(app, project)
+        var galleryUri: String? = null
+        try {
+            var failure: String? = null
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { editor.addOriginal(video, null, onAdded = {}) { failure = it } }
+            waitFor(60_000, "the original") { failure != null || TimelineOps.clips(editor.project).isNotEmpty() }
+            assertEquals(null, failure)
+            assertEquals(video.durationUs, editor.project.assets.single().durationUs)
+            assertTrue(platform.uploads.value.isEmpty(), "nothing leaves the phone")
+            editor.edit { p -> TimelineOps.split(p, 2_000_000) }
+            editor.edit { p -> TimelineOps.delete(p, TimelineOps.clips(p).last().id) }
+            waitFor(300_000, "the light copy") { runBlocking { client.asset(editor.project.assets.single().id) }.state == AssetState.Ready }
+            editor.startExport()
+            waitFor(300_000, "export") { editor.export.value.let { it is ExportUi.Saved || it is ExportUi.Failed } }
+            val saved = editor.export.value as? ExportUi.Saved ?: fail("export failed: ${editor.export.value}")
+            galleryUri = saved.uri
+            val size = target.contentResolver.openFileDescriptor(Uri.parse(saved.uri), "r")!!.use { it.statSize }
+            assertTrue(size > 10_000, "the saved video is $size bytes")
+        } finally {
+            editor.close()
+            galleryUri?.let { target.contentResolver.delete(Uri.parse(it), null, null) }
+            app.deleteProject(project.id)
             scenario.close()
         }
     }

@@ -31,7 +31,9 @@ import java.io.IOException
  */
 @OptIn(UnstableApi::class)
 internal class ProxyCache private constructor(private val context: Context) {
-    private val cache = SimpleCache(File(context.cacheDir, "proxies"), LeastRecentlyUsedCacheEvictor(MAX_BYTES), StandaloneDatabaseProvider(context))
+    private val folder = File(context.cacheDir, "proxies")
+    private val maxBytes = room(folder)
+    private val cache = SimpleCache(folder, LeastRecentlyUsedCacheEvictor(maxBytes), StandaloneDatabaseProvider(context))
 
     /** The same file whichever address the server is reached at, at home or away. */
     private val keys = CacheKeyFactory { spec -> spec.key ?: keyOf(spec.uri.toString()) }
@@ -58,7 +60,7 @@ internal class ProxyCache private constructor(private val context: Context) {
         if (metered()) return@launch
         var kept = 0L
         for (uri in uris.distinct()) {
-            if (!isActive || kept > MAX_BYTES * 3 / 4) break
+            if (!isActive || kept > maxBytes * 3 / 4) break
             kept += bring(uri, keeping(http).createDataSourceForDownloading())
         }
     }
@@ -75,7 +77,16 @@ internal class ProxyCache private constructor(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_BYTES = 1L shl 30
+        /**
+         * What the previews may take: a quarter of what the phone would have free without them, so a long project fits on
+         * an empty phone and a full one keeps its space. Android also empties cache folders when it runs out.
+         */
+        internal fun share(freeBytes: Long, keptBytes: Long): Long = (freeBytes + keptBytes) / 4
+
+        private fun room(folder: File): Long {
+            folder.mkdirs()
+            return share(folder.usableSpace, folder.walk().filter { it.isFile }.sumOf { it.length() })
+        }
 
         internal fun keyOf(uri: String): String = uri.toUri().let { "${it.path}?${it.query.orEmpty()}" }
 

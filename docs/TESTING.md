@@ -60,6 +60,9 @@ music must drop by about 10 dB while the tone plays and come back after it, the 
 `CC_AI_05_CC_CANVAS_01_reframeAndThreeFourFromThePhone` reframes a clip from the phone (skipped with a message in 9:16, one
 undoable edit in 3:4) and checks that the 3:4 project lands in the gallery at 1080×1440.
 
+`CC_EDIT_13_anOriginalOnTheServerIsAddedAndExportedFromThePhone` finds a video in the server's `CLAPCHAT_LINK_ROOTS`, adds it
+without uploading anything and exports two seconds of it; without those folders it is skipped.
+
 `CC_OVER_03_textFontsExportFromThePhone` makes three texts in three fonts on the phone, exports them through the
 server and copies the video to the app's external files (`text-fonts.mp4`) to pull with `adb` and check frame by
 frame; `-e keepProject true` leaves its project in the app to look at.

@@ -171,6 +171,11 @@ object Icons {
     /** A file from the phone: the phone with a note on its screen. */
     val FromPhone = icon("from-phone", "S" + rr(6.5f, 2.5f, 11f, 19f, 2.5f), rr(6.5f, 2.5f, 11f, 19f, 2.5f),
         "M11.5 14.5V8.5l3-1", circle(10.3f, 14.5f, 1.3f))
+    /** Videos on the server's own disks: a drive with its light, a play mark above it. */
+    val Originals = icon("originals", "S" + rr(3f, 14f, 18f, 7f, 2.5f), rr(3f, 14f, 18f, 7f, 2.5f), "F" + circle(17f, 17.5f, 1.2f),
+        "M6.5 17.5h5", "M10 3.5v7l5.5-3.5z")
+    val Folder = icon("folder", "SM3 8.5h18V17.5a2.5 2.5 0 0 1-2.5 2.5h-13a2.5 2.5 0 0 1-2.5-2.5z",
+        "M3 17.5V6.5a2.5 2.5 0 0 1 2.5-2.5h3.5l2.5 3h7a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5h-13a2.5 2.5 0 0 1-2.5-2.5z")
     /** Music that steps down under a voice: a note and the level going down beside it. */
     val Duck = icon("duck", "M8.5 17.5V6l6-1.5v3", "S" + circle(6f, 17.5f, 2.5f), circle(6f, 17.5f, 2.5f), "M18.5 9v10M15.5 16l3 3 3-3")
     // Moods of the library's music, each drawn as what it feels like.

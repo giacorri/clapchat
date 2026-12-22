@@ -61,6 +61,18 @@
     <string name="audio_add">Add</string>
     <string name="audio_added">Added</string>
     <string name="audio_free_to_use">Every piece is free to use in your videos (CC0 or public domain). Sources and authors ship with the server.</string>
+    <string name="originals_tool">Originals</string>
+    <string name="originals_title">Originals on the server</string>
+    <string name="originals_offline">Not connected</string>
+    <string name="originals_offline_body">This folder is on a disk the server cannot see right now. Connect the disk, then try again.</string>
+    <string name="originals_empty">No videos in this folder.</string>
+    <string name="originals_up">Up one folder</string>
+    <string name="originals_unreadable">The server cannot read this video</string>
+    <string name="originals_reading">Reading…</string>
+    <string name="originals_note">Used where they are: nothing is copied or uploaded.</string>
+    <string name="tool_ask">This takes about %1$s on the server. You can go on editing.</string>
+    <string name="tool_ask_start">Start</string>
+    <string name="tool_ask_no">Not now</string>
     <string name="audio_library_offline">The library lives on your server and cannot be reached right now. Check the connection and try again.</string>
     <string name="audio_library_empty">This server has no library yet. Update the server to get music and sound effects.</string>
     <string name="audio_duck">Lower under voice-overs</string>
@@ -85,7 +97,7 @@
     <string name="saved">Saved</string>
     <string name="offline">Offline, will sync</string>
     <string name="uploading">Uploading %1$d%%</string>
-    <string name="processing">Preparing preview</string>
+    <string name="processing">Preparing the preview of this clip</string>
     <string name="upload_failed">Upload failed</string>
     <string name="mute">Mute</string>
     <string name="unmute">Unmute</string>

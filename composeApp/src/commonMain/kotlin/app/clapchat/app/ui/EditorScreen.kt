@@ -1,5 +1,9 @@
 package app.clapchat.app.ui
 
+import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import app.clapchat.shared.model.StickerMotion
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -78,6 +82,7 @@ import app.clapchat.app.SaveState
 import app.clapchat.app.generated.Res
 import app.clapchat.app.generated.*
 import app.clapchat.app.plain
+import app.clapchat.app.spell
 import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.model.Crop
@@ -96,7 +101,7 @@ import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion, Keyframe, MusicLibrary, SoundEffects, Stickers, StickerMotion, Effects, Stabilize, RemoveBackground }
+enum class Sheet { None, Speed, Volume, Text, Music, Transition, Format, Export, Chat, Adjust, Crop, Captions, Silences, SlowMotion, Keyframe, MusicLibrary, SoundEffects, Stickers, StickerMotion, Effects, Stabilize, RemoveBackground, Originals }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -224,6 +229,16 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             }
         }
     }
+    // A video from the server's disks has nothing on the phone to show while its light copy is made, which takes minutes for a
+    // long one: the server's first picture of it comes much sooner.
+    val preparing = p.assets.filter { it.kind == MediaKind.Video && assetStates[it.id] == AssetState.Processing && it.id !in app.localMedia() }.map { it.id }.toSet()
+    LaunchedEffect(preparing) {
+        while (true) {
+            for (id in preparing) if (id !in images.thumbnails) app.images.server(ApiPaths.assetThumbnail(id))?.let { images.thumbnails[id] = it }
+            if (preparing.all { it in images.thumbnails }) break
+            delay(1_000)
+        }
+    }
     LaunchedEffect(Unit) { if (pickOnOpen) app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, null) } }
 
     val selectedClip = TimelineOps.clips(p).firstOrNull { it.id == state.selectedId }
@@ -265,7 +280,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     fun open(s: Sheet) { if (s.isPanel()) model.beginPanel() else model.endPanel(); sheet = s }
     fun closePanel(keep: Boolean) {
         // ✕ on a fix panel also stops the fix it started; ✓ lets it finish while the editing goes on.
-        if (!keep && (sheet == Sheet.Stabilize || sheet == Sheet.RemoveBackground) && state.tool?.itemId == state.selectedId) model.cancelTool()
+        if (!keep && (sheet == Sheet.Stabilize || sheet == Sheet.RemoveBackground) && (state.tool?.itemId ?: state.ask?.request?.clipId) == state.selectedId) model.cancelTool()
         // ✓ with a box still open confirms it, as its button does.
         if (keep) subjectPicker?.confirm()
         subjectBox = null
@@ -346,6 +361,10 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     if (TimelineOps.clips(shown).isEmpty()) {
                         Text(stringResource(Res.string.empty_timeline), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
                     }
+                    TimelineOps.clipAt(shown, playhead)?.first?.takeIf { it.assetId in preparing }?.let { clip ->
+                        images.thumbnails[clip.assetId]?.let { Image(it, null, Modifier.matchParentSize().alpha(0.45f), contentScale = ContentScale.Fit) }
+                        Text(stringResource(Res.string.processing), style = Type.caption, textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                    }
                     subjectBox?.let { box -> SubjectFrame(shown, playhead, box, { subjectBox = it }, Modifier.matchParentSize()) }
                     if (voiceOver) VoiceOverPreviewOverlay(voice, Modifier.matchParentSize())
                 }
@@ -367,6 +386,15 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     )
                 }
                 IconButton(Icons.Close, stringResource(Res.string.fix_stop), { model.cancelTool() }, Modifier.testTag(TestTags.TOOL_STOP), size = 18.dp)
+            }
+        }
+        state.ask?.let { ask ->
+            // Work of minutes says so before it starts.
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).testTag(TestTags.TOOL_ASK), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(Res.string.tool_ask, spell(ask.seconds)), style = Type.caption, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                PrimaryButton(stringResource(Res.string.tool_ask_start), { model.runTool(ask.request, agreed = true) }, icon = Icons.Play)
+                IconButton(Icons.Close, stringResource(Res.string.tool_ask_no), { model.cancelTool() }, size = 18.dp)
             }
         }
         val agentPrefix = stringResource(Res.string.agent_summary, "%s")
@@ -605,6 +633,7 @@ private fun ToolRow(
                     ToolButton(Icons.Plus, stringResource(Res.string.add_media), {
                         app.platform.pickMedia(setOf(MediaKind.Video, MediaKind.Image)) { model.addMedia(it, TimelineOps.clipAt(p, playhead)?.first?.id) }
                     })
+                    if (app.info.collectAsState().value?.originals == true) ToolButton(Icons.Originals, stringResource(Res.string.originals_tool), { open(Sheet.Originals) })
                     ToolButton(Icons.Audio, stringResource(Res.string.tool_audio), { onAudioTools(true) })
                     ToolButton(Icons.Text, stringResource(Res.string.tool_text), { model.edit { pr -> TimelineOps.addText(pr, defaultText, playhead) }; open(Sheet.Text) },
                         enabled = TimelineOps.clips(p).isNotEmpty())

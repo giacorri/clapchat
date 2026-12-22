@@ -1,6 +1,7 @@
 package app.clapchat.server.backend
 
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -34,6 +35,8 @@ class McpClient(
     private val token: String?,
     private val hostHeader: String? = null,
     private val clientName: String = "clapchat-server",
+    /** Longest wait for one answer; null keeps [http]'s own. Taking in a hundred large clips is one call. */
+    private val answerMs: Long? = null,
 ) {
     private val ids = AtomicLong(1)
     private var sessionId: String? = null
@@ -85,6 +88,7 @@ class McpClient(
 
     private suspend fun post(body: JsonObject): JsonObject? {
         val resp = http.post(endpoint) {
+            answerMs?.let { timeout { requestTimeoutMillis = it } }
             token?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             hostHeader?.let { header(HttpHeaders.Host, it); header(HttpHeaders.Origin, "http://$it") }
             sessionId?.let { header("mcp-session-id", it) }

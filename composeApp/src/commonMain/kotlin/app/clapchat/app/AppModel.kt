@@ -48,6 +48,16 @@ fun Throwable.plain(): String = when (this) {
     }
 }
 
+/** A wait in words, rounded as a person would say it. */
+fun spell(seconds: Long): String {
+    val minutes = (seconds + 30) / 60
+    return when {
+        seconds < 60 -> "${(seconds + 4) / 5 * 5} s"
+        minutes < 60 -> "$minutes min"
+        else -> "${minutes / 60} h" + (minutes % 60 / 5 * 5).let { if (it == 0L) "" else " $it min" }
+    }
+}
+
 /** How long a deleted project can be brought back. */
 internal const val UNDO_DELETE_MS = 4_000L
 
@@ -298,6 +308,8 @@ class AppModel(
     /** The server's library as last loaded, so the Audio panel opens on it at once (and offline). */
     var library: List<app.clapchat.shared.api.LibraryItem>? = null
     /** The mood or family last picked in the library, per kind, so the panel opens where it was left. */
+    /** The server folder last looked in for originals. */
+    var originalsFolder: String? = null
     val libraryCategory = mutableMapOf<app.clapchat.shared.api.LibraryKind, String>()
 
     /** The built-in stickers as last loaded, so the Stickers panel opens on them at once. */

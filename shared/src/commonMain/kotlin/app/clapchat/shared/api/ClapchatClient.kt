@@ -105,6 +105,11 @@ class ClapchatClient(
         bearerAuth(token); contentType(ContentType.Application.Json); setBody(req)
     }.ok()
 
+    /** What is in the server folder at [path]; null lists the allowed folders. */
+    suspend fun originals(path: String? = null): OriginalsList = http.get(ApiPaths.ORIGINALS.drop(1)) {
+        bearerAuth(token); path?.let { parameter("path", it) }
+    }.ok()
+
     suspend fun asset(id: String): Asset = http.get(ApiPaths.asset(id).drop(1)) { bearerAuth(token) }.ok()
 
     /** The built-in music and sound effects; empty on a server from before the library. */
@@ -143,6 +148,12 @@ class ClapchatClient(
         contentType(ContentType.Application.Json)
         setBody(req)
     }.ok()
+
+    /** What [req] would take, or null on a server from before estimates. A request it cannot do throws as [startTool] would. */
+    suspend fun toolEstimate(projectId: String, req: ToolRequest): ToolEstimate? {
+        val resp = http.post(ApiPaths.projectToolEstimate(projectId).drop(1)) { bearerAuth(token); contentType(ContentType.Application.Json); setBody(req) }
+        return if (resp.status == HttpStatusCode.NotFound || resp.status == HttpStatusCode.MethodNotAllowed) null else resp.ok()
+    }
 
     suspend fun tool(id: String): ToolJob = http.get(ApiPaths.tool(id).drop(1)) { bearerAuth(token) }.ok()
 

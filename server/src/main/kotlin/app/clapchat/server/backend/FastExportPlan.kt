@@ -16,6 +16,7 @@ import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.TrackKind
 import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.TransitionKind
+import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.math.min
@@ -81,9 +82,6 @@ fun whyNotFast(request: RenderRequest): String? {
             (source.asset.kind == MediaKind.Video && clip.sourceOutUs > source.asset.durationUs)
         ) return "Source window is outside the clip"
     }
-    // FFmpeg opens every clip at once: about 9 bytes a source pixel each, measured with 4K HEVC.
-    val pixels = TimelineOps.clips(project).sumOf { c -> request.assets.getValue(c.assetId).asset.let { it.width.toLong() * it.height } }
-    if (pixels * 9 > MAX_DECODER_BYTES) return "Too many large clips to open together"
     for (text in TimelineOps.allTexts(project)) {
         if (text.keyframes.isNotEmpty() || text.effects.isNotEmpty()) return "Animated text or caption"
         if (text.style.align != TextAlign.Center) return "Non-centered text uses different backend alignment"
@@ -101,14 +99,12 @@ fun whyNotFast(request: RenderRequest): String? {
     return null
 }
 
-private const val MAX_DECODER_BYTES = 3_000_000_000L
-
 private fun Transform.valid() =
     x.isFinite() && y.isFinite() && scale.isFinite() && scale > 0
 
 /** [seekS]: where reading starts, in whole seconds of the file; its timestamps then count from there. */
 internal data class FastInput(val path: Path, val still: Boolean = false, val seekS: Long = 0)
-internal data class FastExportPlan(val inputs: List<FastInput>, val graph: String, val frames: Long, val hasAudio: Boolean)
+internal data class FastExportPlan(val inputs: List<FastInput>, val graph: String, val frames: Long, val fps: Int, val hasAudio: Boolean)
 internal data class FastSource(
     val matrix: String?,
     val range: String,
@@ -122,11 +118,19 @@ internal enum class SourceRotation(val swapsDimensions: Boolean = false) {
     Counterclockwise(true),
 }
 
+/** Clips [first] to [last] of the main track, the frames [from] until [end] of the video. */
+internal data class FastPart(val first: Int, val last: Int, val from: Long, val end: Long)
+
+/**
+ * What FFmpeg is asked to draw: the whole video, or one [FastPart] of its picture. FFmpeg opens every file of a graph at
+ * once, so a long timeline of large clips is drawn a part at a time ([FfmpegBackend]); the frames are the same ones.
+ */
 internal class FastGraph(
     private val request: RenderRequest,
     private val scratch: Path,
     private val sources: Map<Path, FastSource>,
 ) {
+    private val clips = TimelineOps.clips(request.project)
     private val fps = request.fps
     private val size = request.project.format.size(request.shortSide)
     private val width = size.first
@@ -137,15 +141,78 @@ internal class FastGraph(
     private val filters = mutableListOf<String>()
     private val video = mutableListOf<String>()
     private val audio = mutableListOf<String>()
-    private var videoFrames = 0L
+    private var firstInput = 0
+    /** Where each clip starts, in frames, and after them where the last one ends. */
+    private val starts = clips.map { frames(it).toLong() }.runningFold(0L, Long::plus)
+    private val layers = textLayers()
+    /** Length of the video, in frames. */
+    val length: Long = maxOf(
+        starts.last(), fps.toLong(),
+        request.sounds().maxOfOrNull { frame(it.startUs) + window(it.sourceInUs, it.sourceOutUs, it.speed).third.toLong() } ?: 0,
+        layers.flatten().maxOfOrNull { span(it).last + 1 } ?: 0,
+    )
 
+    /** The most clips from [first] on that open within [memory] bytes, and never none. */
+    fun part(first: Int, memory: Long): FastPart {
+        var last = first
+        var used = bytes(first)
+        while (last < clips.lastIndex) {
+            used += bytes(last + 1)
+            if (used > memory) break
+            last++
+        }
+        return FastPart(first, last, starts[first], if (last == clips.lastIndex) length else starts[last + 1])
+    }
+
+    /** What clip [i] and the texts that begin on it take while they are open. */
+    private fun bytes(i: Int): Long {
+        val asset = request.assets.getValue(clips[i].assetId).asset
+        val texts = layers.flatten().count { span(it).first in starts[i]..<starts[i + 1] }
+        return asset.width.toLong() * asset.height * CLIP_BYTES_PER_PIXEL + texts * width.toLong() * height * TEXT_BYTES_PER_PIXEL
+    }
+
+    /** The video as one job. */
     fun build(): FastExportPlan {
-        TimelineOps.clips(request.project).forEach(::clip)
-        var frames = maxOf(videoFrames, fps.toLong())
+        clips.indices.forEach { clip(it, picture = true, sound = true) }
+        draw(FastPart(0, clips.lastIndex, 0, length))
+        sounds()
+        return plan(length)
+    }
+
+    /** The picture of [part] alone. Each graph is made by a [FastGraph] of its own. */
+    fun picture(part: FastPart): FastExportPlan {
+        (part.first..part.last).forEach { clip(it, picture = true, sound = false) }
+        draw(part)
+        return plan(part.end - part.from)
+    }
+
+    /** The sound of the whole video alone, after [others] inputs that are not the graph's. */
+    fun sound(others: Int): FastExportPlan {
+        firstInput = others
+        clips.indices.forEach { clip(it, picture = false, sound = true) }
+        sounds()
+        return plan(length)
+    }
+
+    private fun plan(frames: Long) = FastExportPlan(inputs, filters.joinToString(";\n"), frames, fps, audio.isNotEmpty())
+
+    /** Texts in layers where none overlap, as the timeline stacks them. */
+    private fun textLayers(): List<List<TextItem>> {
+        val layers = mutableListOf<MutableList<TextItem>>()
+        TimelineOps.allTexts(request.project).sortedBy { it.startUs }.forEach { text ->
+            val layer = layers.firstOrNull { it.last().let { prior -> prior.startUs + prior.durationUs <= text.startUs } }
+                ?: mutableListOf<TextItem>().also(layers::add)
+            layer.add(text)
+        }
+        return layers
+    }
+
+    private fun span(text: TextItem): LongRange = frame(text.startUs).toLong().let { it..<it + frame(text.durationUs).coerceAtLeast(1) }
+
+    private fun sounds() {
         for (sound in request.sounds()) {
             val start = frame(sound.startUs)
             val (from, end, length) = window(sound.sourceInUs, sound.sourceOutUs, sound.speed)
-            frames = maxOf(frames, start.toLong() + length)
             if (sound.volume > 0) {
                 val curve = SoundMix.duckCurve(request.project, sound).map { (us, gain) -> frame(us).toLong() to gain }
                 val fade = sound.effects.filterIsInstance<AudioFadeEffect>().firstOrNull()
@@ -153,44 +220,56 @@ internal class FastGraph(
                 mix(input(request.soundAsset(sound).original, seekS = seek), seek, from, end, start.toLong(), length, sound.speed, sound.volume, curve, fade)
             }
         }
-        val textLayers = mutableListOf<MutableList<TextItem>>()
-        TimelineOps.allTexts(request.project).sortedBy { it.startUs }.forEach { text ->
-            val layer = textLayers.firstOrNull { it.last().let { prior -> prior.startUs + prior.durationUs <= text.startUs } }
-                ?: mutableListOf<TextItem>().also(textLayers::add)
-            layer.add(text)
-            frames = maxOf(frames, frame(text.startUs).toLong() + frame(text.durationUs).coerceAtLeast(1))
-        }
-        filters += video.joinToString("") + "concat=n=${video.size}:v=1:a=0,settb=1/$fps,setpts=N," +
-            "tpad=stop_mode=add:stop=${frames - videoFrames}[picture]"
-        var picture = "[picture]"
-        // Text tracks are drawn bottom to top, then the earliest item on each track first.
-        for ((i, text) in textLayers.asReversed().flatten().withIndex()) {
-            val path = scratch.resolve("text-$i.png")
-            check(ImageIO.write(TextRaster.draw(text, request.project.format, layout.first, layout.second, mapping), "png", path.toFile()))
-            val raster = input(path)
-            val label = "[text$i]"
-            val start = frame(text.startUs)
-            val end = start + frame(text.durationUs).coerceAtLeast(1)
-            filters += "[$raster:v]scale=$width:$height:out_color_matrix=bt709:out_range=tv,format=yuva420p[raster$i]"
-            filters += "${picture}[raster$i]overlay=format=yuv420:eof_action=repeat:enable='between(n,$start,${end - 1})'$label"
-            picture = label
-        }
-        filters += "${picture}format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
         if (audio.isNotEmpty()) {
             // adelay/apad can emit synthesized samples with missing timestamps.
             filters += audio.joinToString("") + "amix=inputs=${audio.size}:normalize=0:dropout_transition=0," +
-                "apad,atrim=end_sample=${samples(frames)},asettb=1/$AUDIO_RATE,asetpts=N[a]"
+                "apad,atrim=end_sample=${samples(length)},asettb=1/$AUDIO_RATE,asetpts=N[a]"
         }
-        return FastExportPlan(inputs, filters.joinToString(";\n"), frames, audio.isNotEmpty())
     }
 
-    private fun clip(clip: Clip) {
+    private fun draw(part: FastPart) {
+        filters += video.joinToString("") + "concat=n=${video.size}:v=1:a=0,settb=1/$fps,setpts=N," +
+            "tpad=stop_mode=add:stop=${part.end - starts[part.last + 1]}[picture]"
+        var picture = "[picture]"
+        // Text tracks are drawn bottom to top, then the earliest item on each track first.
+        for ((i, text) in layers.asReversed().flatten().withIndex()) {
+            val shown = span(text)
+            if (shown.last < part.from || shown.first >= part.end) continue
+            val path = scratch.resolve("text-$i.png")
+            if (Files.notExists(path)) check(ImageIO.write(TextRaster.draw(text, request.project.format, layout.first, layout.second, mapping), "png", path.toFile()))
+            val raster = input(path)
+            val label = "[text$i]"
+            filters += "[$raster:v]scale=$width:$height:out_color_matrix=bt709:out_range=tv:$CHROMA,format=yuva420p[raster$i]"
+            filters += "${picture}[raster$i]overlay=format=yuv420:eof_action=repeat:enable='between(n,${shown.first - part.from},${shown.last - part.from})'$label"
+            picture = label
+        }
+        filters += "${picture}format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709[v]"
+    }
+
+    private fun isStill(clip: Clip) = request.assets.getValue(clip.assetId).asset.kind == MediaKind.Image
+    private fun frames(clip: Clip): Int =
+        if (isStill(clip)) frame(clip.durationUs).coerceAtLeast(1) else window(clip.sourceInUs, clip.sourceOutUs, clip.speed).third
+
+    private fun clip(i: Int, picture: Boolean, sound: Boolean) {
+        val clip = clips[i]
         val asset = request.assets.getValue(clip.assetId)
-        val still = asset.asset.kind == MediaKind.Image
-        val (from, end, frames) = if (still) Triple(0, 0, frame(clip.durationUs).coerceAtLeast(1))
-            else window(clip.sourceInUs, clip.sourceOutUs, clip.speed)
+        val still = isStill(clip)
+        val heard = sound && !still && asset.asset.hasAudio && !clip.muted && clip.volume > 0.0
+        if (!picture && !heard) return
+        val frames = frames(clip)
+        val (from, end) = if (still) 0 to 0 else window(clip.sourceInUs, clip.sourceOutUs, clip.speed).let { it.first to it.second }
         val seek = if (still) 0 else seekFor(from)
         val index = input(asset.original, still, seek)
+        if (picture) show(clip, asset, index, seek, from, end, frames)
+        if (heard) {
+            val keys = mapping.volumeKeyframes(emptyList(), clip.volume, clip.effects, clip.durationUs)
+                .map { (us, gain) -> frame(us).toLong() to gain }
+            mix(index, seek, from, end, starts[i], frames, clip.speed, clip.volume, keys, null)
+        }
+    }
+
+    private fun show(clip: Clip, asset: RenderAsset, index: Int, seek: Long, from: Int, end: Int, frames: Int) {
+        val still = isStill(clip)
         val source = OccMapping.Source(asset.asset.width, asset.asset.height)
         val place = mapping.place(clip.transform, clip.crop, source)
         val contain = min(width.toDouble() / source.width, height.toDouble() / source.height)
@@ -213,22 +292,16 @@ internal class FastGraph(
         val inputColor = metadata.matrix?.let { ":in_color_matrix=$it:in_range=${metadata.range}" }.orEmpty()
         val resize = if (plain && source.width == width && source.height == height &&
             metadata.matrix == "bt709" && metadata.range == "tv") "" else
-            "scale=$drawW:$drawH:flags=lanczos+accurate_rnd$inputColor:out_color_matrix=bt709:out_range=tv,"
+            "scale=$drawW:$drawH:flags=lanczos+accurate_rnd$inputColor:out_color_matrix=bt709:out_range=tv${if (plain) ":$CHROMA" else ""},"
         val layer = if (plain) output else "[layer$index]"
         filters += "[$index:v:0]$timing,$resize$layout,setsar=1$layer"
         if (!plain) {
             filters += "color=black:s=${width}x$height:r=$fps,trim=end_frame=$frames[canvas$index]"
             val x = width * (0.5 + place.x / 100)
             val y = height * (0.5 + place.y / 100)
-            filters += "[canvas$index]${layer}overlay=x='round($x-overlay_w/2)':y='round($y-overlay_h/2)':format=yuv444:shortest=1,format=yuv420p$output"
+            filters += "[canvas$index]${layer}overlay=x='round($x-overlay_w/2)':y='round($y-overlay_h/2)':format=yuv444:shortest=1,scale=$CHROMA,format=yuv420p$output"
         }
         video += output
-        if (!still && asset.asset.hasAudio && !clip.muted && clip.volume > 0.0) {
-            val keys = mapping.volumeKeyframes(emptyList(), clip.volume, clip.effects, clip.durationUs)
-                .map { (us, gain) -> frame(us).toLong() to gain }
-            mix(index, seek, from, end, videoFrames, frames, clip.speed, clip.volume, keys, null)
-        }
-        videoFrames += frames
     }
 
     private fun mix(index: Int, seek: Long, from: Int, end: Int, start: Long, frames: Int, speed: Double, level: Double,
@@ -259,7 +332,7 @@ internal class FastGraph(
         audio += label
     }
 
-    private fun input(path: Path, still: Boolean = false, seekS: Long = 0): Int = inputs.size.also {
+    private fun input(path: Path, still: Boolean = false, seekS: Long = 0): Int = (firstInput + inputs.size).also {
         inputs += FastInput(path.toAbsolutePath(), still, seekS)
     }
 
@@ -278,6 +351,12 @@ internal class FastGraph(
 
     companion object {
         const val AUDIO_RATE = 48_000
+        /** Where H.264 has its colour samples. Unsaid, newer FFmpegs take it from the other clips of the same graph. */
+        private const val CHROMA = "out_h_chr_pos=0:out_v_chr_pos=128"
+        /** What FFmpeg holds of each open clip: decoder pictures and the queues between its threads. Measured with 4K HEVC. */
+        private const val CLIP_BYTES_PER_PIXEL = 10L
+        /** A text is a picture as large as the video, kept with its transparency and once more converted. */
+        private const val TEXT_BYTES_PER_PIXEL = 7L
         private const val SEEK_MARGIN_S = 2L
         private const val BROWSER_TIMESTAMP_TOLERANCE_US = 1_000
     }

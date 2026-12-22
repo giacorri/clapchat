@@ -1,5 +1,6 @@
 package app.clapchat.server.backend
 
+import app.clapchat.server.Advance
 import app.clapchat.server.OpenChatCutConfig
 import app.clapchat.shared.api.BackendStatus
 import app.clapchat.shared.api.ErrorCodes
@@ -21,6 +22,8 @@ import app.clapchat.shared.model.VideoFx
 import app.clapchat.shared.model.VideoFxItem
 import app.clapchat.shared.model.VideoFxLook
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.delete
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
@@ -86,13 +89,13 @@ class OpenChatCutBackend(
     private val log = LoggerFactory.getLogger(OpenChatCutBackend::class.java)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun mcp() = McpClient(http, config.url + config.mcpPath, config.token, config.hostHeader)
+    private fun mcp(answerMs: Long? = config.stallSeconds * 1000) = McpClient(http, config.url + config.mcpPath, config.token, config.hostHeader, answerMs = answerMs)
 
     override suspend fun status(): BackendStatus {
         if (config.token.isNullOrBlank()) return BackendStatus(kind, false, "OPENCHATCUT_MCP_TOKEN is not set")
         if (config.mediaDir.isNullOrBlank()) return BackendStatus(kind, false, "OPENCHATCUT_MEDIA_DIR is not set")
         return try {
-            val client = mcp()
+            val client = mcp(answerMs = null)
             client.initialize()
             val missing = REQUIRED_TOOLS - client.toolNames()
             if (missing.isNotEmpty()) BackendStatus(kind, false, "OpenChatCut is missing tools: ${missing.joinToString()}. Clapchat is tested with $TESTED_VERSION.")
@@ -695,12 +698,15 @@ class OpenChatCutBackend(
             else -> "480p"
         }
         var renderId: String? = null
-        val deadline = System.currentTimeMillis() + config.exportTimeoutSeconds * 1000
         try {
-            return pollExport(client, args, request, progress, resolution, deadline) { renderId = it }
+            return pollExport(client, args, request, progress, resolution) { renderId = it }
         } catch (e: CancellationException) {
             renderId?.let { withContext(NonCancellable) { cancelRender(it) } }
             throw e
+        } catch (e: StalledRender) {
+            renderId?.let { cancelRender(it) }
+            throw BackendException(ErrorCodes.BACKEND_FAILED,
+                "OpenChatCut's render stopped moving for ${Advance.minutes(config.stallSeconds * 1000)}, so it was stopped. Export again; if it happens again, restart OpenChatCut.")
         }
     }
 
@@ -725,16 +731,18 @@ class OpenChatCutBackend(
             .onFailure { log.warn("OpenChatCut render {} could not be cancelled: {}", renderId, it.message) }
     }
 
+    private class StalledRender : Exception()
+
     private suspend fun pollExport(
         client: McpClient,
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
         request: RenderRequest,
         progress: suspend (RenderProgress) -> Unit,
         resolution: String?,
-        deadline: Long,
         started: (String) -> Unit,
     ): String {
         var renderId: String? = null
+        val advance = Advance(config.stallSeconds * 1000)
         while (true) {
             val r = client.call("export_video", args {
                 if (renderId == null) {
@@ -746,7 +754,7 @@ class OpenChatCutBackend(
             })
             renderId = r["renderId"].str() ?: renderId
             renderId?.let(started)
-            // A stale or rejected answer carries no status: without this the loop would wait for the deadline.
+            // A stale or rejected answer carries no status: without this the loop would wait for the render to be called stuck.
             r["outcome"].str()?.takeIf { it == "stale" || it == "rejected" }?.let {
                 throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut stopped the render ($it): ${r["message"].str() ?: r}")
             }
@@ -759,7 +767,8 @@ class OpenChatCutBackend(
             val total = r["totalFrames"]?.jsonPrimitive?.intOrNull
             val msg = if (done != null && total != null) "Rendering frame $done of $total" else "Rendering"
             progress(RenderProgress(0.18 + 0.74 * (pct / 100.0).coerceIn(0.0, 1.0), msg))
-            if (System.currentTimeMillis() > deadline) throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut render took longer than ${config.exportTimeoutSeconds} s")
+            advance.report("render", "$renderId ${r["status"]} $pct $done")
+            if (advance.stalled()) throw StalledRender()
             if (renderId == null) delay(1000)
         }
     }
@@ -767,6 +776,8 @@ class OpenChatCutBackend(
     private suspend fun download(path: String, output: Path) {
         val tmp = output.resolveSibling(output.fileName.toString() + ".part")
         http.prepareGet(config.url + path) {
+            // As long as bytes arrive: a long 4K video is gigabytes.
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS; socketTimeoutMillis = config.stallSeconds * 1000 }
             config.hostHeader?.let { header(HttpHeaders.Host, it) }
         }.execute { resp ->
             if (!resp.status.isSuccess()) throw BackendException(ErrorCodes.BACKEND_FAILED, "Could not download the render (HTTP ${resp.status.value})")

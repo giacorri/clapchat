@@ -74,7 +74,7 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    over the main track has a player of its own (`LayerPlayers`), readied 1.5 s ahead and kept on the playhead's frame,
    drawn by `LayerView`, which puts the two halves of a `layer.mp4` together; until its first picture, or on a server
    without that file, a still of its first frame stands in. The proxies a
-   project uses are brought to the phone when it opens (`ProxyCache`, up to 1 GB, not on a metered connection), under an
+   project uses are brought to the phone when it opens (`ProxyCache`, up to a quarter of the phone's free space, not on a metered connection), under an
    address that names their version (`Asset.proxyVersion`): scrubbing asks for pictures of other clips many times a
    second, far more than a network answers. Until a proxy is there, the timeline's own small pictures stand in while
    scrubbing (`PreviewPlayer.stills`). A clip
@@ -136,6 +136,10 @@ The OpenChatCut adapter is tested against v0.2.18 and its main branch at bc6aaaf
 cropped or shrunken clips, constant speed, still text and captions, clip sound, music, sounds, fades and ducking.
 `whyNotFast` names what it leaves to the other one (transitions, speed curves, effects, keyframes, stickers, overlays,
 4K…); a fast render that fails goes there too. The log says which engine made a file and why.
+
+FFmpeg holds every clip of a graph open, about 100 MB each for a large camera file. When the free memory does not hold them
+all, `FfmpegBackend` draws the picture in parts, a few clips at a time, into one encoder that never stops: the file is the
+same to the bit as one drawn whole, with no intermediate files and nothing joined.
 
 `FastGraph` works on the timeline's frame grid and shares placement with `OccMapping` and ducking with `SoundMix`;
 `TextRaster` draws text with the app's fonts, measured as the browser does. What `whyNotFast` lets through must pass the

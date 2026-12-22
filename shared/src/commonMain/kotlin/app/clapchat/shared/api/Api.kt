@@ -21,6 +21,10 @@ object ApiPaths {
     const val ASSETS = "$BASE/assets"
     /** POST [LinkOriginal]: an asset from a file already on the server's disks, used where it is. */
     const val LINK = "$ASSETS/link"
+    /** GET, with an optional `path`: the videos in the server folders [LINK] takes files from ([OriginalsList]). */
+    const val ORIGINALS = "$BASE/originals"
+    /** GET with a `path`: a small picture of that video. */
+    const val ORIGINAL_THUMBNAIL = "$ORIGINALS/thumbnail"
     const val EXPORTS = "$BASE/exports"
     /** GET: the built-in music and sound effects, [LibraryItem]s. */
     const val LIBRARY = "$BASE/library"
@@ -42,6 +46,8 @@ object ApiPaths {
     fun assetWaveform(id: String) = "$ASSETS/$id/waveform"
     const val TOOLS = "$BASE/tools"
     fun projectTools(id: String) = "$PROJECTS/$id/tools"
+    /** POST a [ToolRequest]: what it would take ([ToolEstimate]), without starting it. */
+    fun projectToolEstimate(id: String) = "$PROJECTS/$id/tools/estimate"
     fun tool(id: String) = "$TOOLS/$id"
     fun export(id: String) = "$EXPORTS/$id"
     /** GET: a library sound itself, to listen to before adding it. */
@@ -97,6 +103,8 @@ data class ServerInfo(
     val holdsSubject: Boolean = false,
     /** True when Remove background can also keep what stands still ([app.clapchat.shared.model.Keep.Still]). */
     val keepsStill: Boolean = false,
+    /** True when the app can browse and add videos from the server's own disks ([ApiPaths.ORIGINALS]). */
+    val originals: Boolean = false,
     /** Largest output short side this server supports, in pixels. Older servers export up to 1080p. */
     val maxExportShortSide: Int = ExportRequest.DEFAULT_SHORT_SIDE,
 )
@@ -198,6 +206,37 @@ data class LinkOriginal(
     val name: String? = null,
 )
 
+/** A folder of the server; [offline] when it is allowed but not there now, as on a disk that is not connected. */
+@Serializable
+data class ServerFolder(val path: String, val name: String, val offline: Boolean = false)
+
+/** A video on the server's disks, to be added with [LinkOriginal]. */
+@Serializable
+data class ServerVideo(
+    val path: String,
+    val name: String,
+    val size: Long,
+    /** When it was last written, for a camera's file when it was shot, in the server's own time: `2026-01-31T14:07:24`. */
+    val date: String,
+    /** Null until the server has read the file, which goes on after the folder is shown. */
+    val durationUs: Long? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val hasAudio: Boolean = false,
+    /** False for a file that turned out not to be a video the server can use. */
+    val readable: Boolean = true,
+)
+
+@Serializable
+data class OriginalsList(
+    /** Null for the list of the allowed folders. */
+    val folder: ServerFolder? = null,
+    /** The folder above; empty for the list of the allowed folders, null when there is nothing above. */
+    val parent: String? = null,
+    val folders: List<ServerFolder> = emptyList(),
+    val videos: List<ServerVideo> = emptyList(),
+)
+
 @Serializable
 data class UploadStatus(
     val id: String,
@@ -294,6 +333,18 @@ data class ToolJob(
     val error: ApiError? = null,
     val result: ToolResult? = null,
     val createdAt: Long,
+    /** About how long until it is done, once it runs; null when there is nothing to tell it by. */
+    val etaSeconds: Long? = null,
+)
+
+/** What a [ToolRequest] would take, asked before starting it. */
+@Serializable
+data class ToolEstimate(
+    val seconds: Long,
+    /** The most space its files take on the server while it works. */
+    val bytes: Long = 0,
+    /** Why it cannot be done now, in plain words; null when it can. */
+    val problem: String? = null,
 )
 
 /** What a tool produced, ready to become an edit. Only the fields of its kind are set. */
@@ -362,6 +413,8 @@ object ErrorCodes {
     const val BACKEND_FAILED = "backend_failed"
     /** An export stopped on request: a failed job with this code, so older apps still read it. */
     const val EXPORT_CANCELLED = "export_cancelled"
+    /** The server's disk cannot hold what was asked for; the message says how much to free. */
+    const val NO_SPACE = "no_space"
     const val TOOL_UNAVAILABLE = "tool_unavailable"
     /** A tool job stopped on request (`DELETE` on the job). */
     const val TOOL_CANCELLED = "tool_cancelled"

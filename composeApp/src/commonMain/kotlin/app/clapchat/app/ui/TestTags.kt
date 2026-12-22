@@ -26,6 +26,9 @@ object TestTags {
     fun stickerFamily(id: String) = "sticker-family-$id"
     fun effect(kind: String) = "effect-$kind"
     fun motion(direction: String, kind: String) = "motion-$direction-$kind"
+    const val TOOL_ASK = "tool-ask"
+    fun original(name: String) = "original-$name"
+    fun originalAdd(name: String) = "original-add-$name"
     fun libraryRow(id: String) = "library-row-$id"
     fun libraryAdd(id: String) = "library-add-$id"
 }

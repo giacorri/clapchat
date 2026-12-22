@@ -104,6 +104,14 @@ class FakeServer(
     var stickersDown = false
     val stickerUses = mutableListOf<String>()
 
+    /** The server folders with originals: what [app.clapchat.shared.api.ApiPaths.ORIGINALS] answers for each path ("" = the top); empty: off. */
+    var originals = mapOf<String, app.clapchat.shared.api.OriginalsList>()
+    var originalPicture: ByteArray? = null
+    /** What every tool would take. */
+    var estimate = app.clapchat.shared.api.ToolEstimate(5)
+    /** Time left told by a tool held at work. */
+    var toolEta: Long? = null
+
     private val exports = mutableMapOf<String, ExportJob>()
     private val toolJobs = mutableMapOf<String, ToolJob>()
     private var polls = mutableMapOf<String, Int>()
@@ -153,6 +161,17 @@ class FakeServer(
                 assets[a.id] = a
                 json(a)
             }
+            path == ApiPaths.ORIGINALS -> originals[req.url.parameters["path"].orEmpty()]?.let { json(it) }
+                ?: json(app.clapchat.shared.api.ApiError("not_found", "There is nothing at that path. If it is on an external disk, connect it."), status = HttpStatusCode.NotFound)
+            path == ApiPaths.ORIGINAL_THUMBNAIL -> originalPicture?.let { respond(it, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/jpeg")) } ?: respondError(HttpStatusCode.NotFound)
+            path == ApiPaths.LINK -> {
+                val wanted = ProjectJson.json.decodeFromString<app.clapchat.shared.api.LinkOriginal>(body(req)).path
+                val v = originals.values.flatMap { it.videos }.first { it.path == wanted }
+                val a = Asset("orig-${v.name}", v.name, app.clapchat.shared.model.MediaKind.Video, v.size, AssetState.Processing)
+                assets[a.id] = a
+                json(a)
+            }
+            path.startsWith(ApiPaths.PROJECTS + "/") && path.endsWith("/tools/estimate") -> json(estimate)
             path == ApiPaths.STICKERS -> if (stickersDown) respondError(HttpStatusCode.ServiceUnavailable) else json(app.clapchat.shared.api.StickerList(stickers))
             path.startsWith(ApiPaths.STICKERS + "/") && path.endsWith("/image") -> {
                 val id = path.removePrefix(ApiPaths.STICKERS + "/").removeSuffix("/image")
@@ -175,7 +194,7 @@ class FakeServer(
             }
             path == ApiPaths.INFO -> {
                 val info = ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720,
-                    tools = tools, holdsSubject = holdsSubject, keepsStill = keepsStill)
+                    tools = tools, holdsSubject = holdsSubject, keepsStill = keepsStill, originals = originals.isNotEmpty())
                 val max = maxExportShortSide
                 if (max != null) json(info.copy(maxExportShortSide = max))
                 else {
@@ -201,7 +220,7 @@ class FakeServer(
                 toolRequests += tr
                 val result = projects[pid]?.let { toolResult(tr, it) }
                 if (holdTools) {
-                    val job = ToolJob("t${toolJobs.size + 1}", pid, tr, ToolState.Running, 0.4, message = "Working", result = result, createdAt = 0)
+                    val job = ToolJob("t${toolJobs.size + 1}", pid, tr, ToolState.Running, 0.4, message = "Working", result = result, createdAt = 0, etaSeconds = toolEta)
                     toolJobs[job.id] = job
                     return@run json(job)
                 }

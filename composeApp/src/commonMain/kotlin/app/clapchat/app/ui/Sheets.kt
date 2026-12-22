@@ -106,6 +106,7 @@ fun ToolPanel(
         Sheet.Effects -> Res.string.effects_title
         Sheet.Stabilize -> Res.string.stabilize_title
         Sheet.RemoveBackground -> Res.string.remove_bg_title
+        Sheet.Originals -> Res.string.originals_title
         else -> null
     }
     Column(modifier.fillMaxWidth().testTag(TestTags.PANEL).clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Palette.surfaceRaised)) {
@@ -153,6 +154,7 @@ fun ToolPanel(
                 Sheet.Stabilize -> (clip?.id ?: overlay?.id)?.let { StabilizePanel(model, project, it, subjectPicker?.takeIf { clip != null }, onCompare) }
                 Sheet.RemoveBackground -> (clip?.id ?: overlay?.id)?.let { RemoveBackgroundPanel(model, project, it, app.info.collectAsState().value, onCompare) }
                 Sheet.Effects -> EffectsPanel(model, project, fx, clip?.id, playheadUs, animate = !app.platform.animationsOff)
+                Sheet.Originals -> OriginalsPanel(app, model, playheadUs)
                 Sheet.None, Sheet.Export, Sheet.Chat -> Unit
             }
         }

@@ -80,6 +80,59 @@ class FfmpegBackendTest {
         assertEquals("Animated text or caption", trackRejection(Track(TimelineOps.TEXT_TRACK_ID, TrackKind.Text, listOf(animated))))
         assertEquals("Unsupported output frame rate", whyNotFast(request.copy(fps = 60)))
         assertEquals("Unsupported output size", whyNotFast(request.copy(shortSide = 2160)))
+        val large = media.copy(width = 3840, height = 2880)
+        val ninety = project.copy(tracks = listOf(track.copy(items = List(90) { clip.copy(id = "clip$it") })))
+        assertNull(whyNotFast(request.copy(project = ninety, assets = mapOf("video" to RenderAsset(large, Path.of("clip.mp4"), "mp4")))),
+            "a long timeline of large clips is drawn in parts, not left to the slow renderer")
+    }
+
+    @Test
+    fun CC_EXPORT_08_drawnAFewClipsAtATimeTheVideoIsTheSameToTheBit() = runBlocking {
+        withMedia { folder, config, fixtures ->
+            // One clip at a time, two at a time as memory comes and goes, and all at once.
+            val none = FfmpegBackend(Fallback(), config.ffmpeg, config.ffprobe, freeMemory = { 0 })
+            var asked = 0
+            val some = FfmpegBackend(Fallback(), config.ffmpeg, config.ffprobe, freeMemory = { if (asked++ % 2 == 0) 0 else 30_000_000 })
+            val all = FfmpegBackend(Fallback(), config.ffmpeg, config.ffprobe, freeMemory = { Long.MAX_VALUE })
+            val cases = fixtures.cases(folder, setOf("late"))
+            val clips = cases.getValue("speed").project.tracks[0].items + cases.getValue("combined").project.tracks[0].items + cases.getValue("clip-audio").project.tracks[0].items
+            val combined = cases.getValue("combined")
+            val many = combined.copy(output = folder.resolve("many.mp4"), assets = cases.values.fold(emptyMap()) { sum, r -> sum + r.assets },
+                project = combined.project.copy(tracks = combined.project.tracks.map { t -> if (t.id == Project.MAIN_TRACK_ID) t.copy(items = clips.mapIndexed { i, c -> (c as Clip).copy(id = "c$i") }) else t }))
+            for ((name, request) in cases.filterKeys { it in setOf("cuts", "photo", "canvas", "placement", "text", "speed", "clip-audio", "combined", "late") } + ("many" to many)) {
+                fun sums(output: Path) = String(fastCommand(config.ffmpeg, "-v", "error", "-i", output.toString(), "-map", "0", "-c", "copy", "-f", "streamhash", "-hash", "md5", "-"))
+                all.renderFast(request)
+                val whole = sums(request.output)
+                for ((how, backend) in listOf("one" to none, "some" to some)) {
+                    val parts = request.copy(output = folder.resolve("$name-$how.mp4"))
+                    val seen = mutableListOf<Double>()
+                    backend.renderFast(parts) { seen += it.fraction }
+                    assertEquals(whole, sums(parts.output), "$name drawn $how at a time; frames apart: ${apart(config, request.output, parts.output)}")
+                    assertEquals(seen.sorted(), seen, "progress only goes forward")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun CC_EXPORT_08_aRenderThatNoLongerMovesIsStoppedNotOneThatIsSlow() = runBlocking {
+        withMedia { folder, config, fixtures ->
+            val request = fixtures.cuts(folder.resolve("slow.mp4"))
+            fun script(name: String, body: String) = folder.resolve(name).also { Files.writeString(it, "#!/bin/sh\n$body\n"); assertTrue(it.toFile().setExecutable(true)) }.toString()
+            // As fast as it plays: two seconds, twice the time a stuck one gets.
+            val fallback = Fallback()
+            FfmpegBackend(fallback, script("steady", "exec '${config.ffmpeg}' -re \"$@\""), config.ffprobe, stallMs = 1_000).render(request) {}
+            assertEquals(0, fallback.calls)
+            val stuck = FfmpegBackend(fallback, script("stuck", "echo $$ > '$folder/stuck.pid'\necho frame=3\nexec sleep 100"), config.ffprobe, stallMs = 1_000)
+            val started = System.currentTimeMillis()
+            assertEquals(listOf("Written by fallback"), stuck.render(request) {}.warnings)
+            assertTrue(System.currentTimeMillis() - started < 15_000)
+            val full = FfmpegBackend(fallback, script("full", "echo 'av_interleaved_write_frame(): No space left on device' >&2; exit 1"), config.ffprobe)
+            assertTrue("disk filled up" in assertFailsWith<app.clapchat.server.backend.BackendException> { full.render(request) {} }.message.orEmpty())
+            assertEquals(1, fallback.calls, "the other renderer would fill it again")
+            val pid = Files.readString(folder.resolve("stuck.pid")).trim().toLong()
+            assertTrue(ProcessHandle.of(pid).map { !it.isAlive }.orElse(true), "the stuck process is gone")
+        }
     }
 
     @Test
@@ -264,6 +317,12 @@ class FfmpegBackendTest {
             assertEquals("1280", videoInfo(config, combined)["height"])
             assertNotNull(audioInfo(config, combined))
         }
+    }
+
+    /** The frames that are not the same in the two files. */
+    private fun apart(config: Config, a: Path, b: Path): List<Int> {
+        fun frames(f: Path) = String(fastCommand(config.ffmpeg, "-v", "error", "-i", f.toString(), "-map", "0:v", "-f", "framemd5", "-")).lines().filter { !it.startsWith("#") }
+        return frames(a).zip(frames(b)).withIndex().filter { (_, x) -> x.first != x.second }.map { it.index }
     }
 
     private fun lumaAt(config: Config, movie: Path, x: Int, y: Int, count: Int): List<Int> =

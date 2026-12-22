@@ -84,7 +84,7 @@ class OpenChatCutBackendTest {
     private val port = runBlocking { server.engine.resolvedConnectors().first().port }
     private val http = HttpClient(CIO)
     private val backend = OpenChatCutBackend(
-        OpenChatCutConfig(url = "http://127.0.0.1:$port", token = "t", mediaDir = dir.toString(), exportTimeoutSeconds = 30),
+        OpenChatCutConfig(url = "http://127.0.0.1:$port", token = "t", mediaDir = dir.toString(), stallSeconds = 30),
         http, Files.createDirectories(dir.resolve("state")),
     )
 
@@ -475,7 +475,21 @@ class OpenChatCutBackendTest {
         val started = System.currentTimeMillis()
         val e = assertFailsWith<BackendException> { backend.render(request(project(clip), clip)) { } }
         assertContains(e.message.orEmpty(), "stale")
-        assertTrue(System.currentTimeMillis() - started < 10_000, "did not wait for the export deadline")
+        assertTrue(System.currentTimeMillis() - started < 10_000, "did not wait for the render to be called stuck")
+    }
+
+    @Test fun CC_EXPORT_01_aLongRenderGoesOnWhileItMovesAndIsStoppedWhenItDoesNot() = runBlocking {
+        val clip = phoneClip("a5")
+        val impatient = OpenChatCutBackend(OpenChatCutConfig(url = "http://127.0.0.1:$port", token = "t", mediaDir = dir.toString(), stallSeconds = 3),
+            http, Files.createDirectories(dir.resolve("impatient")))
+        fake.slowRender = 8
+        val started = System.currentTimeMillis()
+        impatient.render(request(project(clip), clip)) { }
+        assertTrue(System.currentTimeMillis() - started > 3_000, "it took longer than a stuck render is given")
+        fake.endlessRender = true
+        val e = assertFailsWith<BackendException> { impatient.render(request(project(clip), clip)) { } }
+        assertContains(e.message.orEmpty(), "stopped moving")
+        assertEquals(listOf("r1"), fake.cancelledRenders, "the render is stopped in OpenChatCut too")
     }
 
     @Test fun cancellingTheExportStopsTheRenderInOpenChatCut() = runBlocking {
@@ -515,6 +529,8 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     var failNextEdit: String? = null
     var staleRender = false
     /** The render never finishes until it is cancelled through the export job route. */
+    /** Answers that say it moved a frame, before the render ends. */
+    var slowRender = 0
     var endlessRender = false
     val cancelledRenders = java.util.Collections.synchronizedList(mutableListOf<String>())
     val adds = mutableListOf<JsonObject>()
@@ -627,7 +643,11 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             "export_video" -> {
                 a["resolution"]?.jsonPrimitive?.content?.let { if (it !in listOf("480p", "720p", "1080p")) return failed("/resolution must be equal to one of the allowed values") }
                 if ("renderId" !in a) { exportStarts += a; timelineSteps += "export" }
-                if (endlessRender) buildJsonObject {
+                if (slowRender > 0) buildJsonObject {
+                    Thread.sleep(500)
+                    put("renderId", "r1"); put("status", "running"); put("processedFrames", 30 - slowRender--); put("totalFrames", 30)
+                }
+                else if (endlessRender) buildJsonObject {
                     put("renderId", "r1"); put("status", "running"); put("progress", 30); put("processedFrames", 9); put("totalFrames", 30)
                 }
                 else if (staleRender) buildJsonObject { put("outcome", "stale"); put("message", "Offline Agent run is owned by another active process.") }

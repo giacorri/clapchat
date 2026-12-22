@@ -27,16 +27,10 @@ data class ToolsConfig(
     val rifeGpu: String? = null,
     /** RNNoise model (.rnnn) for speech denoising with arnndn; null uses ffmpeg's FFT denoiser only. */
     val rnnoiseModel: String? = null,
-    /** Longest source window that can be reversed, in seconds. */
-    val reverseMaxSeconds: Double = 60.0,
-    /** Longest source window that can be slowed down, in seconds. */
-    val slowMotionMaxSeconds: Double = 15.0,
-    /** A tool step taking longer than this fails. */
-    val timeoutSeconds: Long = 3600,
+    /** A tool step is stopped when nothing of it has moved for this long, however long it takes in all. */
+    val stallSeconds: Long = 600,
     /** An ffmpeg built with vid.stab for Stabilize; null uses the server's own ffmpeg. Stabilize is offered only when one has it. */
     val stabilizeFfmpeg: String? = null,
-    /** Longest source window that can be stabilized or have its background removed, in seconds. */
-    val fixMaxSeconds: Double = 60.0,
     /** Robust Video Matting ONNX model for Remove background; null downloads rvm_mobilenetv3_fp32.onnx into the models folder. */
     val matteModel: String? = null,
     /** YOLOX-tiny ONNX file for Reframe; null downloads it once, like the matting model. */
@@ -64,11 +58,8 @@ data class ToolsConfig(
                 rifeModel = get("RIFE_MODEL"),
                 rifeGpu = get("RIFE_GPU"),
                 rnnoiseModel = get("RNNOISE_MODEL"),
-                reverseMaxSeconds = get("REVERSE_MAX_SECONDS")?.toDouble() ?: d.reverseMaxSeconds,
-                slowMotionMaxSeconds = get("SLOWMO_MAX_SECONDS")?.toDouble() ?: d.slowMotionMaxSeconds,
-                timeoutSeconds = get("TOOLS_TIMEOUT_SECONDS")?.toLong() ?: d.timeoutSeconds,
+                stallSeconds = get("TOOLS_STALL_SECONDS")?.toLong() ?: d.stallSeconds,
                 stabilizeFfmpeg = get("STABILIZE_FFMPEG"),
-                fixMaxSeconds = get("FIX_MAX_SECONDS")?.toDouble() ?: d.fixMaxSeconds,
                 matteModel = get("MATTE_MODEL"),
                 personModel = get("PERSON_MODEL"),
                 matteDevice = get("MATTE_DEVICE") ?: d.matteDevice,
