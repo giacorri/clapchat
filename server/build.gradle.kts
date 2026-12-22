@@ -52,6 +52,8 @@ tasks.test {
     // The end-to-end export test runs only when pointed at a real backend (see docs/TESTING.md).
     environment("CLAPCHAT_E2E", System.getenv("CLAPCHAT_E2E") ?: "")
     if (System.getenv("CLAPCHAT_FAST_E2E") == "1") testLogging.showStandardStreams = true
+    // A failure on another machine has to say what it saw.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
 }
 
 tasks.jar {
