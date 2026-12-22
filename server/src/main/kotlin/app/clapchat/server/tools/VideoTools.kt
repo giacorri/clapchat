@@ -20,15 +20,19 @@ import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.Locale
 import kotlin.io.path.createDirectories
+import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
 import kotlin.io.path.outputStream
+import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.math.ceil
 import kotlin.math.max
@@ -39,6 +43,21 @@ import kotlin.math.roundToInt
 data class StreamInfo(val fps: Double, val fpsText: String, val videoCodec: String?, val audioCodec: String?, val durationS: Double,
                       /** Colour description as ffprobe names it (space, primaries, transfer), null where the file says nothing. */
                       val colorSpace: String? = null, val colorPrimaries: String? = null, val colorTransfer: String? = null)
+
+/** The motion file vid.stab writes as text: per frame, how far each measured field moved, in pixels. */
+internal object VidstabMotion {
+    /** How many times smaller a picture is measured. */
+    fun reduction(shortSide: Int) = ((shortSide + MEASURED_SHORT_SIDE - 1) / MEASURED_SHORT_SIDE).coerceAtLeast(1)
+
+    /** [motion] measured on a picture [times] smaller, for the full one: movement, place and size of every field. */
+    fun enlarge(motion: String, times: Int): String {
+        if (!motion.startsWith("VID.STAB")) throw ToolException("This ffmpeg's vid.stab cannot write the movement as text")
+        return FIELD.replace(motion) { m -> "(LM " + m.groupValues.drop(1).joinToString(" ") { "${it.toInt() * times}" } }
+    }
+
+    private const val MEASURED_SHORT_SIDE = 1440
+    private val FIELD = Regex("""\(LM (-?\d+) (-?\d+) (-?\d+) (-?\d+) (-?\d+)""")
+}
 
 /** ffmpeg recipes of the server tools. Times are seconds of source time. */
 class VideoTools(private val config: ToolsConfig, private val proc: Proc, private val ffmpeg: String, private val ffprobe: String) {
@@ -176,6 +195,36 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
         putShort(1); putShort(TimeStretch.CHANNELS.toShort()); putInt(SOUND_RATE); putInt(SOUND_RATE * frameBytes); putShort(frameBytes.toShort()); putShort(16)
         put("data".toByteArray()); putInt(dataBytes.toInt())
     }.array()
+
+    /**
+     * [startS, endS] of [src] as a file of its own, its picture and sound copied as they are. A copy can only start on a
+     * keyframe: returns where in [src] the piece starts, at or before [startS]. [out] gives it its place, once that is known.
+     */
+    suspend fun copyWindow(src: Path, startS: Double, endS: Double, out: (Double) -> Path): Pair<Double, Path> {
+        val from = keyframeBefore(src, startS)
+        val file = out(from)
+        if (file.exists()) return from to file
+        val part = file.resolveSibling("part-${file.name}")
+        try {
+            proc.run(listOf(ffmpeg, "-y", "-v", "error", "-ss", t(from), "-i", src.toString(), "-t", t(endS - from), "-map", "0:v:0?", "-map", "0:a:0?",
+                "-c", "copy", "-movflags", "+faststart", part.toString()))
+            // ffmpeg can end well on a file whose disk went away half way through.
+            if (info(part).durationS < endS - from - 0.5) throw ToolException("Could not read this part of the original")
+            Files.move(part, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } finally { part.deleteIfExists() }
+        return from to file
+    }
+
+    private suspend fun keyframeBefore(src: Path, atS: Double): Double {
+        if (atS <= 0) return 0.0
+        fun query(interval: List<String>, entries: String) = listOf(ffprobe, "-v", "error", "-select_streams", "v:0") + interval +
+            listOf("-show_entries", entries, "-print_format", "json", src.toString())
+        // ffprobe reads the file's own clock, ffmpeg's -ss counts from the file's start.
+        val begin = Json.parseToJsonElement(proc.run(query(emptyList(), "format=start_time"), 60).stdout).jsonObject["format"]?.jsonObject?.str("start_time")?.toDoubleOrNull() ?: 0.0
+        val packet = Json.parseToJsonElement(proc.run(query(listOf("-read_intervals", "${t(atS + begin)}%+#1"), "packet=pts_time"), 60).stdout)
+            .jsonObject["packets"]?.jsonArray?.firstOrNull()?.jsonObject ?: return atS
+        return ((packet.str("pts_time")?.toDoubleOrNull() ?: 0.0) - begin).coerceIn(0.0, atS)
+    }
 
     /** The whole file mirrored left-right ("hflip") or upside down ("vflip"); the sound is copied. */
     suspend fun flip(src: Path, info: StreamInfo, filter: String, out: Path, progress: (Double) -> Unit) {
@@ -329,17 +378,24 @@ class VideoTools(private val config: ToolsConfig, private val proc: Proc, privat
      * the second moves it back along a smoothed path and zooms in just enough to hide the edges. [level] sets how much
      * shake is looked for and how long a stretch the path is smoothed over. The sound is kept.
      */
-    suspend fun stabilize(ffmpegBin: String, src: Path, info: StreamInfo, hasAudio: Boolean, startS: Double, lenS: Double, level: StabilizeLevel,
+    suspend fun stabilize(ffmpegBin: String, src: Path, info: StreamInfo, shortSide: Int, hasAudio: Boolean, startS: Double, lenS: Double, level: StabilizeLevel,
                           work: Path, out: Path, progress: (Double) -> Unit) {
         val (shakiness, smoothing) = VIDSTAB.getValue(level)
         val trf = work.resolve("motion.trf")
         val window = listOf("-ss", t(startS), "-t", t(lenS), "-i", src.toString())
         // vid.stab reads the motion file by name inside a filter graph, where ':' separates options: escape it.
         val trfArg = trf.toString().replace("\\", "/").replace(":", "\\:")
-        encodeWith(ffmpegBin, window + listOf("-an", "-vf", "vidstabdetect=shakiness=$shakiness:accuracy=15:stepsize=6:result=$trfArg", "-f", "null", "-"), lenS) {
+        // Measuring costs about the square of the pixels: minutes a second on an 11 megapixel camera. Measured on a smaller
+        // picture and brought back to size, the shake left is the same within a tenth of a pixel.
+        val smaller = VidstabMotion.reduction(shortSide)
+        val detect = "vidstabdetect=shakiness=$shakiness:accuracy=15:stepsize=6:result=$trfArg"
+        // Older ffmpeg builds have no such option and always write text.
+        val asText = if (smaller > 1 && "fileformat" in proc.run(listOf(ffmpegBin, "-hide_banner", "-h", "filter=vidstabdetect"), 30).stdout) ":fileformat=ascii" else ""
+        encodeWith(ffmpegBin, window + listOf("-an", "-vf", if (smaller == 1) detect else "scale=iw/$smaller:ih/$smaller:flags=area,$detect$asText", "-f", "null", "-"), lenS) {
             progress(0.45 * it)
         }
         if (!trf.exists()) throw ToolException("Could not measure the camera's movement in this clip")
+        if (smaller > 1) trf.writeText(VidstabMotion.enlarge(trf.readText(), smaller))
         encodeWith(ffmpegBin, window + listOf("-map", "0:v:0") + (if (hasAudio) listOf("-map", "0:a:0") else emptyList()) +
             listOf("-vf", "vidstabtransform=input=$trfArg:smoothing=$smoothing:optzoom=1:zoomspeed=0.25:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3",
                 "-r", info.fpsText) + videoCodec() + (if (hasAudio) aac else emptyList()) + listOf("-movflags", "+faststart", out.toString()), lenS) {

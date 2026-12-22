@@ -4,8 +4,10 @@ import app.clapchat.server.ApiFailure
 import app.clapchat.server.AssetRecord
 import app.clapchat.server.AssetService
 import app.clapchat.server.Config
+import app.clapchat.server.Media
 import app.clapchat.server.Store
 import app.clapchat.server.badRequest
+import app.clapchat.server.originalOffline
 import app.clapchat.shared.api.ApiError
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
@@ -170,6 +172,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             val r = store.asset(c.assetId) ?: throw badRequest("The media of this clip is not on the server")
             if (r.asset.state == AssetState.Failed) throw ApiFailure(422, ApiError(ErrorCodes.ASSET_FAILED, "The server could not read ${r.asset.name}."))
             if (r.asset.state != AssetState.Ready) throw ApiFailure(409, ApiError(ErrorCodes.ASSETS_NOT_READY, "This clip is still uploading or processing. Try again when it is ready."))
+            if (req.tool != ToolKind.Reframe || trackable(r) == null) needOriginal(r)
             return Target(c, r, TimelineOps.asset(project, c.assetId)?.origin ?: r.origin, TimelineOps.clipStartUs(project, c.id) ?: 0)
         }
         fun one(): Target {
@@ -217,6 +220,8 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
     }
 
+    private fun needOriginal(r: AssetRecord) { if (store.isOffline(r)) throw ApiFailure(409, originalOffline(r.asset.name)) }
+
     /** What a picture fix works on: the item's own file, its window there and the part of the file to make. */
     private class FixPlan(val itemId: String, val original: AssetRecord, val inUs: Long, val outUs: Long, val fix: PictureFix) {
         val work: Pair<Long, Long> = PictureFixes.workWindow(inUs, outUs, original.asset.durationUs)
@@ -230,6 +235,7 @@ class ToolService(private val config: Config, private val store: Store, private 
         val r = store.asset(src.asset.id) ?: throw badRequest("The media of this clip is not on the server")
         if (r.asset.state != AssetState.Ready) throw ApiFailure(409, ApiError(ErrorCodes.ASSETS_NOT_READY, "This clip is still uploading or processing. Try again when it is ready."))
         val fix = req.fix?.normalized() ?: throw badRequest("Say which fix to make")
+        if (!fix.isNone) needOriginal(r)
         val what = if (req.tool == ToolKind.Stabilize) "Stabilize" else "Remove background"
         if (r.asset.kind != MediaKind.Video) throw badRequest("$what works on video clips, not photos")
         val max = if (fix.backdrop == Backdrop.Clear) min(cfg.fixMaxSeconds, CLEAR_MAX_SECONDS) else cfg.fixMaxSeconds
@@ -300,7 +306,8 @@ class ToolService(private val config: Config, private val store: Store, private 
             r.job.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.TOOL_CANCELLED, "Stopped"))
         } catch (e: ToolException) {
             log.warn("Tool {} {} failed: {}", queued.request.tool, id, e.message)
-            r.job.copy(state = ToolState.Failed, error = ApiError(e.code, e.message ?: "The tool failed"))
+            val gone = store.project(queued.projectId)?.assets?.mapNotNull { store.asset(it.id) }?.firstOrNull { store.isOffline(it) }
+            r.job.copy(state = ToolState.Failed, error = gone?.let { originalOffline(it.asset.name) } ?: ApiError(e.code, e.message ?: "The tool failed"))
         } catch (e: Exception) {
             log.error("Tool {} {} crashed", queued.request.tool, id, e)
             r.job.copy(state = ToolState.Failed, error = ApiError(ErrorCodes.INTERNAL, "The tool failed: ${e.message}"))
@@ -331,16 +338,28 @@ class ToolService(private val config: Config, private val store: Store, private 
         val summary = if (tool == ToolKind.FlipH) "Mirrored" else "Upside down"
         if (origin?.tool == tool) {
             val original = store.asset(origin.sourceAssetId) ?: throw ToolException("The original file of this clip is no longer on the server")
-            return ToolResult(asset = ref(original), sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = "Back to the original")
+            return ToolResult(asset = ref(original), sourceInUs = t.inUs + origin.sourceInUs, sourceOutUs = t.outUs + origin.sourceInUs, summary = "Back to the original")
         }
         val src = t.record
-        val file = store.original(src)
-        val asset = derive(src, AssetOrigin(src.asset.id, tool), if (tool == ToolKind.FlipH) "mirrored" else "flipped",
+        val (file, fromUs, toUs) = part(t, work)
+        val asset = derive(src, AssetOrigin(src.asset.id, tool, fromUs, toUs), if (tool == ToolKind.FlipH) "mirrored" else "flipped",
             if (src.asset.kind == MediaKind.Image) "jpg" else "mp4", work, r) { out ->
             if (src.asset.kind == MediaKind.Image) video.flipImage(file, if (tool == ToolKind.FlipH) "hflip" else "vflip", out)
             else video.flip(file, video.info(file), if (tool == ToolKind.FlipH) "hflip" else "vflip", out, r.step(0.0, 0.85, "Flipping"))
         }
-        return ToolResult(asset = asset, sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = summary)
+        return ToolResult(asset = asset, sourceInUs = t.inUs - fromUs, sourceOutUs = t.outUs - fromUs, summary = summary)
+    }
+
+    /**
+     * What a tool that makes a whole new file reads, and the part of the source that is (0 to 0: all of it). Of a linked
+     * original only the clip's window with some room around it: the whole can be tens of gigabytes.
+     */
+    private suspend fun part(t: Target, work: Path): Triple<Path, Long, Long> {
+        val whole = store.original(t.record)
+        if (!store.isLinked(t.record) || t.record.asset.kind != MediaKind.Video) return Triple(whole, 0, 0)
+        val (inUs, outUs) = PictureFixes.workWindow(t.inUs, t.outUs, t.record.asset.durationUs)
+        val (fromS, file) = video.copyWindow(whole, inUs / 1e6, outUs / 1e6) { work.resolve("source.${t.record.ext}") }
+        return Triple(file, (fromS * 1e6).roundToLong(), outUs)
     }
 
     private suspend fun freeze(project: Project, t: Target, atUs: Long, work: Path, r: Reporter): ToolResult {
@@ -357,10 +376,11 @@ class ToolService(private val config: Config, private val store: Store, private 
     private suspend fun denoise(t: Target, work: Path, r: Reporter): ToolResult {
         val src = t.record
         val ext = when { src.asset.kind == MediaKind.Audio -> "m4a"; src.ext == "mov" -> "mov"; else -> "mp4" }
-        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Denoise), "clean sound", ext, work, r) { out ->
-            video.denoise(store.original(src), video.info(store.original(src)), out, r.step(0.0, 0.85, "Cleaning the sound"))
+        val (file, fromUs, toUs) = part(t, work)
+        val asset = derive(src, AssetOrigin(src.asset.id, ToolKind.Denoise, fromUs, toUs), "clean sound", ext, work, r) { out ->
+            video.denoise(file, video.info(file), out, r.step(0.0, 0.85, "Cleaning the sound"))
         }
-        return ToolResult(asset = asset, sourceInUs = t.inUs, sourceOutUs = t.outUs, summary = "Background noise reduced")
+        return ToolResult(asset = asset, sourceInUs = t.inUs - fromUs, sourceOutUs = t.outUs - fromUs, summary = "Background noise reduced")
     }
 
     private suspend fun slowMotion(t: Target, factor: Int, work: Path, r: Reporter): ToolResult {
@@ -439,6 +459,10 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
     }
 
+    /** The preview copy, unless it only stands in for the original's: its framing can differ. */
+    private fun trackable(r: AssetRecord): Path? =
+        store.assetCache(r.asset.id).resolve("proxy.mp4").takeIf { it.exists() && !(store.isLinked(r) && r.proxyVersion < Media.PROXY_VERSION) }
+
     private suspend fun reframe(project: Project, targets: List<Target>, r: Reporter): ToolResult {
         val (outW, outH) = project.format.size(1080)
         val skipped = LinkedHashMap<String, String>()
@@ -450,8 +474,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             val (w, h) = shown(t)
             val room = ToolMath.room(w, h, outW, outH)
             // The preview copy has the same timing, is larger than what the detector looks at, and decodes many times faster.
-            val proxy = store.assetCache(t.record.asset.id).resolve("proxy.mp4")
-            val track = ai.track(if (proxy.exists()) proxy else store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, w.roundToInt(), h.roundToInt(), t.clip.crop,
+            val track = ai.track(trackable(t.record) ?: store.original(t.record), t.inUs / 1e6, t.outUs / 1e6, w.roundToInt(), h.roundToInt(), t.clip.crop,
                 room.axis!!, 1 / room.zoom, TRACK_FPS, r.step(i.toDouble() / todo.size, (i + 1.0) / todo.size, "Following the person"))
             val keys = ToolMath.reframe(track.samples, track.fps, room.zoom, t.clip.durationUs) { s -> (t.clip.sourceAt((s * 1e6).roundToLong()) - t.inUs) / 1e6 }
             if (keys.isEmpty()) { skipped[t.clip.id] = "has no picture to follow"; return@forEachIndexed }
@@ -491,7 +514,7 @@ class ToolService(private val config: Config, private val store: Store, private 
             made = derive(orig, origin, "stabilized", "mp4", work, r) { out ->
                 val subject = fix.subject
                 if (subject != null) followed = !holdSubject(orig, info, subject, workIn, workOut, work, out, r.step(0.0, if (both) 0.45 else 0.88, "Following the subject"))
-                else video.stabilize(stabilizeFfmpeg, input, info, orig.asset.hasAudio, inputStartS, lenS, fix.stabilize, work, out,
+                else video.stabilize(stabilizeFfmpeg, input, info, minOf(orig.asset.width, orig.asset.height), orig.asset.hasAudio, inputStartS, lenS, fix.stabilize, work, out,
                     r.step(0.0, if (both) 0.45 else 0.88, "Steadying the picture"))
             }
             input = store.original(store.asset(made.id) ?: throw ToolException("The stabilized file disappeared"))
@@ -580,6 +603,8 @@ class ToolService(private val config: Config, private val store: Store, private 
         }
         val out = work.resolve("result.$ext")
         make(out)
+        // ffmpeg can end well on a file whose disk went away half way through.
+        if (store.isOffline(src)) throw ToolException("The original went offline", ErrorCodes.ORIGINAL_OFFLINE)
         if (!out.exists() || out.fileSize() == 0L) throw ToolException("The tool produced no file")
         val id = newId()
         val kind = if (ext == "jpg") MediaKind.Image else src.asset.kind

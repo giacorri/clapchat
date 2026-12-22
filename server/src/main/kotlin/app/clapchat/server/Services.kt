@@ -12,6 +12,7 @@ import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.api.ExportState
+import app.clapchat.shared.api.LinkOriginal
 import app.clapchat.shared.api.UploadStatus
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -38,6 +40,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.Locale
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
@@ -45,29 +48,88 @@ import kotlin.io.path.fileSize
 class ApiFailure(val status: Int, val error: ApiError) : Exception(error.message)
 
 fun notFound(what: String) = ApiFailure(404, ApiError(ErrorCodes.NOT_FOUND, "$what not found"))
+/** What is said of a linked original that cannot be reached. */
+fun originalOffline(name: String) = ApiError(ErrorCodes.ORIGINAL_OFFLINE,
+    "The original of $name is on a disk the server cannot reach now. Connect the disk and try again.")
+/** What is said of a linked original whose disk is there but does not answer: macOS does this until its owner has let the server in. */
+fun originalSilent(name: String) = ApiError(ErrorCodes.ORIGINAL_OFFLINE,
+    "The disk with the original of $name does not answer. If the server's computer is asking to let it read the disk, allow it; the server keeps trying.")
 fun badRequest(msg: String) = ApiFailure(400, ApiError(ErrorCodes.BAD_REQUEST, msg))
 
 /** Resumable uploads (create, then PATCH chunks at an offset) and the processing that follows them. */
-class AssetService(private val config: Config, private val store: Store, private val media: Media) {
+class AssetService(private val config: Config, private val store: Store, private val media: Media, private val offlineRetryMs: Long = 30_000,
+                   private val freeBytes: (Path) -> Long = { Files.getFileStore(it).usableSpace }) {
     private val log = LoggerFactory.getLogger(AssetService::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val locks = HashMap<String, Mutex>()
     /** Proxies are CPU-heavy: one at a time keeps the server responsive. */
     private val processing = Mutex()
+    /** Linked originals can take a quarter of an hour each: they queue apart, so an upload does not wait for them. */
+    private val processingLinked = Mutex()
+    private val linking = Mutex()
+
+    private fun queueOf(r: AssetRecord) = if (store.isLinked(r)) processingLinked else processing
 
     fun create(req: CreateUpload): UploadStatus {
         Store.safe(req.assetId) ?: throw badRequest("Invalid asset id")
-        if (req.size <= 0 || req.size > config.maxUploadBytes) throw badRequest("File size must be between 1 byte and ${config.maxUploadBytes} bytes")
+        if (req.size <= 0) throw badRequest("The file is empty")
+        config.maxUploadBytes?.let { if (req.size > it) throw badRequest("This server takes files up to ${gigabytes(it)} (CLAPCHAT_MAX_UPLOAD_BYTES), and ${req.name} is ${gigabytes(req.size)}.") }
         // Re-creating the upload of an asset resumes the existing one instead of starting over.
         store.asset(req.assetId)?.let { existing ->
             val up = store.upload(req.assetId)
             return UploadStatus(req.assetId, req.assetId, existing.asset.size, up?.let { offset(it.id) } ?: existing.asset.size, up == null)
         }
+        needSpace(req)
         val ext = extension(req.name, req.mimeType)
         val record = UploadRecord(req.assetId, req.assetId, req.name, req.size, req.mimeType, ext)
         store.saveUpload(record)
         store.saveAsset(AssetRecord(Asset(req.assetId, req.name, kindFromMime(req.mimeType), req.size, AssetState.Uploading), ext))
         return status(record)
+    }
+
+    /** Refuses a file that would not leave [Config.diskReserveBytes] free, counting what the uploads under way still have to bring. */
+    private fun needSpace(req: CreateUpload) {
+        val coming = store.uploads().sumOf { (it.size - offset(it.id)).coerceAtLeast(0) }
+        // The file is received in the uploads folder and ends in the media folder, which may be on another disk.
+        val missing = listOf(store.uploadsDir, store.mediaDir).maxOf { req.size + coming + config.diskReserveBytes - freeBytes(it) }
+        if (missing > 0) throw ApiFailure(413, ApiError(ErrorCodes.BAD_REQUEST,
+            "Not enough space on the server for ${req.name} (${gigabytes(req.size)}): free ${gigabytes(missing)} more and try again."))
+    }
+
+    private fun gigabytes(bytes: Long) = if (bytes >= 1_000_000_000) "%.1f GB".format(Locale.ROOT, bytes / 1e9) else "${(bytes + 999_999) / 1_000_000} MB"
+
+    /**
+     * An asset from a file already on this machine, inside one of [Config.linkRoots]: only a symbolic link to it goes in the
+     * media folder. The file is never copied, moved or written.
+     */
+    suspend fun link(req: LinkOriginal): Asset = linking.withLock {
+        req.assetId?.let { Store.safe(it) ?: throw badRequest("Invalid asset id") }
+        val file = allowedOriginal(req.path)
+        val linked = store.assets().filter { store.isLinked(it) && Files.readSymbolicLink(store.original(it)) == file }
+        linked.firstOrNull { req.assetId == null || it.asset.id == req.assetId }?.let { return@withLock it.served() }
+        val id = req.assetId ?: newId()
+        if (store.asset(id) != null) throw ApiFailure(409, ApiError(ErrorCodes.BAD_REQUEST, "Asset $id already exists with another file"))
+        val mime = withContext(Dispatchers.IO) { Files.probeContentType(file) }.orEmpty()
+        val name = req.name?.takeIf { it.isNotBlank() } ?: file.fileName.toString()
+        val record = AssetRecord(Asset(id, name, kindFromMime(mime), file.fileSize(), AssetState.Processing), extension(file.fileName.toString(), mime))
+        Files.createSymbolicLink(store.original(record), file)
+        store.saveAsset(record)
+        log.info("Asset {} linked to a file of {} bytes", id, record.asset.size)
+        scope.launch { process(id) }
+        record.served()
+    }
+
+    /** The real file at [path], links resolved. What lies outside the allowed folders gets one answer, whether it exists or not. */
+    private fun allowedOriginal(path: String): Path {
+        if (config.linkRoots.isEmpty()) throw ApiFailure(403, ApiError(ErrorCodes.BAD_REQUEST, "Using files where they are is off. Set CLAPCHAT_LINK_ROOTS on the server."))
+        val asked = runCatching { Path.of(path) }.getOrNull()?.takeIf { it.isAbsolute }?.normalize() ?: throw badRequest("The path must be absolute")
+        val real = runCatching { asked.toRealPath() }.getOrNull()
+        if (real == null && config.linkRoots.any { asked.startsWith(it.toAbsolutePath().normalize()) })
+            throw ApiFailure(404, ApiError(ErrorCodes.NOT_FOUND, "There is no file at that path. If it is on an external disk, connect it."))
+        if (real == null || config.linkRoots.none { root -> runCatching { root.toRealPath() }.getOrNull()?.let { real.startsWith(it) } == true })
+            throw ApiFailure(403, ApiError(ErrorCodes.BAD_REQUEST, "That path is not in a folder the server may use files from (CLAPCHAT_LINK_ROOTS)."))
+        if (!Files.isRegularFile(real) || !Files.isReadable(real)) throw badRequest("That path is not a file the server can read")
+        return real
     }
 
     fun status(id: String): UploadStatus {
@@ -118,33 +180,84 @@ class AssetService(private val config: Config, private val store: Store, private
     }
 
     /** Probes the original and makes the proxy, thumbnail and filmstrip. */
-    suspend fun process(assetId: String) = processing.withLock {
-        val record = store.asset(assetId) ?: return@withLock
+    suspend fun process(assetId: String) {
+        val queued = store.asset(assetId) ?: return
+        queueOf(queued).withLock { processNow(assetId) }
+    }
+
+    private suspend fun processNow(assetId: String) {
+        val record = store.asset(assetId) ?: return
         val original = store.original(record)
+        val linked = store.isLinked(record)
+        var answered = false
         try {
+            if (store.isOffline(record)) throw MediaException("The original is offline")
             val probe = media.probe(original)
+            answered = true
             val cache = store.assetCache(assetId)
             media.makeThumbnail(original, probe, cache.resolve("thumbnail.jpg"))
-            media.makeFilmstrip(original, probe, cache.resolve("filmstrip.jpg"))
-            media.makeProxy(original, probe, cache.resolve("proxy.mp4"))
+            val proxy = cache.resolve("proxy.mp4")
+            val light = if (linked) lightCopy(original, probe) else null
+            media.makeProxy(light ?: original, probe, proxy, wholeS = if (linked) probe.durationUs / 1e6 else 0.0)
+            // From the proxy, which already has any transparency flattened: reading a long original twice doubles the wait.
+            media.makeFilmstrip(proxy, probe.copy(alpha = false), cache.resolve("filmstrip.jpg"))
             if (probe.hasAudio) runCatching { media.makeWaveform(original, cache.resolve(WAVEFORM)) }
                 .onFailure { log.warn("Asset {}: no waveform ({})", assetId, it.message) }
-            store.saveAsset(record.copy(proxyVersion = Media.PROXY_VERSION, asset = record.asset.copy(
+            if (deletedMeanwhile(assetId)) return
+            store.saveAsset(record.copy(proxyVersion = if (light == null) Media.PROXY_VERSION else LIGHT_PROXY, asset = record.asset.copy(
                 kind = probe.kind, state = AssetState.Ready, durationUs = probe.durationUs,
                 width = probe.width, height = probe.height, hasAudio = probe.hasAudio, error = null,
             )))
-            log.info("Asset {} ready ({} {} us)", assetId, probe.kind, probe.durationUs)
+            log.info("Asset {} ready ({} {} us{})", assetId, probe.kind, probe.durationUs, if (light == null) "" else ", from its light copy")
+            // Behind the others waiting for their first preview.
+            if (light != null) scope.launch { if (refreshProxy(assetId)) log.info("Asset {}: preview made from the original", assetId) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            if (deletedMeanwhile(assetId)) return
+            val offline = store.isOffline(record)
+            if (offline || (linked && !answered && e is MediaTimeout)) {
+                log.warn("Asset {} waits for its original ({})", assetId, e.message)
+                val why = if (offline) originalOffline(record.asset.name) else originalSilent(record.asset.name)
+                store.saveAsset(record.copy(asset = record.asset.copy(state = AssetState.Processing, error = why.message)))
+                scope.launch { processWhenBack(assetId) }
+                return
+            }
             log.warn("Asset {} failed: {}", assetId, e.message)
             store.saveAsset(record.copy(asset = record.asset.copy(state = AssetState.Failed, error = e.message ?: "Processing failed")))
         }
+    }
+
+    /**
+     * The small copy a camera wrote beside a linked original ([Config.lightCopies]), if it plays in step with it: some start
+     * hundreds of milliseconds off. Its framing can differ a little too, so the preview made from it only stands in until
+     * the one from the original is ready.
+     */
+    private suspend fun lightCopy(link: Path, probe: Probe): Path? {
+        if (probe.kind != MediaKind.Video || !probe.hasAudio) return null
+        val original = link.toRealPath()
+        val light = config.lightCopies.firstNotNullOfOrNull { it.beside(original) } ?: return null
+        val real = runCatching { light.toRealPath() }.getOrNull()?.takeIf { it.parent == original.parent && Files.isReadable(it) } ?: return null
+        return try {
+            real.takeIf { media.inStep(original, real, probe.durationUs / 1e6) }.also { if (it == null) log.info("The light copy of {} is not in step with it and is not used", original.fileName) }
+        } catch (e: MediaException) {
+            log.info("The light copy of {} cannot be used: {}", original.fileName, e.message); null
+        }
+    }
+
+    /** Deleted while its files were being made: nothing of it may stay behind. */
+    private fun deletedMeanwhile(assetId: String): Boolean = (store.asset(assetId) == null).also { if (it) store.deleteAsset(assetId) }
+
+    private suspend fun processWhenBack(assetId: String) {
+        do delay(offlineRetryMs) while (store.isOffline(store.asset(assetId) ?: return))
+        process(assetId)
     }
 
     /** The waveform file of a ready asset with sound, made now for media processed before waveforms existed. */
     suspend fun waveform(assetId: String): Path? {
         val record = store.asset(assetId)?.takeIf { it.asset.state == AssetState.Ready && it.asset.hasAudio } ?: return null
         val file = store.assetCache(assetId).resolve(WAVEFORM)
-        if (!file.exists()) processing.withLock { if (!file.exists()) runCatching { media.makeWaveform(store.original(record), file) } }
+        if (!file.exists()) queueOf(record).withLock { if (!file.exists()) runCatching { media.makeWaveform(store.original(record), file) } }
         return file.takeIf { it.exists() }
     }
 
@@ -152,6 +265,7 @@ class AssetService(private val config: Config, private val store: Store, private
     fun resume() {
         // Failed ones too: a server update may have fixed what made them fail.
         store.assets().filter { (it.asset.state == AssetState.Processing || it.asset.state == AssetState.Failed) && store.original(it).exists() }.forEach { scope.launch { process(it.asset.id) } }
+        store.assets().filter { it.asset.state == AssetState.Processing && store.isOffline(it) }.forEach { scope.launch { processWhenBack(it.asset.id) } }
         scope.launch { refreshProxies() }
     }
 
@@ -170,25 +284,32 @@ class AssetService(private val config: Config, private val store: Store, private
     private fun AssetRecord.hasOldProxy() =
         asset.state == AssetState.Ready && asset.kind == MediaKind.Video && proxyVersion < Media.PROXY_VERSION && store.original(this).exists()
 
-    private suspend fun refreshProxy(assetId: String): Boolean = processing.withLock {
-        val record = store.asset(assetId)?.takeIf { it.hasOldProxy() } ?: return@withLock false
+    private suspend fun refreshProxy(assetId: String): Boolean {
+        val queued = store.asset(assetId) ?: return false
+        return queueOf(queued).withLock { refreshProxyNow(assetId) }
+    }
+
+    private suspend fun refreshProxyNow(assetId: String): Boolean {
+        val record = store.asset(assetId)?.takeIf { it.hasOldProxy() } ?: return false
         try {
             val original = store.original(record)
-            media.makeProxy(original, media.probe(original), store.assetCache(assetId).resolve("proxy.mp4"))
+            val probe = media.probe(original)
+            media.makeProxy(original, probe, store.assetCache(assetId).resolve("proxy.mp4"), wholeS = if (store.isLinked(record)) probe.durationUs / 1e6 else 0.0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             log.warn("Asset {}: the old proxy stays ({})", assetId, e.message)
-            return@withLock false
+            return false
         }
-        // Deleted while its proxy was being made: nothing of it may stay behind.
-        val now = store.asset(assetId) ?: run { store.deleteAsset(assetId); return@withLock false }
-        store.saveAsset(now.copy(proxyVersion = Media.PROXY_VERSION))
-        true
+        if (deletedMeanwhile(assetId)) return false
+        store.saveAsset((store.asset(assetId) ?: return false).copy(proxyVersion = Media.PROXY_VERSION))
+        return true
     }
 
     companion object {
         const val WAVEFORM = "waveform.bin"
+        /** Version of a preview made from a light copy: older than any, so it is made again from the original ([refreshProxies]). */
+        const val LIGHT_PROXY = 0
 
         fun kindFromMime(mime: String): MediaKind = when {
             mime.startsWith("image/") -> MediaKind.Image
@@ -273,6 +394,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
             throw ApiFailure(422, ApiError(ErrorCodes.ASSET_FAILED, "The server could not read ${it.name}. Remove it from the timeline and add it again."))
         }
         val notReady = needed.count { store.asset(it)?.asset?.state != AssetState.Ready }
+        offline(needed)?.let { throw ApiFailure(409, it) }
         if (notReady > 0) throw ApiFailure(409, ApiError(ErrorCodes.ASSETS_NOT_READY,
             "$notReady clip(s) are still uploading or processing. Export when they are ready."))
         val job = ExportJob(
@@ -285,24 +407,29 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         return job
     }
 
+    /** The error to show when an original of [assetIds] cannot be reached now. */
+    private fun offline(assetIds: Set<String>): ApiError? =
+        assetIds.mapNotNull { store.asset(it) }.firstOrNull { store.isOffline(it) }?.let { originalOffline(it.asset.name) }
+
     private suspend fun run(id: String) {
         var job = store.export(id) ?: return
         if (job.state != ExportState.Queued) return
         val stored = store.project(job.projectId)
         if (stored == null) { store.saveExport(job.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.NOT_FOUND, "Project deleted"))); return }
         val started = System.currentTimeMillis()
+        val needed = neededAssets(stored)
         try {
-            val needed = neededAssets(stored)
+            offline(needed)?.let { throw BackendException(it.code, it.message) }
             val assets = needed.associateWith { a ->
                 val r = store.asset(a) ?: throw BackendException(ErrorCodes.ASSETS_NOT_READY, "A clip's media is missing on the server")
-                RenderAsset(r.asset, store.original(r), r.ext)
+                RenderAsset(r.asset, store.original(r), r.ext, linked = store.isLinked(r))
             }.toMutableMap()
             // Sound taken out of a clip plays from the clip's video, and a mono sound file would come out quieter than
             // the preview plays it: renderers get such sounds as a stereo audio file of their own (Media.extractAudio).
             val heard = (TimelineOps.sounds(stored) + listOfNotNull(TimelineOps.music(stored))).map { it.assetId }.toSet()
             for (id in heard) {
                 val source = assets[id] ?: continue
-                if (source.asset.kind != MediaKind.Video && media.audioChannels(source.original) != 1) continue
+                if (source.asset.kind != MediaKind.Video && !source.linked && media.audioChannels(source.original) != 1) continue
                 val copy = store.audioCopy(id)
                 media.extractAudio(source.original, copy)
                 val key = RenderRequest.audioKey(id)
@@ -349,11 +476,11 @@ class ExportService(private val store: Store, private val backend: EditingBacken
         } catch (e: BackendException) {
             log.warn("Export {} failed: {} {}", id, e.code, e.message)
             store.exportFile(id).deleteIfExists()
-            job = job.copy(state = ExportState.Failed, error = ApiError(e.code, e.message ?: "Export failed"), etaSeconds = null)
+            job = job.copy(state = ExportState.Failed, error = offline(needed) ?: ApiError(e.code, e.message ?: "Export failed"), etaSeconds = null)
         } catch (e: Exception) {
             log.error("Export {} crashed", id, e)
             store.exportFile(id).deleteIfExists()
-            job = job.copy(state = ExportState.Failed, error = ApiError(ErrorCodes.INTERNAL, "Export failed: ${e.message}"), etaSeconds = null)
+            job = job.copy(state = ExportState.Failed, error = offline(needed) ?: ApiError(ErrorCodes.INTERNAL, "Export failed: ${e.message}"), etaSeconds = null)
         }
         store.saveExport(job)
     }

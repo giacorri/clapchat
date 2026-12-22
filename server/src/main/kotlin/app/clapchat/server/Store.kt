@@ -1,5 +1,6 @@
 package app.clapchat.server
 
+import app.clapchat.server.backend.LinkedWindows
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.MergeReport
@@ -29,7 +30,9 @@ import kotlin.io.path.deleteRecursively
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.inputStream
+import kotlin.io.path.isReadable
 import kotlin.io.path.isRegularFile
+import kotlin.io.path.isSymbolicLink
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.outputStream
 import kotlin.io.path.readBytes
@@ -184,13 +187,13 @@ class Store(private val config: Config) {
         true
     }
 
-    /** Deletes an asset's files and records; the caller makes sure no project plays it. */
+    /** Deletes an asset's files and records, of a linked original only the link; the caller makes sure no project plays it. */
     @OptIn(ExperimentalPathApi::class)
     fun deleteAsset(assetId: String) {
         val id = safe(assetId) ?: return
         asset(id)?.let { original(it).deleteIfExists() }
         audioCopy(id).deleteIfExists()
-        curveFiles(id).forEach { it.deleteIfExists() }
+        (curveFiles(id) + windowFiles(id)).forEach { it.deleteIfExists() }
         assetsDir.resolve("$id.json").deleteIfExists()
         cacheDir.resolve(id).takeIf { it.exists() }?.deleteRecursively()
         uploadsDir.listDirectoryEntries("*.json").mapNotNull { f -> upload(f.fileName.toString().removeSuffix(".json")) }
@@ -217,7 +220,16 @@ class Store(private val config: Config) {
     fun saveAsset(r: AssetRecord) = write(assetsDir, r.asset.id, r, AssetRecord.serializer())
     fun assets(): List<AssetRecord> = all(assetsDir, AssetRecord.serializer())
 
+    /**
+     * The asset's original in the media folder. A linked one ([AssetService.link]) is a symbolic link there: deleting or
+     * replacing this path never touches the file it points at, but writing into it would, so new files are always moved here.
+     */
     fun original(r: AssetRecord): Path = mediaDir.resolve("${r.asset.id}.${r.ext}")
+    fun isLinked(r: AssetRecord): Boolean = original(r).isSymbolicLink()
+    /** True when a linked original cannot be reached now: its disk is unplugged, or the file was moved. */
+    fun isOffline(r: AssetRecord): Boolean = isLinked(r) && !original(r).isReadable()
+    /** The pieces cut out of a linked original for the renderer ([app.clapchat.server.backend.LinkedWindows]). */
+    fun windowFiles(assetId: String): List<Path> = mediaDir.listDirectoryEntries("${requireNotNull(safe(assetId))}${LinkedWindows.MARK}*")
     /** The sound of a video alone, made when a sound on the timeline plays from it (see [app.clapchat.server.backend.RenderRequest.audioKey]). */
     fun audioCopy(assetId: String): Path = mediaDir.resolve("${requireNotNull(safe(assetId))}.audio.m4a")
     /** The files made of [assetId] with a speed curve in them ([SpeedCurves]). */
@@ -227,6 +239,7 @@ class Store(private val config: Config) {
     // --- uploads ------------------------------------------------------------------------------
 
     fun upload(id: String): UploadRecord? = read(uploadsDir, id, UploadRecord.serializer())
+    fun uploads(): List<UploadRecord> = all(uploadsDir, UploadRecord.serializer())
     fun saveUpload(r: UploadRecord) = write(uploadsDir, r.id, r, UploadRecord.serializer())
     fun uploadPart(id: String): Path = uploadsDir.resolve("${requireNotNull(safe(id))}.part")
     fun deleteUpload(id: String) {

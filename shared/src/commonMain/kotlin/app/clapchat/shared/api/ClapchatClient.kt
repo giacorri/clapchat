@@ -100,6 +100,11 @@ class ClapchatClient(
         setBody(bytes)
     }.ok()
 
+    /** Makes an asset of a file on the server's own disks, used where it is. */
+    suspend fun linkOriginal(req: LinkOriginal): Asset = http.post(ApiPaths.LINK.drop(1)) {
+        bearerAuth(token); contentType(ContentType.Application.Json); setBody(req)
+    }.ok()
+
     suspend fun asset(id: String): Asset = http.get(ApiPaths.asset(id).drop(1)) { bearerAuth(token) }.ok()
 
     /** The built-in music and sound effects; empty on a server from before the library. */

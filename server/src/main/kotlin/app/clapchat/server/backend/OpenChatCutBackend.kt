@@ -52,6 +52,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
+import java.io.IOException
+import java.nio.channels.UnresolvedAddressException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlin.io.path.exists
@@ -180,7 +182,10 @@ class OpenChatCutBackend(
         } catch (e: McpToolError) {
             throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut refused '${e.tool}': ${e.message}", e)
         } catch (e: Exception) {
-            throw BackendException(ErrorCodes.BACKEND_UNAVAILABLE, "OpenChatCut could not be reached at ${config.url}: ${e.message}", e)
+            if (e is IOException || e is UnresolvedAddressException)
+                throw BackendException(ErrorCodes.BACKEND_UNAVAILABLE, "OpenChatCut could not be reached at ${config.url}: ${e.message}", e)
+            log.error("Preparing the export for OpenChatCut failed", e)
+            throw BackendException(ErrorCodes.INTERNAL, "The server failed while preparing this export: ${e.message}", e)
         }
     }
 
@@ -207,7 +212,8 @@ class OpenChatCutBackend(
     /** Imported media: Clapchat asset id to OpenChatCut pool id, and what OpenChatCut measured. */
     private data class OccAssets(val ids: Map<String, String>, val pool: Pool) {
         fun id(assetId: String) = ids.getValue(assetId)
-        fun frames(assetId: String) = pool.frames[ids.getValue(assetId)]
+        /** Null too for an asset the project lists but the timeline does not play (what a fixed file was made from): it is not imported. */
+        fun frames(assetId: String) = ids[assetId]?.let { pool.frames[it] }
     }
 
     /** The project's media pool: pool id to file name and length in frames, at the timeline's fps. */

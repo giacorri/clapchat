@@ -1,6 +1,7 @@
 package app.clapchat.server
 
 import app.clapchat.server.tools.ToolsConfig
+import app.clapchat.server.tools.VidstabMotion
 import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.CreateUpload
@@ -515,6 +516,18 @@ class ToolsTest {
         val back = TimelineOps.applyTool(applied, off, run(applied.id, off))
         assertEquals(src.id, TimelineOps.clips(back)[0].assetId)
         assertEquals(500_000L, TimelineOps.clips(back)[0].sourceInUs); assertEquals(2_500_000L, TimelineOps.clips(back)[0].sourceOutUs)
+    }
+
+    @Test fun CC_AI_07_aVeryLargePictureIsMeasuredSmallerAndComesOutAsSteady() = withServer {
+        val large = dir.resolve("large.mp4")
+        // Every jump within vid.stab's reach: what is left is then the precision of the measure, not the frames it cannot follow.
+        ffmpeg("-i", shakyClip(dir, "small.mp4", 3, strength = 0.6).toString(), "-vf", "scale=1600:2000", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "14", "-c:a", "copy", large.toString())
+        val p = api.save(project(upload(large, "a")))
+        val made = assertNotNull(run(p.id, ToolRequest(ToolKind.Stabilize, TimelineOps.clips(p)[0].id, fix = PictureFix(stabilize = StabilizeLevel.Medium))).asset)
+        assertEquals(1600 to 2000, made.width to made.height)
+        val before = shakePx(large); val after = shakePx(file(made))
+        assertTrue(before > 8 && after < before * 0.05, "shake $before px a frame before, $after after")
+        assertEquals(listOf(1, 1, 2, 2, 3), listOf(1080, 1440, 2160, 2880, 4320).map(VidstabMotion::reduction))
     }
 
     /** Mean distance in pixels the middle of the picture, where [subjectClip] has its subject, moves from one frame to the next. */

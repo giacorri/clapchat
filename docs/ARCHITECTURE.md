@@ -46,7 +46,9 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
 1. **Pairing**: the server prints a `clapchat://pair?url=…&url=…&token=…` QR code with every address; the
    app stores them and picks the one that answers (`shared/.../api/Addresses.kt`), again on every network change.
 2. **Upload**: each picked file becomes an asset id; WorkManager uploads it in 4 MB chunks (`PATCH` with
-   `Upload-Offset`), resuming from the offset the server reports.
+   `Upload-Offset`), resuming from the offset the server reports. A file already on the server's machine can be linked
+   instead (`POST /assets/link`): `Store.original` is then a symbolic link, and `LinkedWindows` hands the backend only the
+   parts the timeline plays.
 3. **Processing**: the server probes the file and makes a proxy (H.264, short side 540, 30 fps, a key frame at every
    multiple of 0.5 s and none between: `Limits.PROXY_KEYFRAME_US`; no B-frames, which Media3 would drop at the end of
    a clip),

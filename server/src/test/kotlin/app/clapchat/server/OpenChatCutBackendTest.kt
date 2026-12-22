@@ -6,6 +6,7 @@ import app.clapchat.server.backend.RenderAsset
 import app.clapchat.server.backend.RenderRequest
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.AspectFormat
@@ -309,6 +310,30 @@ class OpenChatCutBackendTest {
         // One sound at a time, changing over at the cut.
         for (f in 0 until 60) assertEquals(1.0, (out.at("volume", f) ?: 0.0) + (inc.at("volume", f) ?: 0.0), 1e-6, "sound at frame $f")
         assertEquals(1.0, out.at("volume", 29)); assertEquals(1.0, inc.at("volume", 30))
+    }
+
+    @Test fun CC_OVER_10_aCrossfadeExportsWhenTheProjectListsMediaTheTimelineDoesNotPlay() = runBlocking {
+        val a = phoneClip("st1"); val b = phoneClip("st2")
+        var p = project(a, b)
+        val (c1, c2) = TimelineOps.clips(p).map { it.id }
+        p = TimelineOps.trimClip(p, c1, 0, 1_000_000)
+        p = TimelineOps.trimClip(p, c2, 1_000_000, 2_000_000)
+        p = TimelineOps.setTransition(p, c1, TransitionKind.Crossfade, 400_000)
+        // A stabilized clip: the project keeps the file it was made from, which is on no track and so not in the render.
+        p = p.copy(assets = p.assets + AssetRef("shaky", "shaky.mp4", MediaKind.Video, 9_000_000, 1080, 1920, true))
+        backend.render(request(p, a, b)) { }
+        assertEquals(listOf(0 to 36, 24 to 36), placedClips().map { it.from to it.frames })
+    }
+
+    @Test fun onlyAFailedConnectionIsReportedAsOpenChatCutUnreachable() = runBlocking {
+        val a = phoneClip("er1")
+        // A clip whose medium was left out of the render: a fault on this side, with OpenChatCut up.
+        val fault = assertFailsWith<BackendException> { backend.render(request(project(a))) { } }
+        assertEquals(ErrorCodes.INTERNAL, fault.code, fault.message)
+
+        val nobody = OpenChatCutBackend(OpenChatCutConfig(url = "http://127.0.0.1:1", token = "t", mediaDir = dir.toString()), http, dir.resolve("state"))
+        val down = assertFailsWith<BackendException> { nobody.render(request(project(a), a)) { } }
+        assertEquals(ErrorCodes.BACKEND_UNAVAILABLE, down.code, down.message)
     }
 
     @Test fun CC_OVER_10_twentyTwoShortClipsDissolveInARowWithoutDriftOrGap() = runBlocking {

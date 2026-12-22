@@ -12,6 +12,7 @@ import app.clapchat.server.agent.Voice
 import app.clapchat.server.agent.agentRoutes
 import app.clapchat.server.backend.EditingBackend
 import app.clapchat.server.backend.FfmpegBackend
+import app.clapchat.server.backend.LinkedWindows
 import app.clapchat.server.backend.NoBackend
 import app.clapchat.server.backend.OpenChatCutBackend
 import app.clapchat.shared.api.ApiError
@@ -23,6 +24,7 @@ import app.clapchat.shared.api.CreateUpload
 import app.clapchat.shared.api.ErrorCodes
 import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.api.ExportState
+import app.clapchat.shared.api.LinkOriginal
 import app.clapchat.shared.api.ProjectSummary
 import app.clapchat.shared.api.ServerInfo
 import app.clapchat.shared.api.ToolRequest
@@ -98,12 +100,13 @@ class Services(val config: Config, val token: String, backend: EditingBackend? =
         install(HttpTimeout) { requestTimeoutMillis = 120_000; connectTimeoutMillis = 10_000 }
         expectSuccess = false
     }
+    private val video = VideoTools(config.tools, Proc(config.tools), config.ffmpeg, config.ffprobe)
     val backend: EditingBackend = backend ?: when (config.backend) {
-        "openchatcut" -> FfmpegBackend(OpenChatCutBackend(config.openChatCut, http, store.backendDir),
+        "openchatcut" -> FfmpegBackend(LinkedWindows(OpenChatCutBackend(config.openChatCut, http, store.backendDir), store, media, video, config.diskReserveBytes),
             config.ffmpeg, config.ffprobe, config.fastExport)
         else -> NoBackend()
     }
-    val exports = ExportService(store, this.backend, media, SpeedCurves(store, media, VideoTools(config.tools, Proc(config.tools), config.ffmpeg, config.ffprobe)))
+    val exports = ExportService(store, this.backend, media, SpeedCurves(store, media, video))
     val tools = ToolService(config, store, assets)
     val changes = ChangeLog(store, config.dataDir)
     val mcp = TimelineMcp(store, changes, stickers, tools)
@@ -196,6 +199,7 @@ fun Application.clapchat(s: Services) {
                 call.response.header(ApiPaths.UPLOAD_OFFSET, status.offset.toString())
                 call.respond(status)
             }
+            post(ApiPaths.LINK) { call.respond(HttpStatusCode.Created, s.assets.link(call.receive<LinkOriginal>())) }
             get("${ApiPaths.ASSETS}/{id}") { call.respond(s.store.asset(call.id())?.served() ?: throw notFound("Asset")) }
             get("${ApiPaths.ASSETS}/{id}/proxy") {
                 val dir = s.store.assetCache(call.id())

@@ -6,8 +6,11 @@ import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.model.Project
 import java.nio.file.Path
 
-/** An asset the backend needs, with the path of its original as this server sees it. */
-data class RenderAsset(val asset: Asset, val original: Path, val ext: String)
+/**
+ * An asset the backend needs, with the path of its original as this server sees it. A [linked] original stays on a disk of
+ * its own that the backend may not see, and can be very large.
+ */
+data class RenderAsset(val asset: Asset, val original: Path, val ext: String, val linked: Boolean = false)
 
 data class RenderRequest(
     val project: Project,

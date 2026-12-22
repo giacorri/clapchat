@@ -13,22 +13,52 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /** [alpha]: a still picture with transparency (a sticker), whose previews keep it. */
 data class Probe(val kind: MediaKind, val durationUs: Long, val width: Int, val height: Int, val hasAudio: Boolean, val alpha: Boolean = false)
 
-class MediaException(message: String) : Exception(message)
+open class MediaException(message: String) : Exception(message)
+
+/** ffmpeg or ffprobe took too long: a file that cannot be read may leave them waiting for ever. */
+class MediaTimeout(message: String) : MediaException(message)
+
+/** Where one recording sits in another of the same sound. */
+internal object SoundOffset {
+    /** The index in [sound] where [piece] matches it best, or null when nothing matches well (silence, or another sound). */
+    fun find(sound: ShortArray, piece: ShortArray): Int? {
+        val n = piece.size
+        if (n == 0 || sound.size < n) return null
+        val pieceEnergy = piece.sumOf { it.toDouble() * it }
+        var energy = (0 until n).sumOf { sound[it].toDouble() * sound[it] }
+        var best = 0.0; var at = -1
+        for (lag in 0..sound.size - n) {
+            var dot = 0L
+            for (i in 0 until n) dot += sound[lag + i].toLong() * piece[i]
+            val match = dot / sqrt(energy * pieceEnergy + 1)
+            if (match > best) { best = match; at = lag }
+            if (lag + n < sound.size) energy += sound[lag + n].toDouble() * sound[lag + n] - sound[lag].toDouble() * sound[lag]
+        }
+        return at.takeIf { best >= 0.8 && pieceEnergy / n > 4 }
+    }
+}
 
 /** ffprobe/ffmpeg wrappers: probing, preview proxies, thumbnails and filmstrips. */
-class Media(private val config: Config) {
+class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
     private val log = LoggerFactory.getLogger(Media::class.java)
 
     suspend fun probe(file: Path): Probe = withContext(Dispatchers.IO) {
-        val out = run(listOf(config.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file.toString()), timeoutS = 60)
+        val out = run(listOf(config.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file.toString()), probeTimeoutS)
         val root = Json.parseToJsonElement(out).jsonObject
         val streams = root["streams"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
         val video = streams.firstOrNull { it.str("codec_type") == "video" && it["disposition"]?.jsonObject?.get("attached_pic")?.jsonPrimitive?.intOrNull != 1 }
@@ -58,9 +88,10 @@ class Media(private val config: Config) {
 
     /**
      * A light H.264 copy for streaming previews: short side [Config.proxyShortSide], a key frame every 0.5 s, no B-frames.
-     * Change [PROXY_VERSION] with the video's encoding, so the proxies already made follow.
+     * Change [PROXY_VERSION] with the video's encoding, so the proxies already made follow. With [wholeS] the video must be
+     * that long, and what goes past it is left out: ffmpeg can end well on a file whose disk went away half way through.
      */
-    suspend fun makeProxy(source: Path, probe: Probe, target: Path) = withContext(Dispatchers.IO) {
+    suspend fun makeProxy(source: Path, probe: Probe, target: Path, wholeS: Double = 0.0) = withContext(Dispatchers.IO) {
         val tmp = target.resolveSibling("proxy.tmp.mp4")
         val s = config.proxyShortSide
         val scale = "scale='if(gt(iw,ih),-2,min($s,iw))':'if(gt(iw,ih),min($s,ih),-2)'"
@@ -87,11 +118,39 @@ class Media(private val config: Config) {
             listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", "30", "-g", gop, "-bf", "0", "-no-scenecut", "1", "-forced-idr", "1")
         else
             listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-g", gop, "-keyint_min", gop, "-sc_threshold", "0", "-bf", "0")
-        val cmd = listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?",
+        // Decodes large HEVC several times faster; ffmpeg goes on in software where it cannot.
+        val decoder = if (onMac && !probe.alpha) listOf("-hwaccel", "videotoolbox") else emptyList()
+        val cmd = listOf(config.ffmpeg, "-y", "-v", "error") + decoder + listOf("-i", source.toString(), "-map", "0:v:0", "-map", "0:a:0?",
             "-vf", "${flatten(probe)}$scale,format=yuv420p", "-r", Limits.PROXY_FPS.toString()) + video +
-            listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", tmp.toString())
-        run(cmd, 3600)
+            listOf("-c:a", "aac", "-b:a", "96k", "-ac", "2") + (if (wholeS > 0) listOf("-t", "%.6f".format(Locale.ROOT, wholeS)) else emptyList()) +
+            listOf("-movflags", "+faststart", tmp.toString())
+        // A slow machine takes a few times the length of the video.
+        run(cmd, maxOf(3600, probe.durationUs / 1_000_000 * 10))
+        if (wholeS > 0 && probe(tmp).durationUs / 1e6 < wholeS - 1) throw MediaException("The preview stops before the end of the file")
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    /**
+     * Whether [copy] plays in step with [original], [lengthS] long: their sound is compared at five places, and wherever it
+     * can tell, it must be within one frame of a 24 fps camera. Needs two such places, so a silent video is never in step.
+     */
+    suspend fun inStep(original: Path, copy: Path, lengthS: Double): Boolean = withContext(Dispatchers.IO) {
+        if (lengthS < 2 * STEP_WINDOW_S) return@withContext false
+        val offsets = (0..4).mapNotNull { i ->
+            val at = (lengthS - STEP_WINDOW_S - 1) * i / 4
+            SoundOffset.find(samples(original, at, STEP_WINDOW_S), samples(copy, at + STEP_SEARCH_S, STEP_WINDOW_S - 2 * STEP_SEARCH_S))
+                ?.let { it.toDouble() / STEP_RATE - STEP_SEARCH_S }
+        }
+        log.debug("{} against {}: {}", copy.fileName, original.fileName, offsets)
+        offsets.size >= 2 && offsets.all { abs(it) <= 1.0 / 24 }
+    }
+
+    private fun samples(file: Path, fromS: Double, lengthS: Double): ShortArray {
+        val p = ProcessBuilder(listOf(config.ffmpeg, "-v", "error", "-ss", "%.3f".format(Locale.ROOT, fromS), "-t", "%.3f".format(Locale.ROOT, lengthS), "-i", file.toString(),
+            "-vn", "-ac", "1", "-ar", "$STEP_RATE", "-f", "s16le", "-")).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        val bytes = p.inputStream.readBytes()
+        if (p.waitFor() != 0) throw MediaException("its sound cannot be read")
+        return ShortArray(bytes.size / 2).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(it) }
     }
 
     suspend fun makeThumbnail(source: Path, probe: Probe, target: Path) = withContext(Dispatchers.IO) {
@@ -168,7 +227,7 @@ class Media(private val config: Config) {
     /** A JPEG's EXIF quarter turn: ffprobe tells it on the frame, not on the stream, and ffmpeg applies it when it decodes. */
     private fun turned(photo: Path): Boolean {
         val out = run(listOf(config.ffprobe, "-v", "error", "-print_format", "json", "-select_streams", "v:0", "-read_intervals", "%+#1",
-            "-show_entries", "frame=width:frame_side_data=rotation", photo.toString()), timeoutS = 60)
+            "-show_entries", "frame=width:frame_side_data=rotation", photo.toString()), probeTimeoutS)
         val frame = Json.parseToJsonElement(out).jsonObject["frames"]?.jsonArray?.firstOrNull()?.jsonObject ?: return false
         val turn = frame["side_data_list"]?.jsonArray?.firstNotNullOfOrNull { it.jsonObject["rotation"]?.jsonPrimitive?.intOrNull } ?: 0
         return Math.floorMod(turn, 180) == 90
@@ -188,14 +247,22 @@ class Media(private val config: Config) {
     /** A transparent video plays over black in the preview, as on the bottom of the export: its colour times its alpha. */
     private fun flatten(probe: Probe) = if (probe.kind == MediaKind.Video && probe.alpha) "format=yuva444p,premultiply=inplace=1," else ""
 
+    private val onMac = System.getProperty("os.name").startsWith("Mac")
+
     private fun JsonObject.str(k: String) = this[k]?.jsonPrimitive?.contentOrNull
 
     private fun run(cmd: List<String>, timeoutS: Long): String {
         log.debug("run {}", cmd.joinToString(" "))
         val p = ProcessBuilder(cmd).redirectErrorStream(false).start()
+        // Reading its output waits for as long as it runs, so the time limit is kept from outside.
+        val late = AtomicBoolean()
+        val limit = CompletableFuture.runAsync({ if (p.isAlive) { late.set(true); p.destroyForcibly() } }, CompletableFuture.delayedExecutor(timeoutS, TimeUnit.SECONDS))
+        val errors = CompletableFuture.supplyAsync { p.errorStream.bufferedReader().readText() }
         val out = p.inputStream.bufferedReader().readText()
-        val err = p.errorStream.bufferedReader().readText()
-        if (!p.waitFor(timeoutS, TimeUnit.SECONDS)) { p.destroyForcibly(); throw MediaException("${cmd.first()} timed out") }
+        val err = errors.get()
+        p.waitFor()
+        limit.cancel(false)
+        if (late.get()) throw MediaTimeout("${cmd.first()} timed out")
         if (p.exitValue() != 0) throw MediaException("${cmd.first()} failed: ${err.lines().lastOrNull { it.isNotBlank() } ?: "exit ${p.exitValue()}"}")
         return out
     }
@@ -203,6 +270,10 @@ class Media(private val config: Config) {
     companion object {
         /** How [makeProxy] encodes video; 1 is the first without B-frames, 0 whatever came before. */
         const val PROXY_VERSION = 1
+        private const val STEP_RATE = 2_000
+        private const val STEP_WINDOW_S = 6.0
+        /** How far off a copy can be and still be measured, each way. */
+        private const val STEP_SEARCH_S = 1.5
         /** Previews of a picture with transparency are PNG, kept beside the JPEG names the others use. */
         const val ALPHA_THUMBNAIL = "thumbnail.png"
         const val ALPHA_PROXY = "proxy.png"

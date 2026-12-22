@@ -21,7 +21,10 @@ docker logs clapchat      # pairing QR code and the manual address/token
 | `CLAPCHAT_MEDIA_DIR` | `<data>/media` | Original media; must be readable by the backend |
 | `CLAPCHAT_PROXY_SHORT_SIDE` | `540` | Preview proxy size |
 | `CLAPCHAT_PROXY_ENCODER` | `cpu` | `cpu` (libx264) or `nvenc` (NVIDIA GPU, needs the NVIDIA container runtime) |
-| `CLAPCHAT_MAX_UPLOAD_BYTES` | 8 GiB | Largest single file |
+| `CLAPCHAT_MAX_UPLOAD_BYTES` | — | Largest single upload, if you want a cap; without one a file is taken when it fits on the disk |
+| `CLAPCHAT_DISK_RESERVE_BYTES` | 2 GiB | Space that uploads and the parts cut for a render always leave free |
+| `CLAPCHAT_LINK_ROOTS` | — (off) | Folders, comma separated, whose files can be used [where they are](#originals-used-where-they-are) |
+| `CLAPCHAT_LIGHT_COPIES` | — | How your camera names the small copy beside a video, e.g. `VID_*.mp4=LRV_*.lrv`; comma separated |
 | `CLAPCHAT_FFMPEG` / `CLAPCHAT_FFPROBE` | on `PATH` | Tool paths |
 | `CLAPCHAT_BACKEND` | `openchatcut` | `openchatcut` or `none` (editing only, no export) |
 | `CLAPCHAT_LOG_LEVEL` | `INFO` | Log level |
@@ -142,6 +145,32 @@ Routes: `GET /api/v1/projects/{id}/agent` (chat and status), `POST .../agent/mes
 `POST .../agent/voice` (the recording as the body) answer with server-sent events (`turn`, `heard`, `text`,
 `tool`, `edit`, `done` or `error`), `POST .../agent/stop`, and `GET /api/v1/projects/{id}/changes?since=<revision>`
 for who wrote each revision (docs/AGENT-VISUALS.md §1.6).
+
+## Originals used where they are
+
+Long camera files on a disk of the server's machine need not be uploaded or copied. Name their folders in
+`CLAPCHAT_LINK_ROOTS` (real paths, not links to them), then:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"path": "/mnt/camera/VID_0001.mp4"}' http://localhost:8790/api/v1/assets/link
+```
+
+The answer is an asset like any other: wait for its `state` to be `ready`, then use its id in a project. Linking the
+same file again gives the same asset. Only files whose real path, links resolved, is inside those folders are taken.
+
+- **The original is only read.** The media folder holds a symbolic link; deleting the project or the asset deletes the
+  link and the files made from it, never the original.
+- **Work follows the length of the edit.** Exports and the tools read the seconds a clip plays. OpenChatCut gets those
+  parts copied without re-encoding into the media folder (`<asset>.window-*`), so it needs no access to the original's
+  folder. They are replaced at the next export and go with the asset.
+- **The preview** needs the whole file once. With `CLAPCHAT_LIGHT_COPIES`, the camera's small copy makes a first preview
+  sooner, when its sound shows it is in step with the original; the preview made from the original then takes its place.
+- **Disk unplugged:** the preview still plays; exports and tools say which original is missing. An asset still being
+  prepared waits and goes on when the disk is back.
+- **macOS** asks once, on the Mac's own screen, whether the server's Java may read a removable disk. Until someone
+  answers, the asset says that the disk does not answer.
+- **Docker:** mount the folder into the container (read-only is enough) and give its path there.
 
 ## Pairing again
 `docker exec clapchat /opt/clapchat/bin/clapchat-server pair` prints the QR code again; add

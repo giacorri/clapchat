@@ -7,13 +7,16 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** The public-domain portrait in the test resources, 320x400, shaken hard on both axes every frame, with sound. */
-fun shakyClip(dir: Path, name: String, seconds: Int): Path {
+/**
+ * The public-domain portrait in the test resources, 320x400, shaken hard on both axes every frame, with sound. At full
+ * [strength] a few frames jump further than vid.stab looks (about a seventh of the picture), so some shake always stays.
+ */
+fun shakyClip(dir: Path, name: String, seconds: Int, strength: Double = 1.0): Path {
     val still = dir.resolve("shake-person.jpg")
     Files.copy(checkNotNull(object {}.javaClass.getResourceAsStream("/person.jpg")), still, StandardCopyOption.REPLACE_EXISTING)
     val f = dir.resolve(name)
     ffmpeg("-loop", "1", "-i", still.toString(), "-f", "lavfi", "-i", "sine=frequency=330:duration=$seconds",
-        "-vf", "scale=400:500,crop=w=320:h=400:x='40+22*sin(n*1.3)+12*sin(n*2.9)':y='50+20*sin(n*1.1+1)+10*cos(n*3.7)',format=yuv420p",
+        "-vf", "scale=400:500,crop=w=320:h=400:x='40+$strength*(22*sin(n*1.3)+12*sin(n*2.9))':y='50+$strength*(20*sin(n*1.1+1)+10*cos(n*3.7))',format=yuv420p",
         "-r", "30", "-t", "$seconds", "-c:v", "libx264", "-crf", "16", "-c:a", "aac", "-shortest", f.toString())
     return f
 }

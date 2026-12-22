@@ -30,7 +30,14 @@ data class Config(
     val proxyShortSide: Int = 540,
     /** "cpu" (libx264) or "nvenc" (h264_nvenc) for proxies. */
     val proxyEncoder: String = "cpu",
-    val maxUploadBytes: Long = 8L * 1024 * 1024 * 1024,
+    /** Largest single upload, when the owner wants one; otherwise a file is taken when it fits on the disk. */
+    val maxUploadBytes: Long? = null,
+    /** Space uploads and the files made for a render always leave free: the disk is the system's too. */
+    val diskReserveBytes: Long = 2L * 1024 * 1024 * 1024,
+    /** Folders whose files may be used as originals where they are ([AssetService.link]); none turns that off. */
+    val linkRoots: List<Path> = emptyList(),
+    /** How cameras name the small copy they write beside a video. */
+    val lightCopies: List<LightCopyName> = emptyList(),
     /** Which editing backend renders exports: "openchatcut" or "none" (exports disabled). */
     val backend: String = "openchatcut",
     val fastExport: Boolean = true,
@@ -58,7 +65,10 @@ data class Config(
                 ffprobe = get("FFPROBE") ?: "ffprobe",
                 proxyShortSide = get("PROXY_SHORT_SIDE")?.toInt() ?: 540,
                 proxyEncoder = get("PROXY_ENCODER") ?: "cpu",
-                maxUploadBytes = get("MAX_UPLOAD_BYTES")?.toLong() ?: (8L * 1024 * 1024 * 1024),
+                maxUploadBytes = get("MAX_UPLOAD_BYTES")?.toLong(),
+                diskReserveBytes = get("DISK_RESERVE_BYTES")?.toLong() ?: (2L * 1024 * 1024 * 1024),
+                linkRoots = get("LINK_ROOTS")?.split(',', '\n')?.map { it.trim() }?.filter { it.isNotEmpty() }?.map { Path(it) } ?: emptyList(),
+                lightCopies = get("LIGHT_COPIES")?.split(',', '\n')?.map { it.trim() }?.filter { it.isNotEmpty() }?.map(LightCopyName::parse) ?: emptyList(),
                 backend = get("BACKEND") ?: "openchatcut",
                 fastExport = get("FAST_EXPORT")?.lowercase() !in setOf("false", "0"),
                 openChatCut = OpenChatCutConfig(
@@ -72,6 +82,25 @@ data class Config(
                 tools = ToolsConfig.fromEnv(env),
                 agent = AgentConfig.fromEnv(env),
             )
+        }
+    }
+}
+
+/** `VID_*.mp4=LRV_*.lrv`: the light copy of [original] is the file named like [light], `*` standing for the same text. */
+data class LightCopyName(val original: String, val light: String) {
+    /** The light copy's path beside [file], or null when [file] is not named like [original]. */
+    fun beside(file: Path): Path? {
+        val name = file.fileName.toString()
+        val (before, after) = original.split('*')
+        if (name.length < before.length + after.length || !name.startsWith(before, ignoreCase = true) || !name.endsWith(after, ignoreCase = true)) return null
+        return file.resolveSibling(light.replace("*", name.substring(before.length, name.length - after.length)))
+    }
+
+    companion object {
+        fun parse(text: String): LightCopyName {
+            val (original, light) = text.split('=').map { it.trim() }.takeIf { p -> p.size == 2 && p.all { s -> s.count { it == '*' } == 1 && '/' !in s } }
+                ?: throw IllegalArgumentException("CLAPCHAT_LIGHT_COPIES takes pairs like VID_*.mp4=LRV_*.lrv, not '$text'")
+            return LightCopyName(original, light)
         }
     }
 }

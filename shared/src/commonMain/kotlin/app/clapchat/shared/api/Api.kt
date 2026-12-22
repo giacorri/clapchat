@@ -19,6 +19,8 @@ object ApiPaths {
     const val PROJECTS = "$BASE/projects"
     const val UPLOADS = "$BASE/uploads"
     const val ASSETS = "$BASE/assets"
+    /** POST [LinkOriginal]: an asset from a file already on the server's disks, used where it is. */
+    const val LINK = "$ASSETS/link"
     const val EXPORTS = "$BASE/exports"
     /** GET: the built-in music and sound effects, [LibraryItem]s. */
     const val LIBRARY = "$BASE/library"
@@ -178,6 +180,17 @@ data class CreateUpload(
     val mimeType: String,
 )
 
+/** Use the file at [path] on the server's own disks as an original, without copying it. */
+@Serializable
+data class LinkOriginal(
+    /** Absolute path, inside one of the folders the server allows. */
+    val path: String,
+    /** The id the asset gets; null reuses the asset already linked to this file, or makes a new one. */
+    val assetId: String? = null,
+    /** Name shown in the app; null takes the file's. */
+    val name: String? = null,
+)
+
 @Serializable
 data class UploadStatus(
     val id: String,
@@ -333,6 +346,8 @@ object ErrorCodes {
     const val BAD_REQUEST = "bad_request"
     const val ASSETS_NOT_READY = "assets_not_ready"
     const val ASSET_FAILED = "asset_failed"
+    /** A linked original cannot be reached now, typically an unplugged disk; the same request works once it is back. */
+    const val ORIGINAL_OFFLINE = "original_offline"
     const val EMPTY_TIMELINE = "empty_timeline"
     const val BACKEND_UNAVAILABLE = "backend_unavailable"
     /** The editor holds the project (a browser tab is open on it): export tools are hidden. */
