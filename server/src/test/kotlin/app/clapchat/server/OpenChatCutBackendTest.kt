@@ -125,6 +125,15 @@ class OpenChatCutBackendTest {
         assertEquals(45_000_000L, sent["videoBitrate"]?.jsonPrimitive?.longOrNull)
     }
 
+    @Test fun aTimelineOfAHundredClipsIsPlacedInAnswersThatCanBeRead() = runBlocking {
+        val clip = phoneClip("a")
+        val ref = project(clip).assets.single()
+        val p = TimelineOps.addMedia(Project(id = "p1", name = "Long", createdAt = 0, updatedAt = 0), List(100) { ref })
+        assertEquals(100, TimelineOps.clips(p).size)
+        backend.render(request(p, clip)) {}
+        assertEquals(100, fake.adds.count { it["type"]?.jsonPrimitive?.content == "video" })
+    }
+
     @Test fun CC_EXPORT_03_a4KVideoIsKeptWhenTidyingUpAfterItFails() = runBlocking {
         val a = phoneClip("four-k-tidy")
         fake.keepsCopies = true
@@ -687,7 +696,9 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             adds += add
             buildJsonObject { put("kind", type); put("placed", buildJsonObject { put("itemId", "item-${++items}") }) }
         }
-        return buildJsonObject { put("results", JsonArray(results)) }
+        val reply = buildJsonObject { put("results", JsonArray(results)) }
+        // The real one keeps an answer over 16,000 characters to itself and gives its name instead; its own say about 210 an item.
+        return if (results.size * 210 > 16_000) buildJsonObject { put("artifactId", "artifact-1") } else reply
     }
 
     private fun frames(file: Path): Int {

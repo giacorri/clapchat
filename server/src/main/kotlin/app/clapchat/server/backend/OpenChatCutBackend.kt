@@ -39,6 +39,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -370,6 +371,14 @@ class OpenChatCutBackend(
         fps: Int,
         warnings: MutableList<String>,
     ) {
+        suspend fun edit(key: String, items: List<JsonElement>) = items.chunked(ITEMS_A_CALL).flatMap { some ->
+            client.call("edit_item", args { put(key, JsonArray(some)) }).let { reply ->
+                reply["results"]?.jsonArray ?: if (key == "updates") emptyList() else
+                    throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not say where it placed the clips: ${reply.toString().take(200)}")
+            }
+        }
+        suspend fun addItems(items: List<JsonElement>) = edit("adds", items)
+        suspend fun updateItems(items: List<JsonElement>) = edit("updates", items)
         val p = request.project
         if (TimelineOps.clips(p).isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
         fun frames(us: Long) = map.frames(us)
@@ -400,9 +409,8 @@ class OpenChatCutBackend(
                 })
             }
         }
-        val placed = client.call("edit_item", args { put("adds", adds) })["results"]?.jsonArray
-            ?.map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place a clip") }
-            ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place the clips")
+        val placed = addItems(adds)
+            .map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place a clip") }
         val itemOf = clips.map { it.id }.zip(placed).toMap()
 
         // In a call of its own: OpenChatCut stretches the keyframes an item already has when its speed changes, and ours
@@ -412,7 +420,7 @@ class OpenChatCutBackend(
                 add(buildJsonObject { put("type", "video"); put("itemId", itemOf.getValue(c.id)); put("speed", c.speed) })
             }
         }
-        if (speeds.isNotEmpty()) client.call("edit_item", args { put("updates", speeds) })
+        if (speeds.isNotEmpty()) updateItems(speeds)
 
         val looks = mutableListOf<Pair<String, String>>()
         val updates = buildJsonArray {
@@ -438,7 +446,7 @@ class OpenChatCutBackend(
                 })
             }
         }
-        client.call("edit_item", args { put("updates", updates) })
+        updateItems(updates)
 
         // Overlays: one OpenChatCut track per layer, placed in time, then positioned.
         val layers = overlayLayers(p)
@@ -455,9 +463,8 @@ class OpenChatCutBackend(
                     })
                 }
             }
-            val ids = client.call("edit_item", args { put("adds", overlayAdds) })["results"]?.jsonArray
-                ?.map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place an overlay") }
-                ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place the overlays")
+            val ids = addItems(overlayAdds)
+                .map { it.jsonObject["placed"]?.jsonObject?.get("itemId").str() ?: throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not place an overlay") }
             val overlayUpdates = buildJsonArray {
                 all.zip(ids).forEach { (pair, id) ->
                     val o = pair.first
@@ -472,7 +479,7 @@ class OpenChatCutBackend(
                     })
                 }
             }
-            client.call("edit_item", args { put("updates", overlayUpdates) })
+            updateItems(overlayUpdates)
         }
 
         // The effects' shaders, after the colour of each piece, in the order the effects were added.
@@ -489,12 +496,12 @@ class OpenChatCutBackend(
 
         if (looks.isNotEmpty()) {
             runCatching {
-                client.call("edit_item", args { put("adds", buildJsonArray {
+                addItems(buildJsonArray {
                     looks.forEach { (item, asset) -> add(buildJsonObject { put("type", "effect"); put("targetItemId", item); put("assetId", asset) }) }
-                }) })
+                })
             }.onFailure { warnings += "Some filter looks could not be applied (${it.message}); colours are still adjusted." }
         }
-        if (shaders.isNotEmpty()) client.call("edit_item", args { put("adds", shaders) })
+        if (shaders.isNotEmpty()) addItems(shaders)
 
         val texts = TimelineOps.allTexts(p)
         val layerOf = textLayers(p).flatMapIndexed { i, l -> l.map { it.id to i } }.toMap()
@@ -536,7 +543,7 @@ class OpenChatCutBackend(
             }
         }
         if (overlays.isNotEmpty()) {
-            val results = client.call("edit_item", args { put("adds", overlays) })["results"]?.jsonArray ?: JsonArray(emptyList())
+            val results = addItems(overlays)
             val placedTexts = results.filter { it.jsonObject["kind"].str() == "text" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val placedAudio = results.filter { it.jsonObject["kind"].str() == "audio" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
             val placedSolids = results.filter { it.jsonObject["kind"].str() == "solid" }.map { it.jsonObject["placed"]!!.jsonObject["itemId"].str()!! }
@@ -574,7 +581,7 @@ class OpenChatCutBackend(
                     audioUpdate(a, id, SoundMix.duckCurve(p, a).map { (at, v) -> frames(at) to v })?.let { add(it) }
                 }
             }
-            if (follow.isNotEmpty()) client.call("edit_item", args { put("updates", follow) })
+            if (follow.isNotEmpty()) updateItems(follow)
         }
 
         var end = 0L
@@ -795,6 +802,9 @@ class OpenChatCutBackend(
     companion object {
         /** OpenChatCut itself waits up to a few seconds for an aborted render to settle. */
         const val CANCEL_TIMEOUT_MS = 15_000L
+
+        /** OpenChatCut withholds an answer over 16,000 characters, and with it the ids of what it placed. */
+        const val ITEMS_A_CALL = 25
 
         /** The nested copy a 4K render makes, see [enlarge]. */
         private const val COPY_NAME = "Clapchat 4K"
