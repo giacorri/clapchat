@@ -40,8 +40,9 @@ class LimitsByNeedTest {
     @Test fun aToolRunsPastTheWaitGivenToAStuckOne() = runBlocking {
         val proc = Proc(ToolsConfig(stallSeconds = 2))
         proc.run(listOf("sh", "-c", "for i in 1 2 3 4 5 6 7 8; do echo out_time_us=\$i; sleep 0.6; done"))
-        // Silent but working counts as moving too: some steps have nothing to report.
-        proc.run(listOf("sh", "-c", "end=\$((\$(date +%s)+4)); while [ \$(date +%s) -lt \$end ]; do :; done"))
+        // Silent but working counts as moving too: some steps have nothing to report. One process does the work: the time
+        // of children that already ended is counted nowhere.
+        proc.run(listOf("sh", "-c", "while :; do :; done & busy=\$!; sleep 5; kill \$busy"))
         val started = System.currentTimeMillis()
         val e = assertFailsWith<ToolException> { proc.run(listOf("sleep", "60")) }
         assertTrue(System.currentTimeMillis() - started < 10_000)
