@@ -178,6 +178,13 @@ interface PreviewPlayer {
     /** The video, stretched to [modifier]'s size (the caller keeps the aspect); [colorMatrix] is a 4x5 matrix or null. */
     @Composable
     fun Surface(modifier: Modifier, colorMatrix: FloatArray? = null)
+
+    /** True, as snapshot state, while [Layer] shows a picture of the overlay [itemId]; until then its still stands in. */
+    fun layerShows(itemId: String): Boolean = false
+
+    /** The video of the overlay [itemId] in step with the playhead, see-through where it is, stretched to [modifier]'s size. */
+    @Composable
+    fun Layer(itemId: String, modifier: Modifier, colorMatrix: FloatArray? = null) {}
 }
 
 /** The part [src] of [image], standing in for a picture the player is still waiting for. */
@@ -186,12 +193,18 @@ class Still(val image: ImageBitmap, val src: IntRect)
 /** A clip's picture on the preview surface; [assetId] is the file it was drawn from, which an edit may have replaced since. */
 data class PreviewPicture(val clipId: String, val assetId: String)
 
-/** [keyframeEveryUs]: the file has a keyframe at every multiple of it (a server proxy), or 0 when that is not known. */
+/**
+ * [layer]: the file to play instead where the picture lies over others, for a see-through one; that file is [stacked],
+ * colour above opacity. [keyframeEveryUs]: the file has a keyframe at every multiple of it (a server proxy), or 0 when
+ * that is not known.
+ */
 data class MediaSource(
     val uri: String,
     val headers: Map<String, String> = emptyMap(),
     val isImage: Boolean = false,
     val keyframeEveryUs: Long = 0,
+    val layer: MediaSource? = null,
+    val stacked: Boolean = false,
 )
 
 sealed interface ScanResult {

@@ -164,7 +164,7 @@ fun Application.clapchat(s: Services) {
         authenticate("token") {
             get(ApiPaths.INFO) {
                 call.respond(ServerInfo("Clapchat", Version.current, ApiPaths.VERSION, s.backend.status(), s.config.proxyShortSide,
-                    addresses = ServerAddresses.all(s.config), tools = s.tools.available(), holdsSubject = s.tools.holdsSubject(),
+                    addresses = ServerAddresses.all(s.config), tools = s.tools.available(), holdsSubject = s.tools.holdsSubject(), keepsStill = s.tools.keepsStill(),
                     maxExportShortSide = s.backend.maxExportShortSide))
             }
 
@@ -204,6 +204,10 @@ fun Application.clapchat(s: Services) {
             get("${ApiPaths.ASSETS}/{id}/proxy") {
                 val dir = s.store.assetCache(call.id())
                 val file = listOf("proxy.mp4", "proxy.jpg", Media.ALPHA_PROXY, "proxy.m4a").map { dir.resolve(it) }.firstOrNull { it.exists() } ?: throw notFound("Proxy")
+                call.respond(LocalPathContent(file))
+            }
+            get("${ApiPaths.ASSETS}/{id}/${ApiPaths.LAYER}") {
+                val file = s.store.assetCache(call.id()).resolve(Media.LAYER_PROXY).takeIf { it.exists() } ?: throw notFound("Layer")
                 call.respond(LocalPathContent(file))
             }
             get("${ApiPaths.ASSETS}/{id}/thumbnail") {

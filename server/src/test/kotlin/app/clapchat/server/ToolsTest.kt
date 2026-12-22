@@ -2,6 +2,7 @@ package app.clapchat.server
 
 import app.clapchat.server.tools.ToolsConfig
 import app.clapchat.server.tools.VidstabMotion
+import app.clapchat.shared.api.ApiPaths
 import app.clapchat.shared.api.ApiException
 import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.CreateUpload
@@ -18,6 +19,7 @@ import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StabilizeLevel
@@ -39,6 +41,7 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.exists
 import kotlin.io.path.readBytes
+import kotlin.io.path.writeBytes
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -618,6 +621,10 @@ class ToolsTest {
         assertContains(text, """"stabilize":"light""""); assertContains(text, """"background":"blur"""")
         val after = api.project("p")
         assertEquals(PictureFix(StabilizeLevel.Light, Backdrop.Blur), PictureFixes.fixOf(after, clipId))
+        // What to keep is a choice of its own, and stays when only the background changes.
+        val still = call("remove_background", ""","background":"clear","keep":"sideways"""")
+        assertEquals("true", still["isError"]!!.jsonPrimitive.content)
+        assertContains(text, """"keep":"person"""")
         // The subject by its box; the blurred background is made again over the held picture.
         val held = call("stabilize_clip", ""","level":"subject","left":0.3,"top":0.2,"right":0.8,"bottom":0.7,"sourceSeconds":1""")
         assertEquals("false", held["isError"]!!.jsonPrimitive.content, held.toString())
@@ -687,6 +694,88 @@ class ToolsTest {
         val green = rgba(file(both), 1.0, w, h)
         val (r, g, b) = Triple(green[4].toInt() and 0xFF, green[5].toInt() and 0xFF, green[6].toInt() and 0xFF)
         assertTrue(abs(r - 0x22) < 24 && abs(g - 0xC5) < 24 && abs(b - 0x5E) < 24, "corner colour $r,$g,$b")
+    }
+
+    /**
+     * A toy on a dashboard with coloured shapes rushing by behind it, a strip of glass misted to 60 % on the right, and the
+     * light changing over everything. Without [toy] only the background; with [rush] off it stands still too; with [sky] a
+     * grey patch in the top left corner never changes, fading into the rest as a plain sky does.
+     */
+    private fun dashboardClip(dir: Path, name: String, toy: Boolean = true, rush: Boolean = true, sky: Boolean = false): Path {
+        val f = dir.resolve(name)
+        // Drawn at 4:4:4: on halved colour drawbox blends each colour sample four times, and the mist would hide it all.
+        val things = "format=yuv444p,drawbox=300:160:60:200:white@0.6:fill,drawbox=0:360:360:120:0x304050:fill,drawbox=120:200:120:170:0xC08040:fill,drawbox=150:240:60:60:0x201008:fill,"
+        val patch = "[b];color=0x808080:s=360x480:r=30:d=3,format=yuva444p,geq=lum='p(X,Y)':cb=128:cr=128:a='255*clip((150-hypot(X-60,Y))/90,0,1)'[s];[b][s]overlay=format=yuv444,"
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1440x480:r=30:d=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+            "-filter_complex", "[0:v]crop=360:480:${if (rush) "'mod(n*37,1080)'" else "200"}:0,${if (rush) "" else "trim=end_frame=1,loop=89:1,"}${if (sky) "format=yuv444p$patch" else ""}${if (toy) things else ""}" +
+                "eq=brightness='${if (rush) "0.05*sin(n/9)" else "0"}':eval=frame,format=yuv420p",
+            "-t", "3", "-c:v", "libx264", "-crf", "16", "-c:a", "aac", "-shortest", f.toString())
+        return f
+    }
+
+    @Test fun CC_AI_02_whatStandsStillIsKeptAndTheRestGoes() = withServer {
+        needAi()
+        assertTrue(api.info().keepsStill)
+        val src = upload(dashboardClip(dir, "dashboard.mp4"), "a")
+        val p = api.save(project(src))
+        val clipId = TimelineOps.clips(p)[0].id
+        val req = ToolRequest(ToolKind.RemoveBackground, clipId, fix = PictureFix(backdrop = Backdrop.Clear, keep = Keep.Still))
+        val clear = assertNotNull(run(p.id, req).asset)
+        assertEquals(req.fix, clear.origin?.fix)
+        assertTrue(clear.hasAudio)
+        val frames = output("ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file(clear).toString())
+        assertEquals(90, String(frames).trim().trimEnd(',').toInt())
+        val (w, h) = 360 to 480
+        for (at in listOf(0.2, 1.5, 2.8)) {
+            val px = rgba(file(clear), at, w, h)
+            fun v(x: Int, y: Int, c: Int) = px[(y * w + x) * 4 + c].toInt() and 0xFF
+            fun alphas(xs: IntRange, ys: IntRange) = ys.flatMap { y -> xs.map { x -> v(x, y, 3) } }
+            // The glass is fully clear and what stands on it fully solid, its pattern included.
+            assertEquals(0, alphas(5..95, 5..340).max(), "specks in the glass at $at s")
+            assertTrue(alphas(128..232, 208..350).min() >= 250, "the toy is see-through at $at s: ${alphas(128..232, 208..350).min()}")
+            assertTrue(alphas(5..355, 372..470).min() >= 250, "the dashboard is see-through at $at s")
+            // The mist lets about 40 % through and keeps its own white, with nothing of the shapes in it.
+            val mist = alphas(320..345, 200..330)
+            assertTrue(mist.min() > 115 && mist.max() < 195, "the mist's opacity at $at s: ${mist.min()} to ${mist.max()}, expected about 153")
+            for (c in 0..2) assertTrue((200..330 step 5).minOf { y -> v(332, y, c) } > 205, "the mist is not white at $at s")
+        }
+        // The preview's file for laying it over other clips: colour above, opacity below.
+        assertTrue(api.asset(clear.id).alpha)
+        val layer = dir.resolve("layer.mp4").also { it.writeBytes(assertNotNull(api.bytes(ApiPaths.assetLayer(clear.id)))) }
+        val both = rgba(layer, 1.5, w, 2 * h)
+        fun part(x: Int, y: Int) = both[(y * w + x) * 4 + 1].toInt() and 0xFF
+        assertTrue(part(50, h + 100) < 12 && part(180, h + 320) > 243, "opacity of glass ${part(50, h + 100)}, of the toy ${part(180, h + 320)}")
+        assertTrue(part(50, 100) < 12 && part(135, 320) in 100..160, "colour of glass ${part(50, 100)}, of the toy ${part(135, 320)}")
+
+        // Over a colour: the glass takes it, the mist mixes with it.
+        val green = assertNotNull(run(p.id, req.copy(fix = PictureFix(backdrop = Backdrop.Color, color = "#22C55E", keep = Keep.Still))).asset)
+        val g = rgba(file(green), 1.5, w, h)
+        fun at(x: Int, y: Int) = (0..2).map { g[(y * w + x) * 4 + it].toInt() and 0xFF }
+        assertTrue(at(50, 100).zip(listOf(0x22, 0xC5, 0x5E)).all { (a, b) -> abs(a - b) < 12 }, "glass ${at(50, 100)}")
+        assertTrue(at(332, 260)[0] in 130..200, "mist ${at(332, 260)}")
+        assertTrue(!api.asset(green.id).alpha)
+    }
+
+    @Test fun CC_AI_02_aQuietPieceOfSkyIsBackground() = withServer {
+        needAi()
+        val p = api.save(project(upload(dashboardClip(dir, "sky.mp4", sky = true), "a")))
+        val clear = assertNotNull(run(p.id, ToolRequest(ToolKind.RemoveBackground, TimelineOps.clips(p)[0].id, fix = PictureFix(backdrop = Backdrop.Clear, keep = Keep.Still))).asset)
+        val px = rgba(file(clear), 1.5, 360, 480)
+        fun alpha(x: Int, y: Int) = px[(y * 360 + x) * 4 + 3].toInt() and 0xFF
+        assertEquals(0, (2..80).maxOf { y -> (2..130).maxOf { x -> alpha(x, y) } }, "the sky was kept")
+        assertTrue(alpha(180, 320) >= 250 && alpha(60, 420) >= 250)
+    }
+
+    @Test fun CC_AI_02_nothingStillOrNothingMovingSaysSo() = withServer {
+        needAi()
+        suspend fun refusal(f: Path, id: String): String {
+            val p = api.save(project(upload(f, id)).copy(id = "p-$id"))
+            var job = api.startTool(p.id, ToolRequest(ToolKind.RemoveBackground, TimelineOps.clips(p)[0].id, fix = PictureFix(backdrop = Backdrop.Clear, keep = Keep.Still)))
+            while (job.state != ToolState.Failed) { check(job.state != ToolState.Done) { "$id made a cut-out" }; delay(100); job = api.tool(job.id) }
+            return job.error!!.message
+        }
+        assertContains(refusal(dashboardClip(dir, "rush.mp4", toy = false), "rush"), "Nothing stands still")
+        assertContains(refusal(dashboardClip(dir, "calm.mp4", rush = false), "calm"), "Nothing moves")
     }
 
     @Test fun CC_AI_07_fixedFilesNoClipUsesAreDeletedAfterAWhile() = withServer {

@@ -15,6 +15,10 @@ import app.clapchat.shared.api.ToolState
 import app.clapchat.shared.api.LibraryItem
 import app.clapchat.shared.api.LibraryKind
 import app.clapchat.shared.model.AnimatedProperty
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.Easing
@@ -717,6 +721,8 @@ class EditorModel(
     private var toolRun: Job? = null
     /** The colour a new coloured background takes: the last one picked. */
     var lastBackdropColor: String = PictureFixes.COLORS.first()
+    /** What the next removed background keeps: the last one picked. */
+    var lastKeep: Keep by mutableStateOf(Keep.Person)
     /** The server's job of the tool at work, so it can be stopped there too. */
     private var toolJobId: String? = null
 

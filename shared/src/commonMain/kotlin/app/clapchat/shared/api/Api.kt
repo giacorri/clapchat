@@ -33,6 +33,9 @@ object ApiPaths {
     fun upload(id: String) = "$UPLOADS/$id"
     fun asset(id: String) = "$ASSETS/$id"
     fun assetProxy(id: String) = "$ASSETS/$id/proxy"
+    /** What a see-through video plays from over others in the preview: twice as tall, its colour (times its opacity) above its opacity. */
+    fun assetLayer(id: String) = "$ASSETS/$id/$LAYER"
+    const val LAYER = "layer"
     fun assetThumbnail(id: String) = "$ASSETS/$id/thumbnail"
     fun assetFilmstrip(id: String) = "$ASSETS/$id/filmstrip"
     /** The loudness of a file's sound, [Waveform.PER_SECOND] bytes a second (0 silent, 255 full scale); 404 when it has none. */
@@ -92,6 +95,8 @@ data class ServerInfo(
     val tools: List<ToolKind> = emptyList(),
     /** True when Stabilize can also hold a picked subject still ([app.clapchat.shared.model.StabilizeLevel.Subject]). */
     val holdsSubject: Boolean = false,
+    /** True when Remove background can also keep what stands still ([app.clapchat.shared.model.Keep.Still]). */
+    val keepsStill: Boolean = false,
     /** Largest output short side this server supports, in pixels. Older servers export up to 1080p. */
     val maxExportShortSide: Int = ExportRequest.DEFAULT_SHORT_SIDE,
 )
@@ -134,6 +139,8 @@ data class Asset(
     val error: String? = null,
     /** Goes up when the server makes the preview file again: the address the app keeps it under changes with it. */
     val proxyVersion: Int = 0,
+    /** A video with transparency, which has a preview for lying over others ([ApiPaths.assetLayer]). */
+    val alpha: Boolean = false,
 )
 
 /** A piece of the built-in library: free to use (CC0), with where it came from. */

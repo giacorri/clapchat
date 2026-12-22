@@ -66,6 +66,24 @@ class PictureFixTest {
         assertEquals("#22C55E", PictureFix(backdrop = Backdrop.Color, color = "#22c55e").normalized().color)
     }
 
+    @Test fun CC_AI_02_whatIsKeptIsPartOfTheRecipeOnlyWithoutTheBackground() {
+        val still = PictureFix(StabilizeLevel.Medium, Backdrop.Clear, keep = Keep.Still)
+        assertEquals(still, still.normalized())
+        assertEquals(PictureFix(StabilizeLevel.Medium), still.copy(backdrop = Backdrop.Original).normalized())
+        var p = project()
+        val id = TimelineOps.clips(p).single().id
+        p = PictureFixes.apply(p, id, fixed("a-still", still, ToolKind.RemoveBackground, 0, 10_000_000))
+        assertEquals(still, PictureFixes.fixOf(ProjectJson.decode(ProjectJson.encode(p)), id))
+        assertEquals(true, "\"keep\":\"still\"" in ProjectJson.encode(p))
+    }
+
+    @Test fun CC_AI_02_schemaTenDocumentsKeepThePerson() {
+        val p = PictureFixes.apply(project(), TimelineOps.clips(project()).single().id, fixed("a-cut", PictureFix(backdrop = Backdrop.Blur), ToolKind.RemoveBackground, 0, 10_000_000))
+        val v10 = ProjectJson.encode(p).replace("\"schema\":${Project.SCHEMA}", "\"schema\":10").replace(",\"keep\":\"person\"", "")
+        assertEquals(false, "keep" in v10)
+        assertEquals(p, ProjectJson.decode(v10))
+    }
+
     @Test fun CC_AI_07_schemaSixDocumentsReadWithoutFixes() {
         val v6 = ProjectJson.encode(project()).replace("\"schema\":${Project.SCHEMA}", "\"schema\":6")
         val p = ProjectJson.decode(v6)

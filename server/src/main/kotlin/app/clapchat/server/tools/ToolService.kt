@@ -30,6 +30,7 @@ import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.Word
 import app.clapchat.shared.model.newId
 import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.OverlayItem
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
@@ -131,6 +132,9 @@ class ToolService(private val config: Config, private val store: Store, private 
     /** True when Stabilize can hold a picked subject still: that needs the Python helper's OpenCV. */
     fun holdsSubject(): Boolean = aiStatus?.opencv == true
 
+    /** True when Remove background can keep what stands still: that needs OpenCV too, and no model. */
+    fun keepsStill(): Boolean = aiStatus?.opencv == true
+
     /** Checks [req] against [project] and queues it; anything wrong with the request fails here, before a job exists. */
     suspend fun start(project: Project, req: ToolRequest): ToolJob {
         val needsWhisper = req.tool == ToolKind.Captions || (req.tool == ToolKind.CutSilences && req.fillers)
@@ -146,8 +150,11 @@ class ToolService(private val config: Config, private val store: Store, private 
                     throw unavailable("Holding a subject still is not installed on the server (OpenCV). See docs/SERVER.md.")
             } else if (fix.stabilize != StabilizeLevel.Off && withTimeoutOrNull(30_000) { vidstabChecked.await() } != true)
                 throw unavailable("Stabilize needs an ffmpeg with vid.stab on the server. See docs/SERVER.md.")
-            if (fix.backdrop != Backdrop.Original && withTimeoutOrNull(120_000) { aiCheck() }?.matte != true)
-                throw unavailable("Background removal is not installed on the server (onnxruntime). See docs/SERVER.md.")
+            if (fix.backdrop != Backdrop.Original) {
+                val s = withTimeoutOrNull(120_000) { aiCheck() }
+                if (fix.keep == Keep.Still && s?.opencv != true) throw unavailable("Keeping what stands still is not installed on the server (OpenCV). See docs/SERVER.md.")
+                if (fix.keep == Keep.Person && s?.matte != true) throw unavailable("Background removal is not installed on the server (onnxruntime). See docs/SERVER.md.")
+            }
         }
         plan(project, req)
         val job = ToolJob(id = newId(), projectId = project.id, request = req, state = ToolState.Queued, message = "Waiting to start", createdAt = System.currentTimeMillis())
@@ -530,8 +537,15 @@ class ToolService(private val config: Config, private val store: Store, private 
                 // ProRes 4444 keeps the transparency, and the export renderer takes a transparent .mov as such.
                 val codec = if (clear) listOf("-c:v", "prores_ks", "-profile:v", "4", "-qscale:v", "13", "-pix_fmt", "yuva444p10le", "-alpha_bits", "8", "-vendor", "apl0")
                 else video.videoCodec() + listOf("-movflags", "+faststart")
-                val stats = ai.matte(input, inputStartS, inputStartS + lenS, w, h, info.fpsText, fix.backdrop.name.lowercase(), fix.color, sound + codec + listOf(out.toString()),
-                    r.step(if (both) 0.45 else 0.0, 0.88, "Cutting out the person"))
+                val still = fix.keep == Keep.Still
+                val stats = ai.matte(still, input, inputStartS, inputStartS + lenS, w, h, info.fpsText, fix.backdrop.name.lowercase(), fix.color, sound + codec + listOf(out.toString()),
+                    r.step(if (both) 0.45 else 0.0, 0.88, if (still) "Finding what stands still" else "Cutting out the person"))
+                when (stats.error) {
+                    null -> Unit
+                    "still" -> throw ToolException("Nothing moves in this clip, so there is no background to remove.")
+                    "moving" -> throw ToolException("Nothing stands still in this clip. Stabilize it on a subject first, or use a shot from a fixed camera.")
+                    else -> throw ToolException("This clip is too short to tell what stands still.")
+                }
                 log.info("Matte of {}: {} frames at {} ms each on {}", orig.asset.id, stats.frames, stats.msPerFrame, stats.provider)
             }
         }

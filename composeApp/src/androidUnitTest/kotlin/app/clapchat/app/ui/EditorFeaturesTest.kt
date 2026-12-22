@@ -52,6 +52,7 @@ import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.model.AssetOrigin
 import app.clapchat.shared.model.StabilizeLevel
 import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StickerItem
@@ -913,6 +914,37 @@ class EditorFeaturesTest {
             rule.onNodeWithText("Hold to compare").assertIsDisplayed()
             assertEquals("a-cut", clips()[0].assetId)
         }
+    }
+
+    @Test fun CC_AI_02_whatToKeepIsPickedFirstAndRemembered() {
+        val server = FakeServer(tools = listOf(ToolKind.Stabilize, ToolKind.RemoveBackground), keepsStill = true)
+        server.toolResult = { req, _ -> fixedFile(req, "a-${req.fix?.keep}-${req.fix?.backdrop}") }
+        with(editor(server)) {
+            selectFirst()
+            rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+            tool("Remove BG")
+            rule.onNodeWithText("Person").assertIsSelected()
+            // With the background still there it is only a choice for later.
+            rule.onNodeWithText("What stands still").performClick()
+            idle()
+            rule.onNodeWithText("What stands still").assertIsSelected()
+            assertEquals(0, server.toolRequests.size)
+            rule.onNodeWithText("None").performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-Still-Clear" }
+            assertEquals(PictureFix(backdrop = Backdrop.Clear, keep = Keep.Still), server.toolRequests.last().fix)
+            // Without a background the other choice is made at once, with the same nothing behind.
+            rule.onNodeWithText("Person").performClick()
+            awaitProject { p -> TimelineOps.clips(p)[0].assetId == "a-Person-Clear" }
+            assertEquals(PictureFix(backdrop = Backdrop.Clear), server.toolRequests.last().fix)
+        }
+    }
+
+    @Test fun CC_AI_02_aServerThatOnlyFindsPeopleOffersNoChoice() = with(editor(FakeServer(tools = listOf(ToolKind.RemoveBackground)))) {
+        selectFirst()
+        rule.onNodeWithTag(TestTags.TOOLS).performTouchInput { swipeLeft() }
+        tool("Remove BG")
+        rule.onNodeWithText("Blur").assertIsDisplayed()
+        rule.onNodeWithText("What stands still").assertDoesNotExist()
     }
 
     @Test fun CC_AI_09_theDiamondByThePlayheadAddsAndRemovesAKeyframe() = with(editor()) {

@@ -9,6 +9,8 @@ Subcommands print one JSON document on stdout; progress goes to stderr as "PROGR
   matte --video F ... -- ENCODER ARGS
                            the person cut out of each frame with Robust Video Matting (ONNX), composited over a
                            transparent, blurred or coloured background and piped into ffmpeg
+  still --video F ... -- ENCODER ARGS
+                           what stands still cut out of a moving background, with OpenCV, composited and piped like matte
   lock --video F ... -- ENCODER ARGS
                            each frame moved so a picked subject stays in the same place, with OpenCV, piped into ffmpeg
 """
@@ -429,6 +431,458 @@ def cmd_matte(args):
     if n == 0:
         raise SystemExit("No picture found in this clip")
     emit({"frames": n, "provider": session.get_providers()[0], "msPerFrame": round(1000.0 * spent / n, 1)})
+
+
+# --- still ------------------------------------------------------------------------------------
+
+# Longest side of the copy the still parts are found on, and how many frames of the clip are looked at.
+STILL_SIDE = 640
+STILL_FRAMES = 200
+# Changes of light over the still parts, told apart from movement: this many patterns, each from at least 15 frames.
+STILL_LIGHTS = 4
+# Spread over time (levels of 255) of the moving part below which the whole picture counts as still.
+STILL_LEAST_MOVE = 5.0
+# A share of the moving part's spread: under the first a pixel is solid, over the second it is clear glass.
+STILL_SOLID, STILL_CLEAR = 0.22, 0.5
+# Least share of the picture that must be solid, and that must move.
+STILL_LEAST_AREA = 0.01
+# A thing has an outline, at least this many levels over a quarter of it; a quiet piece of sky fades into the rest.
+STILL_OUTLINE = 8.0
+# How far from what is kept, as a share of the long side, an edge can still be soft.
+STILL_BAND = 0.014
+# How often the frames are laid over each other by what is still, and the furthest one may be off, as a share of the side.
+STILL_TURNS, STILL_SWAY = 2, 0.08
+# Frames worked on at once.
+STILL_THREADS = 4
+
+
+def still_frames(args, w, h, step):
+    """Every [step]th frame of the window, as BGR arrays w x h."""
+    import numpy as np
+    cmd = [args.ffmpeg, "-v", "error", "-ss", f"{args.start:.6f}", "-t", f"{args.end - args.start:.6f}", "-i", args.video, "-an",
+           "-vf", f"fps={args.fps},select=not(mod(n\\,{step})),scale={w}:{h}:flags=area,format=bgr24", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    size = w * h * 3
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
+        while True:
+            buf = p.stdout.read(size)
+            if len(buf) < size:
+                break
+            yield np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3)
+        if p.wait() != 0:
+            raise SystemExit("ffmpeg could not read the video")
+
+
+def carry(x, sure):
+    """[x] as it is where [sure], carried on smoothly over the rest: near values count most."""
+    import cv2
+    import numpy as np
+    sure = sure.astype(np.float32)
+    side = max(sure.shape)
+    num = den = 0
+    for share in (0.012, 0.04, 0.12, 0.35):
+        g = share * side
+        # A wide blur is made on a small copy: the same result in a fraction of the time.
+        k = max(1, int(g / 6))
+        size = (max(1, sure.shape[1] // k), max(1, sure.shape[0] // k))
+        small = [cv2.GaussianBlur(cv2.resize(m, size, interpolation=cv2.INTER_AREA), (0, 0), g / k, borderType=cv2.BORDER_REPLICATE)
+                 for m in (sure, x * (sure if x.ndim == 2 else sure[..., None]))]
+        weight, value = (cv2.resize(m, sure.shape[::-1], interpolation=cv2.INTER_LINEAR) for m in small)
+        num = num + value * share ** -2.0
+        den = den + weight * share ** -2.0
+    den = np.maximum(den, 1e-6)
+    return num / (den if x.ndim == 2 else den[..., None])
+
+
+def patches(mask, connectivity=4):
+    """Label of each pixel of [mask] (0 outside) and the area of each label."""
+    import cv2
+    import numpy as np
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=connectivity)
+    area = stats[:, cv2.CC_STAT_AREA].copy()
+    area[0] = 0
+    return labels, area, n
+
+
+def still_map(video):
+    """
+    What stands still in [video] (frames x h x w x 3): the changes of light as one column per pattern, and for each pixel
+    whether it is clear, and whether it is solid. A string instead when there is nothing to tell apart.
+    """
+    import cv2
+    import numpy as np
+    n, h, w = video.shape[:3]
+    kernel = np.ones((3, 3), np.uint8)
+    sd = np.stack([video[:, y].astype(np.float32).std(0).mean(1) for y in range(h)])
+    level = float(np.percentile(cv2.GaussianBlur(sd, (0, 0), 2), 98))
+    if level < STILL_LEAST_MOVE:
+        return "still"
+    lights = min(STILL_LIGHTS, n // 15)
+    rest = sd
+    basis = np.ones((n, 1), np.float32) / np.sqrt(n)
+    seed = sd < 0.3 * level
+    for _ in range(3):
+        seed = cv2.erode(seed.astype(np.uint8), kernel) > 0
+        if seed.mean() < STILL_LEAST_AREA / 2:
+            return "moving"
+        if lights == 0:
+            break
+        ys, xs = np.nonzero(seed)
+        pick = slice(None, None, max(1, len(ys) // 20000))
+        x = video[:, ys[pick], xs[pick]].reshape(n, -1).astype(np.float32)
+        x -= x.mean(0)
+        _, vectors = np.linalg.eigh((x @ x.T).astype(np.float64))
+        q, _ = np.linalg.qr(np.column_stack([np.ones(n), vectors[:, -lights:][:, ::-1]]))
+        basis = q.astype(np.float32)
+        rest = np.zeros((h, w), np.float32)
+        peak = np.zeros((h, w), np.float32)
+        for y in range(h):
+            row = video[:, y].reshape(n, -1).astype(np.float32)
+            row -= basis @ (basis.T @ row)
+            rest[y] = np.sqrt((row ** 2).mean(0)).reshape(w, 3).mean(1)
+            peak[y] = np.percentile(np.abs(row).reshape(n, w, 3).mean(2), 97, axis=0)
+        level = float(np.percentile(cv2.GaussianBlur(rest, (0, 0), 2), 98))
+        seed = rest < STILL_SOLID * level
+    if lights == 0:
+        peak = np.stack([np.percentile(np.abs(video[:, y] - video[:, y].mean(0)).mean(2), 97, axis=0) for y in range(h)]).astype(np.float32)
+    rest, peak = (cv2.GaussianBlur(m, (0, 0), 1.0) for m in (rest, peak))
+    moving = rest > STILL_CLEAR * level
+    if moving.mean() < STILL_LEAST_AREA:
+        return "still"
+    # Against the moving part nearby. A plain sky something crossed once shows it at full strength, a misted glass never does.
+    share, crossed = rest / np.maximum(carry(rest, moving), 1e-3), peak / np.maximum(carry(peak, moving), 1e-3)
+    clear = (share > STILL_CLEAR) | (crossed > STILL_CLEAR + 0.1)
+    solid = ~clear & (share < STILL_SOLID)
+    # What is only half still (mist) belongs to something solid it touches; alone it is a quiet piece of the background.
+    core = cv2.erode(solid.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    mean = cv2.GaussianBlur(np.stack([video[:, y].mean(0) for y in range(h)]).astype(np.float32), (0, 0), 1.0)
+    near = np.ones((9, 9), np.uint8)
+    jump = (cv2.dilate(mean, near) - cv2.erode(mean, near)).mean(2)
+    labels, area, count = patches(core)
+    around = np.where(core, 0, cv2.dilate(labels.astype(np.uint16), near))
+    for i in np.nonzero(area >= 0.001 * h * w)[0]:
+        rim = jump[around == i]
+        if rim.size and np.percentile(rim, 75) < STILL_OUTLINE:
+            core &= labels != i
+    labels, area, count = patches(~clear)
+    firm = np.bincount(labels[core], minlength=count)
+    keep = firm >= 0.001 * h * w
+    keep[0] = False
+    clear = ~keep[labels]
+    # Specks of glass inside what is kept, and weak spots that touch no glass (fur, a pattern): solid.
+    labels, area, count = patches(clear)
+    clear &= area[labels] >= 0.0005 * h * w
+    weak = ~clear & ~solid
+    labels, area, count = patches(weak)
+    touching = np.zeros(count, bool)
+    touching[np.unique(labels[cv2.dilate(clear.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0])] = True
+    solid = ~clear & (solid | ~touching[labels])
+    if solid.mean() < STILL_LEAST_AREA:
+        return "moving"
+    if clear.mean() < STILL_LEAST_AREA:
+        return "still"
+    return basis, clear, solid
+
+
+def grey(frame):
+    """A soft grey copy to compare frames on."""
+    import cv2
+    return cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (0, 0), 1.0)
+
+
+def settle(ref, mask, frame, guess, whole):
+    """
+    Where each point of [frame] is in [ref], as a 2 x 3 matrix, going by what [mask] marks there: a subject held still
+    still turns and sways by a few pixels. [guess] when it cannot be told. [whole] allows for stretch too.
+    """
+    import cv2
+    import numpy as np
+    h, w = ref.shape
+    mode = cv2.MOTION_AFFINE if whole else cv2.MOTION_EUCLIDEAN
+    for start in (guess, np.eye(2, 3, dtype=np.float32)):
+        try:
+            score, m = cv2.findTransformECC(frame, ref, start.copy(), mode, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 1e-5), mask, 3)
+        except cv2.error:
+            continue
+        corners = np.array([[0, 0, 1], [w, 0, 1], [0, h, 1], [w, h, 1]], np.float32)
+        if score > 0.8 and np.abs(corners @ m.T - corners[:, :2]).max() < STILL_SWAY * max(w, h):
+            return m
+    return guess
+
+
+def moved(picture, m, scale=1.0, back=False, cubic=False):
+    """[picture] carried by [m] (found on a copy [scale] times smaller) from the frame to the reference, or [back]."""
+    import cv2
+    import numpy as np
+    m = m.copy()
+    # Pixel centres, not corners, are what the matrix speaks of.
+    m[:, 2] = m[:, 2] * scale + (scale - 1) / 2 - m[:, :2] @ np.full(2, (scale - 1) / 2, np.float32)
+    flags = (cv2.INTER_CUBIC if cubic else cv2.INTER_LINEAR) | (cv2.WARP_INVERSE_MAP if back else 0)
+    return cv2.warpAffine(picture, m, picture.shape[1::-1], flags=flags, borderMode=cv2.BORDER_REPLICATE)
+
+
+def find_still(video):
+    """
+    [still_map] with the subject's last sway taken out: what is still is found, the frames are laid over each other by
+    it, and so again, each time with more of it. Adds the reference picture, its mask and each frame's place on it.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    import numpy as np
+    n = len(video)
+    greys = [grey(f) for f in video]
+    places = [np.eye(2, 3, dtype=np.float32)] * n
+    ref = greys[n // 2]
+    pool = ThreadPoolExecutor(STILL_THREADS)
+    laid = video
+    found = still_map(laid)
+    for turn in range(STILL_TURNS):
+        if isinstance(found, str):
+            return found
+        mask = found[2].astype(np.uint8)
+        if turn == 0 and mask.mean() > 0.98:
+            break
+        whole = mask.mean() > 0.05
+        places = list(pool.map(lambda i: settle(ref, mask, greys[i], places[i], whole), range(n)))
+        laid = np.stack(list(pool.map(moved, video, places)))
+        ref = grey(laid.mean(0).round().astype(np.uint8))
+        found = still_map(laid)
+        progress(0.05 + 0.15 * (turn + 1) / STILL_TURNS)
+    pool.shutdown()
+    if isinstance(found, str):
+        return found
+    return found, ref, found[2].astype(np.uint8), places
+
+
+def smooth(x):
+    import numpy as np
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def along(alpha, reach, look):
+    """[alpha] averaged along its own edges over [reach] pixels, where they run straight for about [look]: bumps go, softness stays."""
+    import cv2
+    import numpy as np
+    h, w = alpha.shape
+    soft = cv2.GaussianBlur(alpha, (0, 0), max(1.0, look / 4))
+    gx, gy = cv2.Sobel(soft, cv2.CV_32F, 1, 0), cv2.Sobel(soft, cv2.CV_32F, 0, 1)
+    xx, yy, xy = (cv2.GaussianBlur(m, (0, 0), look / 2) for m in (gx * gx, gy * gy, gx * gy))
+    size = np.sqrt((xx - yy) ** 2 + 4 * xy ** 2)
+    straight = smooth((size / (xx + yy + 1e-9) - 0.8) / 0.18)
+    angle = 0.5 * np.arctan2(2 * xy, xx - yy)
+    tx, ty = -np.sin(angle), np.cos(angle)
+    x, y = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    total = np.zeros_like(alpha)
+    steps = np.linspace(-2, 2, 17)
+    weights = np.exp(-steps ** 2 / 2)
+    for s, weight in zip(steps * reach / 2, weights / weights.sum()):
+        total += float(weight) * cv2.remap(alpha, x + tx * float(s), y + ty * float(s), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return alpha + (total - alpha) * straight
+
+
+class StillCut:
+    """
+    The cut-out at full size, from sums over the sampled frames read one at a time. On a still subject F over a moving
+    background B a pixel is I = aF + (1-a)B, so its spread over time is (1-a) times B's, and F comes out of the mean.
+    Solid pixels stay the frame's own; at the soft edge and on mist the colour is F, brightened and dimmed with the
+    light of each frame, so nothing of the old background is left in it.
+    """
+
+    def __init__(self, args, step, still):
+        import cv2
+        import numpy as np
+        (basis, clear, solid), self.ref, self.mask, places = still
+        self.places, self.step = places, step
+        self.whole = self.mask.mean() > 0.05
+        w, h = args.width, args.height
+        self.scale = w / self.ref.shape[1]
+        n, k = basis.shape
+        fit = np.zeros((k, h, w, 3), np.float32)
+        squares = np.zeros((h, w, 3), np.float32)
+        for i, frame in enumerate(still_frames(args, w, h, step)):
+            if i >= n:
+                break
+            x = moved(frame.astype(np.float32), places[i], self.scale, cubic=True)
+            squares += x * x
+            for j in range(k):
+                fit[j] += x * basis[i, j]
+            if i % 5 == 0:
+                progress(0.15 + 0.2 * i / n)
+        rest = cv2.GaussianBlur(np.sqrt(np.maximum(squares - (fit ** 2).sum(0), 0).mean(2) / n), (0, 0), 0.7)
+        del squares
+
+        band = max(3, round(STILL_BAND * max(w, h)))
+        clear, solid = (cv2.GaussianBlur(cv2.resize(m.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR), (0, 0), 1.5) > 0.5 for m in (clear, solid))
+        from_kept = cv2.distanceTransform(clear.astype(np.uint8), cv2.DIST_L2, 5)
+        depth = cv2.distanceTransform(solid.astype(np.uint8), cv2.DIST_L2, 5)
+        sure = from_kept > band
+        if not sure.any():
+            sure = clear
+        inside = depth > band
+        if not inside.any():
+            inside = solid
+        # What the camera's noise and the compression leave even on a solid thing.
+        floor = float(np.median(rest[inside]))
+        around = np.sqrt(np.maximum(carry(rest, sure) ** 2 - floor ** 2, 1.0))
+        true = np.clip(1.0 - np.sqrt(np.maximum(rest ** 2 - floor ** 2, 0)) / around, 0.0, 1.0)
+        alpha = np.interp(true, [0.06, 0.2, 0.7, 0.88], [0.0, 0.17, 0.7, 1.0]).astype(np.float32)
+        alpha += (1 - alpha) * smooth(depth / (0.6 * band))
+        alpha *= 1 - smooth((from_kept - 0.3 * band) / (0.7 * band))
+        # A subject that sways by a hair draws a thin line of glass where it meets mist: closed.
+        edge, off = (cv2.distanceTransform((~m).astype(np.uint8), cv2.DIST_L2, 5) for m in (solid, clear))
+        mist = (edge > band) & (off > 0.5 * band)
+        disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band + 1, 2 * band + 1))
+        beside = cv2.GaussianBlur(cv2.dilate(np.where(mist, alpha, 0), np.ones((3 * band, 3 * band), np.uint8)), (0, 0), 0.5 * band)
+        alpha = np.maximum(alpha, np.minimum(cv2.morphologyEx(alpha, cv2.MORPH_CLOSE, disc), beside))
+        self.alpha = cv2.GaussianBlur(along(along(alpha, 2.0 * band, 4.0 * band), 0.5 * band, 0.5 * band), (0, 0), 0.6)
+        self.alpha[self.alpha < 1 / 255] = 0
+
+        # The subject's own colour, less sure the less of it there is: there it comes from its neighbours.
+        ys, xs = np.nonzero(inside)
+        pick = slice(None, None, max(1, len(ys) // 5000))
+        self.lit = (ys[pick], xs[pick])
+        self.base = float(basis[0, 0])
+        known = fit[:, self.lit[0], self.lit[1]].reshape(k, -1)
+        self.mean_lit = known[0] * self.base
+        self.solve = np.linalg.pinv(known[1:].T.astype(np.float64)).astype(np.float32) if k > 1 else None
+        self.least, self.most = basis[:, 1:].min(0), basis[:, 1:].max(0)
+        self.live = smooth((self.alpha - 0.96) / 0.04)
+        self.where = np.nonzero((from_kept < 2 * band) & (self.live < 1))
+        weight = np.maximum(true, 0) ** 2
+        weight[sure] = 0
+        near = cv2.GaussianBlur(weight, (0, 0), band / 3) + 1e-4
+        trust = smooth((true - 0.1) / 0.35)[..., None]
+        # A soft edge that sways reads as thinner than it is and gives a colour that is too dark or too bright: it is
+        # kept within the colours of the solid and misted parts beside it.
+        firm = (depth > 0.25 * band) | mist
+        wide = np.ones((4 * band + 1, 4 * band + 1), np.uint8)
+        # On mist the light is that of the solid parts: its own changes hold what goes by behind it too.
+        misted = smooth((edge - band) / band)[..., None]
+        self.colour = []
+        for j in range(k):
+            own = fit[j] - (1 - true)[..., None] * carry(fit[j], sure)
+            own /= np.maximum(true, 0.1)[..., None]
+            if firm.any():
+                pure = np.where(mist[..., None], own, fit[j])
+                low = cv2.erode(np.where(firm[..., None], pure, np.float32(1e9)), wide)
+                high = cv2.dilate(np.where(firm[..., None], pure, np.float32(-1e9)), wide)
+                none = low > high
+                low, high = (cv2.GaussianBlur(np.where(none, own, m), (0, 0), 0.7 * band) for m in (low, high))
+                own = np.clip(own, low, np.maximum(low, high))
+            if j > 0:
+                own += (carry(fit[j], inside) - own) * misted
+            next_to = cv2.GaussianBlur(own * weight[..., None], (0, 0), band / 3) / near[..., None]
+            self.colour.append((trust * own + (1 - trust) * next_to)[self.where])
+        self.clear = sure.astype(np.float32)
+
+    def cut(self, i, frame):
+        """
+        The subject in the window's [i]th [frame] (BGR): its straight colour, 0 to 255 and zero where nothing of it shows,
+        its alpha, and the frame's place on the reference.
+        """
+        import cv2
+        import numpy as np
+        h, w = self.ref.shape
+        k = i // self.step
+        if i % self.step == 0 and k < len(self.places):
+            place = self.places[k]
+        else:
+            small = grey(cv2.resize(frame, (w, h), interpolation=cv2.INTER_AREA))
+            place = settle(self.ref, self.mask, small, self.places[min(k, len(self.places) - 1)], self.whole)
+        out = frame.astype(np.float32)
+        colour = self.colour[0] * self.base
+        if self.solve is not None:
+            seen = moved(out, place, self.scale)[self.lit].reshape(-1)
+            for j, light in enumerate(np.clip(self.solve @ (seen - self.mean_lit), self.least, self.most)):
+                colour = colour + self.colour[j + 1] * float(light)
+        clean = np.zeros_like(out)
+        clean[self.where] = np.clip(colour, 0, 255)
+        alpha, live, clean = (moved(m, place, self.scale, back=True) for m in (self.alpha, self.live, clean))
+        live = live[..., None]
+        return out * live + clean * (1 - live), alpha, place
+
+    def blurred(self, frame, place):
+        """The background of [frame], blurred without the subject smeared into it."""
+        import cv2
+        import numpy as np
+        h, w = frame.shape[:2]
+        size = (max(2, w // 8), max(2, h // 8))
+        sigma = max(size) * 0.02
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA).astype(np.float32)
+        clear = cv2.resize(moved(self.clear, place, self.scale, back=True), size, interpolation=cv2.INTER_AREA)
+        weight = cv2.GaussianBlur(clear, (0, 0), sigma)[..., None]
+        near = cv2.GaussianBlur(small * clear[..., None], (0, 0), sigma) / np.maximum(weight, 1e-3)
+        # Deep under the subject no background is near: it is carried in from further off.
+        share = np.clip(weight * 4, 0, 1)
+        return cv2.resize(near * share + carry(small, clear) * (1 - share), (w, h), interpolation=cv2.INTER_LINEAR)
+
+def cmd_still(args):
+    import time
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    import cv2
+    import numpy as np
+    w, h = args.width, args.height
+    cv2.setNumThreads(max(1, args.threads or STILL_THREADS))
+    expected = max(1, round((args.end - args.start) * eval_rate(args.fps)))
+    step = max(1, -(-expected // STILL_FRAMES))
+    k = min(1.0, STILL_SIDE / max(w, h))
+    sample = list(still_frames(args, max(2, round(w * k)), max(2, round(h * k)), step))
+    if not sample:
+        raise SystemExit("No picture found in this clip")
+    if len(sample) < 8:
+        return emit({"error": "short"})
+    progress(0.05)
+    still = find_still(np.stack(sample))
+    if isinstance(still, str):
+        return emit({"error": still})
+    del sample
+    subject = StillCut(args, step, still)
+    progress(0.4)
+    clear = args.backdrop == "clear"
+    if args.backdrop == "color":
+        c = args.color.lstrip("#")
+        flat = np.array([int(c[i:i + 2], 16) for i in (4, 2, 0)], dtype=np.float32)
+
+    def make(i, buf):
+        frame = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 3)
+        colour, alpha, place = subject.cut(i, frame)
+        if clear:
+            pixels = np.dstack([colour, alpha * 255.0])
+        else:
+            behind = flat if args.backdrop == "color" else subject.blurred(frame, place) * 0.78
+            pixels = colour * alpha[..., None] + behind * (1.0 - alpha[..., None])
+        return (np.clip(pixels, 0.0, 255.0) + 0.5).astype(np.uint8).tobytes()
+
+    decode = [args.ffmpeg, "-v", "error", "-ss", f"{args.start:.6f}", "-t", f"{args.end - args.start:.6f}", "-i", args.video,
+              "-an", "-vf", f"fps={args.fps},scale={w}:{h},format=bgr24", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    encode = [args.ffmpeg, "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgra" if clear else "bgr24", "-s", f"{w}x{h}",
+              "-r", args.fps, "-i", "-", *args.encoder]
+    size = w * h * 3
+    n = 0
+    started = time.monotonic()
+    waiting = deque()
+    with subprocess.Popen(decode, stdout=subprocess.PIPE) as src, subprocess.Popen(encode, stdin=subprocess.PIPE) as out, \
+            ThreadPoolExecutor(STILL_THREADS) as pool:
+        while True:
+            buf = src.stdout.read(size)
+            if len(buf) == size:
+                waiting.append(pool.submit(make, n, buf))
+                n += 1
+            # Only a few frames are in memory at a time.
+            while waiting and (len(buf) < size or len(waiting) > STILL_THREADS):
+                out.stdin.write(waiting.popleft().result())
+            if n % 5 == 0:
+                progress(0.4 + 0.6 * n / expected)
+            if len(buf) < size:
+                break
+        out.stdin.close()
+        if out.wait() != 0:
+            raise SystemExit("ffmpeg could not write the result")
+        if src.wait() != 0:
+            raise SystemExit("ffmpeg could not read the video")
+    emit({"frames": n, "provider": "OpenCV", "msPerFrame": round(1000.0 * (time.monotonic() - started) / max(1, n), 1)})
 
 
 # --- lock -------------------------------------------------------------------------------------
@@ -852,21 +1306,23 @@ def main():
     k.add_argument("--model-dir")
     k.add_argument("--threads", type=int, default=0)
     k.add_argument("--ffmpeg", default="ffmpeg")
-    m = sub.add_parser("matte")
-    m.add_argument("--video", required=True)
-    m.add_argument("--start", type=float, required=True)
-    m.add_argument("--end", type=float, required=True)
-    m.add_argument("--width", type=int, required=True, help="width of the result, even")
-    m.add_argument("--height", type=int, required=True, help="height of the result, even")
-    m.add_argument("--fps", required=True, help="frame rate as ffmpeg writes it, e.g. 30000/1001")
-    m.add_argument("--backdrop", choices=["clear", "blur", "color"], required=True)
-    m.add_argument("--color", default="#000000")
-    m.add_argument("--model")
-    m.add_argument("--model-dir")
-    m.add_argument("--device", default="auto")
-    m.add_argument("--threads", type=int, default=0)
-    m.add_argument("--ffmpeg", default="ffmpeg")
-    m.add_argument("encoder", nargs=argparse.REMAINDER, help="after --: ffmpeg output arguments for the result")
+    for name in ("matte", "still"):
+        m = sub.add_parser(name)
+        m.add_argument("--video", required=True)
+        m.add_argument("--start", type=float, required=True)
+        m.add_argument("--end", type=float, required=True)
+        m.add_argument("--width", type=int, required=True, help="width of the result, even")
+        m.add_argument("--height", type=int, required=True, help="height of the result, even")
+        m.add_argument("--fps", required=True, help="frame rate as ffmpeg writes it, e.g. 30000/1001")
+        m.add_argument("--backdrop", choices=["clear", "blur", "color"], required=True)
+        m.add_argument("--color", default="#000000")
+        if name == "matte":
+            m.add_argument("--model")
+            m.add_argument("--model-dir")
+            m.add_argument("--device", default="auto")
+        m.add_argument("--threads", type=int, default=0)
+        m.add_argument("--ffmpeg", default="ffmpeg")
+        m.add_argument("encoder", nargs=argparse.REMAINDER, help="after --: ffmpeg output arguments for the result")
     s = sub.add_parser("lock")
     s.add_argument("--video", required=True)
     s.add_argument("--start", type=float, required=True)
@@ -880,9 +1336,9 @@ def main():
     s.add_argument("--ffmpeg", default="ffmpeg")
     s.add_argument("encoder", nargs=argparse.REMAINDER, help="after --: ffmpeg output arguments for the result")
     args = parser.parse_args()
-    if args.cmd in ("matte", "lock"):
+    if args.cmd in ("matte", "still", "lock"):
         args.encoder = args.encoder[1:] if args.encoder[:1] == ["--"] else args.encoder
-    {"check": cmd_check, "transcribe": cmd_transcribe, "track": cmd_track, "matte": cmd_matte, "lock": cmd_lock}[args.cmd](args)
+    {"check": cmd_check, "transcribe": cmd_transcribe, "track": cmd_track, "matte": cmd_matte, "still": cmd_still, "lock": cmd_lock}[args.cmd](args)
 
 
 if __name__ == "__main__":

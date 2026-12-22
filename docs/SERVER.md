@@ -99,7 +99,11 @@ assets in the media folder, with proxies like uploads, and the same request made
   crosses an edge of the shot, the result may show up to 4 % past it (`LOCK_OVER`), filled with the last line. It keeps a small
   grey copy of the frames in the job's work folder (up to 0.5 MB a frame) until it ends. Remove background runs
   [Robust Video Matting](https://github.com/PeterL1n/RobustVideoMatting) (MobileNetV3, fp32 ONNX, 15 MB, **GPL-3.0**,
-  compatible with this project's AGPL-3.0) through onnxruntime. "Nothing behind" is a ProRes 4444 `.mov` with alpha
+  compatible with this project's AGPL-3.0) through onnxruntime. Its other choice, what stands still
+  (`clapchat_ai.py still`, `keep` in the recipe), needs only OpenCV, and `/api/v1/info` says so in `keepsStill`. Over a
+  moving background a pixel changes by as much as the background shows through it, so opacity and clean colour come out
+  of the changes over time, once those of the light are taken out; frames are read one at a time (about 1 GB at 720p and
+  2 GB at 1440x1920). A shot where nothing moves, or nothing stays, is refused with a plain message. "Nothing behind" is a ProRes 4444 `.mov` with alpha
   (about 19 MB per second at 1080p, hence the 30 s limit) that OpenChatCut imports as a transparent clip; blur and
   colour are ordinary MP4s. A fix job can be stopped (`DELETE /api/v1/tools/{job}`): its process and partial file go.
   Fixed files no clip uses are deleted after `CLAPCHAT_FIX_KEEP_HOURS`, checked after each job and every hour.

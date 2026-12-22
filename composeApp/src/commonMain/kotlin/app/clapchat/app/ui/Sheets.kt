@@ -151,7 +151,7 @@ fun ToolPanel(
                 Sheet.Stickers -> StickerPanel(app, model, playheadUs)
                 Sheet.StickerMotion -> sticker?.let { StickerMotionPanel(model, it, onSeek) }
                 Sheet.Stabilize -> (clip?.id ?: overlay?.id)?.let { StabilizePanel(model, project, it, subjectPicker?.takeIf { clip != null }, onCompare) }
-                Sheet.RemoveBackground -> (clip?.id ?: overlay?.id)?.let { RemoveBackgroundPanel(model, project, it, onCompare) }
+                Sheet.RemoveBackground -> (clip?.id ?: overlay?.id)?.let { RemoveBackgroundPanel(model, project, it, app.info.collectAsState().value, onCompare) }
                 Sheet.Effects -> EffectsPanel(model, project, fx, clip?.id, playheadUs, animate = !app.platform.animationsOff)
                 Sheet.None, Sheet.Export, Sheet.Chat -> Unit
             }

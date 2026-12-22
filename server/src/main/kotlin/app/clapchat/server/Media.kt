@@ -127,6 +127,14 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
         // A slow machine takes a few times the length of the video.
         run(cmd, maxOf(3600, probe.durationUs / 1_000_000 * 10))
         if (wholeS > 0 && probe(tmp).durationUs / 1e6 < wholeS - 1) throw MediaException("The preview stops before the end of the file")
+        if (probe.alpha) {
+            val layer = target.resolveSibling("layer.tmp.mp4")
+            run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-map", "0:a:0?", "-filter_complex",
+                "[0:v:0]$scale,format=yuva444p,split[c][o];[c]premultiply=inplace=1,format=yuv420p[colour];[o]alphaextract,format=yuv420p[opacity];[colour][opacity]vstack[v]",
+                "-map", "[v]", "-r", Limits.PROXY_FPS.toString()) + video +
+                listOf("-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", layer.toString()), 3600)
+            Files.move(layer, target.resolveSibling(LAYER_PROXY), StandardCopyOption.REPLACE_EXISTING)
+        }
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
     }
 
@@ -277,6 +285,8 @@ class Media(private val config: Config, private val probeTimeoutS: Long = 60) {
         /** Previews of a picture with transparency are PNG, kept beside the JPEG names the others use. */
         const val ALPHA_THUMBNAIL = "thumbnail.png"
         const val ALPHA_PROXY = "proxy.png"
+        /** A see-through video for the preview to lay over others ([app.clapchat.shared.api.ApiPaths.assetLayer]). */
+        const val LAYER_PROXY = "layer.mp4"
         private val IMAGE_CODECS = setOf("mjpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "hevc_image", "av1_image")
     }
 }

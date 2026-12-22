@@ -38,7 +38,9 @@ data class Track(val method: String, val fps: Double, val samples: List<TrackSam
 data class TrackSample(val at: Double? = null, val seen: Boolean = false)
 
 @Serializable
-data class MatteStats(val frames: Int, val provider: String, val msPerFrame: Double)
+data class MatteStats(val frames: Int = 0, val provider: String = "", val msPerFrame: Double = 0.0,
+    /** Set when nothing was written, for what stands still: "still" (nothing moves), "moving" (nothing stands still) or "short". */
+    val error: String? = null)
 
 /** [error] is set when nothing was written: "plain" (no detail to follow), "lost" or "far" (needs too much zoom). */
 @Serializable
@@ -94,18 +96,19 @@ class AiHelper(private val config: ToolsConfig, private val proc: Proc, private 
     }
 
     /**
-     * The person cut out of [startS, endS] of [video] at [width] x [height], over [backdrop] ("clear", "blur" or "color"),
+     * The person, or what stands [still], cut out of [startS, endS] of [video] at [width] x [height], over [backdrop] ("clear", "blur" or "color"),
      * written by ffmpeg with [encoder] (output arguments, the raw frames come in as input 0).
      */
-    suspend fun matte(video: Path, startS: Double, endS: Double, width: Int, height: Int, fpsText: String, backdrop: String, color: String?,
+    suspend fun matte(still: Boolean, video: Path, startS: Double, endS: Double, width: Int, height: Int, fpsText: String, backdrop: String, color: String?,
                       encoder: List<String>, progress: (Double) -> Unit): MatteStats {
-        val cmd = listOf(config.python, script, "matte", "--video", video.absolutePathString(),
+        val cmd = listOf(config.python, script, if (still) "still" else "matte", "--video", video.absolutePathString(),
             "--start", "%.6f".format(java.util.Locale.ROOT, startS), "--end", "%.6f".format(java.util.Locale.ROOT, endS),
             "--width", width.toString(), "--height", height.toString(), "--fps", fpsText, "--backdrop", backdrop,
-            "--device", config.matteDevice, "--threads", config.threads.toString(), "--ffmpeg", ffmpeg) +
+            "--threads", config.threads.toString(), "--ffmpeg", ffmpeg) +
             (color?.let { listOf("--color", it) } ?: emptyList()) +
-            (config.matteModel?.let { listOf("--model", it) } ?: emptyList()) +
-            (config.modelsDir?.let { listOf("--model-dir", it) } ?: emptyList()) + listOf("--") + encoder
+            (if (still) emptyList() else listOf("--device", config.matteDevice) +
+                (config.matteModel?.let { listOf("--model", it) } ?: emptyList()) +
+                (config.modelsDir?.let { listOf("--model-dir", it) } ?: emptyList())) + listOf("--") + encoder
         val out = proc.run(cmd, failure = "Removing the background failed. Check the server log.", onStderr = { parseProgress(it)?.let(progress) })
         return json.decodeFromString(MatteStats.serializer(), out.stdout.lines().last { it.isNotBlank() })
     }

@@ -66,6 +66,8 @@ frame; `-e keepProject true` leaves its project in the app to look at.
 
 `CC_OVER_02_CC_OVER_06_stickersAndEffectsExportFromThePhone` adds a catalogue sticker that pops in, a flash, a shake
 and a light leak, exports and copies the video to `stickers-effects.mp4`, to check frame by frame against the preview.
+`LayerPhoneTest` lays a see-through video over crossfaded clips, both two levels brighter with every frame, and reads the
+window back: the mix is right and the overlay is on the same frame when paused, and in step while playing. No server.
 `PreviewShapeTest` plays clips and photos of four shapes, each with a white square in the middle, and jumps between them,
 reading the window back every few milliseconds: the square must stay a square in every look. It needs no server.
 `PreviewScrubTest` drags across 24 clips at 1, 5 and 20 seconds of video a second and back, and counts the pictures that
@@ -88,7 +90,9 @@ the export's test project to `fx-preview/`, to compare with the export's own fra
   other way: the view must follow the person only, and hold still when there is just the disc.
   Stabilize needs an ffmpeg with `libvidstab` (measured: a shaken portrait's frame-to-frame shift drops below a fifth
   of what it was); holding a subject still is measured on a toy that shakes over a background sliding on its own (under
-  0.35 px a frame, from over 8), and on the same toy shaking across the right edge, whose marked far side must show whole in every frame; Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours.
+  0.35 px a frame, from over 8), and on the same toy shaking across the right edge, whose marked far side must show whole in every frame; Remove background downloads the matting model once (15 MB) and checks the cut-out's alpha and colours. What stands
+  still is checked on a drawn dashboard with shapes rushing by, 60 % mist and changing light: clear glass at exactly 0,
+  the toy solid, the mist's opacity and white, a quiet piece of sky gone, and the two refusals.
 
 ## End-to-end export (real backend)
 `EndToEndTest` renders through OpenChatCut and checks the files with ffprobe and ffmpeg. It is skipped

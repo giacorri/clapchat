@@ -41,8 +41,9 @@ data class Project(
          * 8: a stabilization that holds a picked subject still ([PictureFix.subject]).
          * 9: the 3:4 format ([AspectFormat.ThreeFour]).
          * 10: speed curves ([Clip.speedCurve], [AudioItem.speedCurve]).
+         * 11: a removed background that keeps what stands still ([PictureFix.keep]).
          */
-        const val SCHEMA = 10
+        const val SCHEMA = 11
         const val MAIN_TRACK_ID = "main"
     }
 }

@@ -49,7 +49,7 @@ class EditorScreenshotTest {
 
     private fun editor(paired: Boolean = false, setUp: (FakeServer) -> Unit = {}): EditorRobot {
         val project = Fixtures.threeClips()
-        val server = if (paired) FakeServer(allTools, holdsSubject = true).also { it.projects[project.id] = project; setUp(it) } else null
+        val server = if (paired) FakeServer(allTools, holdsSubject = true, keepsStill = true).also { it.projects[project.id] = project; setUp(it) } else null
         val robot = EditorRobot(rule, FakePlatform(server), project.id)
         if (paired) robot.connect()
         robot.open(project)
@@ -154,6 +154,25 @@ class EditorScreenshotTest {
         rule.onNodeWithText("Colour").performClick()
         robot.awaitProject { p -> app.clapchat.shared.model.TimelineOps.clips(p)[0].assetId == "a-cut" }
         shot("panel_remove_bg")
+    }
+
+    /** What stands still kept over nothing: the choice of what to keep, and each backdrop drawn with a toy on a ledge. */
+    @Test fun panelRemoveBackgroundStill() {
+        val robot = editor(paired = true) { s ->
+            s.toolResult = { req, _ ->
+                app.clapchat.shared.api.ToolResult(
+                    asset = app.clapchat.shared.model.AssetRef("a-cut", "a-cut.mov", app.clapchat.shared.model.MediaKind.Video, 4 * SECOND, 1920, 1080, true,
+                        origin = app.clapchat.shared.model.AssetOrigin("a", req.tool, 0, 4 * SECOND, fix = req.fix)),
+                    sourceInUs = 0, sourceOutUs = 4 * SECOND)
+            }
+        }
+        robot.tapClipAt(1 * SECOND)
+        robot.tool("Remove BG")
+        rule.onNodeWithText("What stands still").performClick()
+        robot.idle()
+        rule.onNodeWithText("None").performClick()
+        robot.awaitProject { p -> app.clapchat.shared.model.TimelineOps.clips(p)[0].assetId == "a-cut" }
+        shot("panel_remove_bg_still")
     }
 
     /**

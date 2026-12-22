@@ -54,6 +54,8 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    a clip),
    a thumbnail, a filmstrip and, for a file with sound, its waveform (`GET /assets/{id}/waveform`: one byte
    a 1/50 s, `Waveform` in `shared/.../api/Api.kt`). Optional NVENC encoding (`CLAPCHAT_PROXY_ENCODER=nvenc`).
+   A video with transparency also gets `layer.mp4` (`GET /assets/{id}/layer`, `Asset.alpha`): a picture twice as tall,
+   the colour times its opacity above the opacity as grey, since phones decode no video with alpha.
    When the proxy's encoding changes, `Media.PROXY_VERSION` goes up and the server makes older proxies again at start.
 4. **Editing**: the project on the server is the only source; the app and agents both edit it, and neither
    overwrites the other. Every write names the revision it started from, and one that comes late is merged by
@@ -68,7 +70,10 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    - To merge, the server keeps the last `Limits.KEPT_REVISIONS` replaced revisions of each project in
      `<data>/revisions/<project>/<revision>.json.gz`. A base older than those, or a write the merge would lose
      something of, gets a 409 that says so and changes nothing: read the project again and redo the edit.
-5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. The proxies a
+5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. A video laid
+   over the main track has a player of its own (`LayerPlayers`), readied 1.5 s ahead and kept on the playhead's frame,
+   drawn by `LayerView`, which puts the two halves of a `layer.mp4` together; until its first picture, or on a server
+   without that file, a still of its first frame stands in. The proxies a
    project uses are brought to the phone when it opens (`ProxyCache`, up to 1 GB, not on a metered connection), under an
    address that names their version (`Asset.proxyVersion`): scrubbing asks for pictures of other clips many times a
    second, far more than a network answers. Until a proxy is there, the timeline's own small pictures stand in while

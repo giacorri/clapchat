@@ -319,6 +319,9 @@ class AppModel(
     fun knowAsset(a: Asset) { _assets.value = _assets.value + (a.id to a) }
 
     fun proxyUrl(assetId: String): String? = client()?.url(ApiPaths.assetProxy(assetId))?.let { "$it?v=${_assets.value[assetId]?.proxyVersion ?: 0}" }
+    /** The preview of a see-through video for laying over others; null for any other file. */
+    fun layerUrl(assetId: String): String? = _assets.value[assetId]?.takeIf { it.alpha && it.kind == app.clapchat.shared.model.MediaKind.Video }
+        ?.let { a -> client()?.url(ApiPaths.assetLayer(assetId))?.let { "$it?v=${a.proxyVersion}" } }
     fun authHeaders(): Map<String, String> = client()?.authorizationHeader?.let { mapOf(it) } ?: emptyMap()
 }
 

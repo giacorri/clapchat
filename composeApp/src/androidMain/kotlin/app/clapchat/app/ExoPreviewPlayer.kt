@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -93,6 +94,7 @@ class ExoPreviewPlayer internal constructor(
     private val speeds: PreviewSpeeds = PreviewSpeeds(),
     /** Where the server's files are kept on the phone; null plays them straight from the network. */
     private val proxies: ProxyCache? = null,
+    newLayerPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context, PreviewRenderersFactory(context)).build() },
     private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context, PreviewRenderersFactory(context, speeds = speeds)).build() },
 ) : PreviewPlayer {
     constructor(context: Context) : this(context, PreviewPictures(), PreviewSpeeds())
@@ -112,6 +114,8 @@ class ExoPreviewPlayer internal constructor(
     /** A sound's own player; [prepared] stays false until the playhead comes near, so far sounds hold no decoder. */
     private class SoundSlot(val player: ExoPlayer, var item: AudioItem, var signature: Any?, var prepared: Boolean = false)
     private val sounds = LinkedHashMap<String, SoundSlot>()
+    /** The videos laid over the main track. */
+    private val layers = LayerPlayers(newLayerPlayer)
     /** The project's sound level while recording a voice-over: 1, ducked or 0. */
     private var projectLevel = 1f
 
@@ -181,11 +185,13 @@ class ExoPreviewPlayer internal constructor(
                     updatePosition()
                     syncMusic(true)
                     syncSounds(true, reseek = true)
+                    layers.sync(_position.value, play = true, reseek = true)
                     startTicker()
                 } else {
                     stopTicker()
                     music.pause()
                     pauseSounds()
+                    layers.pause()
                 }
                 updatePlaying()
             }
@@ -313,6 +319,9 @@ class ExoPreviewPlayer internal constructor(
         curves = (listOfNotNull(m) + TimelineOps.sounds(project)).associate { it.id to SoundMix.duckCurve(project, it) }
         applyLevels()
         setSounds(project, sources)
+        layers.set(TimelineOps.overlays(project), ::sourceFactory, { o -> sources(o.assetId)?.let { s -> s.layer ?: s } }, { o -> TimelineOps.asset(project, o.assetId)?.hasAudio == true })
+        layers.setLevel(projectLevel)
+        if (!inBackground) layers.sync(_position.value, video.isPlaying, reseek = true)
     }
 
     /**
@@ -378,6 +387,7 @@ class ExoPreviewPlayer internal constructor(
         projectLevel = level.coerceIn(0f, 1f)
         applyClipParams()
         applyLevels()
+        layers.setLevel(projectLevel)
     }
 
     /**
@@ -498,6 +508,7 @@ class ExoPreviewPlayer internal constructor(
         video.stop()
         music.stop()
         sounds.values.forEach { it.player.stop(); it.prepared = false }
+        layers.stop()
     }
 
     internal fun onForeground() {
@@ -510,6 +521,7 @@ class ExoPreviewPlayer internal constructor(
             video.prepare()
         }
         prepareMusicIfIdle()
+        layers.sync(_position.value, play = false, reseek = true)
     }
 
     private fun startTicker() {
@@ -523,6 +535,7 @@ class ExoPreviewPlayer internal constructor(
                 }
                 // Sounds start and stop on time at every tick; drift is checked a few times a second.
                 syncSounds(true, checkDrift = tick++ % SOUND_DRIFT_EVERY == 0)
+                layers.sync(_position.value, play = true, reseek = false)
                 applyLevels()
                 delay(16)
             }
@@ -540,6 +553,7 @@ class ExoPreviewPlayer internal constructor(
         pauseSounds()
         stopTicker()
         updatePosition()
+        layers.pause()
         _playing.value = false
     }
 
@@ -551,6 +565,7 @@ class ExoPreviewPlayer internal constructor(
         val idx = entries.indexOfFirst { it.first.id == target?.first?.id }
         if (idx < 0) {
             pendingSeekUs = timelineUs
+            if (!inBackground) layers.sync(timelineUs, play = false, reseek = true)
             return
         }
         pendingSeekUs = null
@@ -560,6 +575,7 @@ class ExoPreviewPlayer internal constructor(
         // A finger pulling past the end, or resting: the player would answer such a jump with no picture.
         val spot = Triple(idx, offsetMs, roughSeek)
         if (video.isScrubbingModeEnabled && spot == scrubbedTo) return
+        if (!inBackground) layers.sync(timelineUs, video.isPlaying, reseek = true)
         // The exact jump after a rough one to the same instant may find its picture already up, and bring none.
         val samePlace = scrubbedTo?.let { it.first == idx && it.second == offsetMs } == true
         scrubbedTo = spot
@@ -574,6 +590,7 @@ class ExoPreviewPlayer internal constructor(
     override fun setScrubbing(on: Boolean) {
         if (video.isScrubbingModeEnabled == on) return
         video.setScrubbingModeEnabled(on)
+        layers.setScrubbing(on)
         scrubbedTo = null
         pictures.askAnew()
         if (!on && roughSeek) seekTo(_position.value)
@@ -622,14 +639,31 @@ class ExoPreviewPlayer internal constructor(
         music.release()
         sounds.values.forEach { it.player.release() }
         sounds.clear()
+        layers.release()
     }
+
+    override fun layerShows(itemId: String): Boolean = layers.slot(itemId)?.shows == true
+
+    @Composable
+    override fun Layer(itemId: String, modifier: Modifier, colorMatrix: FloatArray?) {
+        val slot = layers.slot(itemId) ?: return
+        val effect = colorMatrix.effect()
+        key(slot, slot.stacked) {
+            AndroidView(
+                factory = { ctx -> LayerView(ctx, slot.stacked, onSurface = { layers.show(slot, it) }, onPicture = { slot.shows = true }) },
+                modifier = modifier.graphicsLayer { renderEffect = effect },
+            )
+        }
+    }
+
+    private fun FloatArray?.effect() = if (this != null && android.os.Build.VERSION.SDK_INT >= 31) {
+        android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(this)).asComposeRenderEffect()
+    } else null
 
     @Composable
     override fun Surface(modifier: Modifier, colorMatrix: FloatArray?) {
         // The caller sizes this box to the placed [picture] (Geometry), so the video fills it exactly.
-        val effect = if (colorMatrix != null && android.os.Build.VERSION.SDK_INT >= 31) {
-            android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(colorMatrix)).asComposeRenderEffect()
-        } else null
+        val effect = colorMatrix.effect()
         val registry = (LocalActivity.current as? SavedStateRegistryOwner)?.savedStateRegistry
         if (registry != null) SideEffect { usePlaybackStateRegistry(registry) }
         val reconnecting by isReconnecting.collectAsState()

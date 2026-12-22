@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -319,7 +320,10 @@ fun PreviewStage(
                     }
                 }
             }
-            overlays.forEach { o -> OverlayView(p, o, playhead - o.startUs, images, w, h, o.id == selectedId) }
+            // An overlay about to come is already there, unseen, so its first picture is ready when it does.
+            TimelineOps.overlays(p).filter { playhead >= it.startUs - OVERLAY_AHEAD_US && playhead < it.startUs + it.durationUs }.forEach { o ->
+                key(o.id) { OverlayView(p, o, playhead - o.startUs, player, images, w, h, o.id == selectedId) }
+            }
             // A flash whitens the picture and its overlays, under texts and stickers, as in the export.
             val flash = VideoFxLook.flashAt(p, playhead).toFloat()
             if (flash > 0f) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = flash)))
@@ -473,20 +477,27 @@ private fun fxFrame(p: Project, at: Long, srcW: Int, srcH: Int, contain: Boolean
 }
 
 private const val FX_FPS = 30
+private const val OVERLAY_AHEAD_US = 1_000_000L
 
 @Composable
-private fun OverlayView(p: Project, o: OverlayItem, localUs: Long, images: ClipImages, w: Double, h: Double, selected: Boolean) {
+private fun OverlayView(p: Project, o: OverlayItem, localUs: Long, player: PreviewPlayer, images: ClipImages, w: Double, h: Double, selected: Boolean) {
     val asset = TimelineOps.asset(p, o.assetId)
-    val t = TimelineOps.transformAt(o.transform, o.keyframes, localUs)
+    val coming = localUs < 0
     val img = images.thumbnails[o.assetId]
+    val video = asset?.kind == MediaKind.Video
+    if (coming && !video) return
+    // Barely there rather than gone: a view that is not drawn at all gets no surface.
+    val t = TimelineOps.transformAt(o.transform, o.keyframes, localUs.coerceAtLeast(0)).let { if (coming) it.copy(opacity = 0.004) else it }
+    val look = Looks.combined(o.effects).color
+    val colours = if (look.isNeutral) null else Geometry.colorMatrix(look)
+    val plays = video && player.layerShows(o.id)
     Placed(asset?.width ?: img?.width ?: 0, asset?.height ?: img?.height ?: 0, w, h, t, o.crop, contain = true, selected = selected) {
-        if (img != null) {
-            val look = Looks.combined(o.effects).color
-            Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds,
-                colorFilter = if (look.isNeutral) null else androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(Geometry.colorMatrix(look))))
-        } else Box(Modifier.fillMaxSize().background(Palette.surfaceRaised))
-        if (asset?.kind == MediaKind.Video) Box(Modifier.fillMaxSize()) {
-            // Overlays preview as their first frame; the export plays them.
+        if (video) player.Layer(o.id, Modifier.fillMaxSize(), colours)
+        if (plays) return@Placed
+        // Until its video is there, a still of its first frame.
+        if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = colours?.let { ColorFilter.colorMatrix(ColorMatrix(it)) })
+        else Box(Modifier.fillMaxSize().background(Palette.surfaceRaised))
+        if (video) Box(Modifier.fillMaxSize()) {
             Box(Modifier.align(Alignment.BottomStart).padding(4.dp).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp)) {
                 Text("PiP", style = Type.caption.copy(color = Color.White))
             }

@@ -188,7 +188,8 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
         val local = app.localMedia()[id]
         val image = TimelineOps.asset(shown, id)?.kind == MediaKind.Image
         return when {
-            assetStates[id] == AssetState.Ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = image, keyframeEveryUs = Limits.PROXY_KEYFRAME_US)
+            assetStates[id] == AssetState.Ready -> MediaSource(app.proxyUrl(id)!!, app.authHeaders(), isImage = image, keyframeEveryUs = Limits.PROXY_KEYFRAME_US,
+                layer = app.layerUrl(id)?.let { MediaSource(it, app.authHeaders(), keyframeEveryUs = Limits.PROXY_KEYFRAME_US, stacked = true) })
             local != null -> MediaSource(local, isImage = image)
             else -> null
         }

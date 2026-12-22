@@ -207,6 +207,7 @@ class AssetService(private val config: Config, private val store: Store, private
             store.saveAsset(record.copy(proxyVersion = if (light == null) Media.PROXY_VERSION else LIGHT_PROXY, asset = record.asset.copy(
                 kind = probe.kind, state = AssetState.Ready, durationUs = probe.durationUs,
                 width = probe.width, height = probe.height, hasAudio = probe.hasAudio, error = null,
+                alpha = probe.alpha && probe.kind == MediaKind.Video,
             )))
             log.info("Asset {} ready ({} {} us{})", assetId, probe.kind, probe.durationUs, if (light == null) "" else ", from its light copy")
             // Behind the others waiting for their first preview.
@@ -282,7 +283,10 @@ class AssetService(private val config: Config, private val store: Store, private
     }
 
     private fun AssetRecord.hasOldProxy() =
-        asset.state == AssetState.Ready && asset.kind == MediaKind.Video && proxyVersion < Media.PROXY_VERSION && store.original(this).exists()
+        asset.state == AssetState.Ready && asset.kind == MediaKind.Video && (proxyVersion < Media.PROXY_VERSION || isCutOut && !asset.alpha) && store.original(this).exists()
+
+    /** Made with nothing behind it: an older server gave such a file no [Media.LAYER_PROXY]. */
+    private val AssetRecord.isCutOut get() = origin?.fix?.backdrop == app.clapchat.shared.model.Backdrop.Clear
 
     private suspend fun refreshProxy(assetId: String): Boolean {
         val queued = store.asset(assetId) ?: return false
@@ -302,7 +306,8 @@ class AssetService(private val config: Config, private val store: Store, private
             return false
         }
         if (deletedMeanwhile(assetId)) return false
-        store.saveAsset((store.asset(assetId) ?: return false).copy(proxyVersion = Media.PROXY_VERSION))
+        val now = store.asset(assetId) ?: return false
+        store.saveAsset(now.copy(proxyVersion = Media.PROXY_VERSION, asset = now.asset.copy(alpha = now.isCutOut || now.asset.alpha)))
         return true
     }
 

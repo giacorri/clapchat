@@ -27,7 +27,15 @@ data class Subject(val box: Crop, val atUs: Long) {
     }
 }
 
-/** What is behind the person once the background is removed; [Original] keeps the background. */
+/** What stays in the picture once the background is removed. */
+@Serializable
+enum class Keep {
+    @SerialName("person") Person,
+    /** Whatever does not move, in a shot held still or steadied on a subject, while the rest goes by behind it. */
+    @SerialName("still") Still,
+}
+
+/** What is behind what is kept once the background is removed; [Original] keeps the background. */
 @Serializable
 enum class Backdrop {
     @SerialName("original") Original,
@@ -51,6 +59,8 @@ data class PictureFix(
     val color: String? = null,
     /** What stays still for [StabilizeLevel.Subject]. */
     val subject: Subject? = null,
+    /** What a removed background leaves. */
+    val keep: Keep = Keep.Person,
 ) {
     val isNone: Boolean get() = stabilize == StabilizeLevel.Off && backdrop == Backdrop.Original
 
@@ -58,6 +68,7 @@ data class PictureFix(
     fun normalized(): PictureFix = copy(
         color = if (backdrop == Backdrop.Color) (color?.takeIf { PictureFixes.isColor(it) } ?: PictureFixes.COLORS.first()).uppercase() else null,
         subject = subject.takeIf { stabilize == StabilizeLevel.Subject },
+        keep = if (backdrop == Backdrop.Original) Keep.Person else keep,
     )
 }
 

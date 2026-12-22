@@ -38,6 +38,7 @@ import app.clapchat.shared.model.StickerMotion
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.VideoFx
 import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.StabilizeLevel
@@ -104,14 +105,17 @@ class TimelineMcp(
             val subject = if (level != StabilizeLevel.Subject) null else Subject(Crop(a.num("left"), a.num("top"), a.num("right"), a.num("bottom")), us(a.num("sourceSeconds")))
             fix(a, caller, "stabilize_clip", ToolKind.Stabilize) { it.copy(stabilize = level, subject = subject) }
         },
-        Tool("remove_background", "Cut the person out of a video clip or overlay, over a transparent ('clear': what is under it shows, black on the main track), " +
-            "blurred or coloured background; 'off' puts the background back. Takes a minute or two. Stabilization is kept. Returns the updated timeline.",
-            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("background", "string", "What goes behind the person", enum = BACKDROP_NAMES.keys.toList()),
+        Tool("remove_background", "Cut the person, or whatever stands still, out of a video clip or overlay, over a transparent ('clear': what is under it shows, black on the main track), " +
+            "blurred or coloured background; 'off' puts the background back. keep 'still' suits a shot from a fixed camera, or one stabilized on a subject, with a background that moves " +
+            "(a toy on a dashboard with the road behind the glass): everything that does not move stays, misted glass half clear. Takes a minute or two. Stabilization is kept. Returns the updated timeline.",
+            listOf(project, Param("clipId", "string", "Clip or overlay id"), Param("background", "string", "What goes behind what is kept", enum = BACKDROP_NAMES.keys.toList()),
+                Param("keep", "string", "What stays: the person, or what stands still; as it is when left out (person at first)", false, enum = KEEP_NAMES.keys.toList()),
                 Param("color", "string", "#RRGGBB for 'color'", false))) { a, caller ->
             val backdrop = BACKDROP_NAMES[a.str("background")] ?: throw IllegalArgumentException("Unknown background")
+            val keep = a["keep"]?.jsonPrimitive?.contentOrNull?.let { KEEP_NAMES[it] ?: throw IllegalArgumentException("keep is 'person' or 'still'") }
             val color = a["color"]?.jsonPrimitive?.contentOrNull
             if (color != null && !PictureFixes.isColor(color)) throw IllegalArgumentException("color must be #RRGGBB")
-            fix(a, caller, "remove_background", ToolKind.RemoveBackground) { it.copy(backdrop = backdrop, color = color ?: it.color) }
+            fix(a, caller, "remove_background", ToolKind.RemoveBackground) { it.copy(backdrop = backdrop, color = color ?: it.color, keep = keep ?: it.keep) }
         },
         Tool("reframe_clips", "Frame video clips on the main person in them, for clips wider or taller than the project's format (a 3:4 or 16:9 clip in a 9:16 project): " +
             "the view follows the person slowly, and holds still on the best view when nobody is there. Replaces the clips' position and zoom; one edit the user can undo. " +
@@ -446,6 +450,7 @@ class TimelineMcp(
                     PictureFixes.fixOf(p, c.id).let { f ->
                         put("stabilize", LEVEL_NAMES.entries.first { it.value == f.stabilize }.key)
                         put("background", BACKDROP_NAMES.entries.first { it.value == f.backdrop }.key + (f.color?.let { " $it" } ?: ""))
+                        if (f.backdrop != Backdrop.Original) put("keep", KEEP_NAMES.entries.first { it.value == f.keep }.key)
                     }
                     put("transitionToNext", c.transitionOut?.let { tr -> buildJsonObject { put("kind", tr.kind.name.lowercase()); put("seconds", sec(tr.durationUs)) } } ?: JsonNull)
                 })
@@ -501,6 +506,7 @@ class TimelineMcp(
         val LEVEL_NAMES = StabilizeLevel.entries.associateBy { ProjectJson.json.encodeToString(StabilizeLevel.serializer(), it).trim('"') }
         /** Off is the document's "original": the background kept. */
         val BACKDROP_NAMES = Backdrop.entries.associateBy { if (it == Backdrop.Original) "off" else ProjectJson.json.encodeToString(Backdrop.serializer(), it).trim('"') }
+        val KEEP_NAMES = Keep.entries.associateBy { ProjectJson.json.encodeToString(Keep.serializer(), it).trim('"') }
         const val FIX_WAIT_MS = 15 * 60_000L
     }
 

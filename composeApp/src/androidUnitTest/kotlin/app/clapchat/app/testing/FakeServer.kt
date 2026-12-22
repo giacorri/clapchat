@@ -42,6 +42,7 @@ import kotlinx.serialization.serializer
 class FakeServer(
     val tools: List<ToolKind> = emptyList(),
     val holdsSubject: Boolean = false,
+    val keepsStill: Boolean = false,
     var maxExportShortSide: Int? = null,
 ) {
     companion object { const val URL = "http://clapchat.test:8790" }
@@ -174,7 +175,7 @@ class FakeServer(
             }
             path == ApiPaths.INFO -> {
                 val info = ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720,
-                    tools = tools, holdsSubject = holdsSubject)
+                    tools = tools, holdsSubject = holdsSubject, keepsStill = keepsStill)
                 val max = maxExportShortSide
                 if (max != null) json(info.copy(maxExportShortSide = max))
                 else {

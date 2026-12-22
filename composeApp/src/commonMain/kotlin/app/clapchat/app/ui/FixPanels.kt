@@ -54,7 +54,9 @@ import app.clapchat.app.EditorModel
 import app.clapchat.app.ToolUi
 import app.clapchat.app.generated.Res
 import app.clapchat.app.generated.*
+import app.clapchat.shared.api.ServerInfo
 import app.clapchat.shared.model.Backdrop
+import app.clapchat.shared.model.Keep
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.Project
@@ -100,28 +102,43 @@ fun StabilizePanel(model: EditorModel, project: Project, itemId: String, picker:
 }
 
 /**
- * Remove background: what goes behind the person, each choice drawn with a person in front of it; a colour opens its
- * swatches. Same progress and compare as [StabilizePanel]; a stabilization on the clip is kept.
+ * Remove background: what to keep, the person or what stands still, then what goes behind it, each choice drawn with
+ * what is kept in front of it; a colour opens its swatches. Same progress and compare as [StabilizePanel]; a stabilization on the clip is kept.
  */
 @Composable
-fun RemoveBackgroundPanel(model: EditorModel, project: Project, itemId: String, onCompare: (Boolean) -> Unit) {
+fun RemoveBackgroundPanel(model: EditorModel, project: Project, itemId: String, server: ServerInfo?, onCompare: (Boolean) -> Unit) {
     val state by model.state.collectAsState()
     val fix = PictureFixes.fixOf(project, itemId)
     val work = state.tool?.takeIf { it.itemId == itemId && it.kind in PictureFixes.TOOLS }
     val pendingFix = work?.fix?.takeIf { work.kind == ToolKind.RemoveBackground }
     val shown = pendingFix ?: fix
-    Text(stringResource(Res.string.remove_bg_body), style = Type.caption)
+    // Each kind of cut-out needs its own part of the server; with one alone there is nothing to choose.
+    val both = server?.keepsStill == true
+    val keep = if (shown.backdrop != Backdrop.Original) shown.keep else if (both) model.lastKeep else Keep.Person
+    val still = keep == Keep.Still
+    Text(stringResource(if (still) Res.string.remove_bg_still_body else Res.string.remove_bg_body), style = Type.caption, minLines = if (both) 2 else 1)
     Spacer(Modifier.height(12.dp))
+    if (both) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(Triple(Keep.Person, Icons.KeepPerson, Res.string.remove_bg_keep_person), Triple(Keep.Still, Icons.KeepStill, Res.string.remove_bg_keep_still)).forEach { (k, icon, label) ->
+                Chip(stringResource(label), selected = keep == k, icon = icon, onClick = {
+                    model.lastKeep = k
+                    if (shown.backdrop != Backdrop.Original) model.picture(itemId, ToolKind.RemoveBackground, shown.copy(keep = k))
+                })
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         val swatch = hexColor(shown.color ?: model.lastBackdropColor)
         listOf(
             Triple(Backdrop.Original, Res.string.remove_bg_off, null),
-            Triple(Backdrop.Clear, Res.string.remove_bg_clear, @Composable { m: Modifier -> BackdropLook(m) { checker() } }),
-            Triple(Backdrop.Blur, Res.string.remove_bg_blur, @Composable { m: Modifier -> BackdropLook(m) { blurLook() } }),
-            Triple(Backdrop.Color, Res.string.remove_bg_color, @Composable { m: Modifier -> BackdropLook(m, person = onColor(swatch)) { drawRect(swatch) } }),
+            Triple(Backdrop.Clear, Res.string.remove_bg_clear, @Composable { m: Modifier -> BackdropLook(m, still) { checker() } }),
+            Triple(Backdrop.Blur, Res.string.remove_bg_blur, @Composable { m: Modifier -> BackdropLook(m, still) { blurLook() } }),
+            Triple(Backdrop.Color, Res.string.remove_bg_color, @Composable { m: Modifier -> BackdropLook(m, still, front = onColor(swatch)) { drawRect(swatch) } }),
         ).forEach { (backdrop, label, look) ->
             FixTile(Icons.BackdropOriginal, stringResource(label), selected = shown.backdrop == backdrop, progress = work?.progress?.takeIf { pendingFix?.backdrop == backdrop }, look = look) {
-                model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = backdrop, color = if (backdrop == Backdrop.Color) model.lastBackdropColor else null))
+                model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = backdrop, keep = keep, color = if (backdrop == Backdrop.Color) model.lastBackdropColor else null))
             }
         }
     }
@@ -133,7 +150,7 @@ fun RemoveBackgroundPanel(model: EditorModel, project: Project, itemId: String, 
                     Modifier.size(40.dp).semantics { selected = picked; role = Role.RadioButton }.testTag("backdrop-$hex")
                         .clip(CircleShape).border(if (picked) 3.dp else 1.dp, if (picked) Palette.accent else Palette.border, CircleShape)
                         .padding(5.dp).clip(CircleShape).background(hexColor(hex))
-                        .pointerInput(hex) { detectTapGestures { model.lastBackdropColor = hex; model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = Backdrop.Color, color = hex)) } },
+                        .pointerInput(hex) { detectTapGestures { model.lastBackdropColor = hex; model.picture(itemId, ToolKind.RemoveBackground, fix.copy(backdrop = Backdrop.Color, keep = keep, color = hex)) } },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (picked) Icon(Icons.Check, null, tint = onColor(hexColor(hex)), modifier = Modifier.size(16.dp))
@@ -219,12 +236,12 @@ private fun FixTile(icon: ImageVector, label: String, selected: Boolean, progres
     }
 }
 
-/** A backdrop drawn as it will look, with the person standing in front of it. */
+/** A backdrop drawn as it will look, with the person, or something that stands [still], in front of it. */
 @Composable
-private fun BackdropLook(modifier: Modifier, person: Color = Color.White, backdrop: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) {
+private fun BackdropLook(modifier: Modifier, still: Boolean, front: Color = Color.White, backdrop: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) {
     Box(modifier, contentAlignment = Alignment.BottomCenter) {
         androidx.compose.foundation.Canvas(Modifier.matchParentSize()) { backdrop() }
-        Icon(Icons.Person, null, tint = person, modifier = Modifier.size(46.dp))
+        Icon(if (still) Icons.StillThing else Icons.Person, null, tint = front, modifier = Modifier.size(if (still) 56.dp else 46.dp))
     }
 }
 

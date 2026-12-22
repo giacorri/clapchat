@@ -315,6 +315,12 @@ object Icons {
         "M3.5 8V6A2.5 2.5 0 0 1 6 3.5h2M16 3.5h2A2.5 2.5 0 0 1 20.5 6v2M20.5 16v2a2.5 2.5 0 0 1-2.5 2.5h-2M8 20.5H6A2.5 2.5 0 0 1 3.5 18v-2")
     /** The picture's own background, for the Off choice of Remove background. */
     val BackdropOriginal = icon("backdrop-original", rr(3f, 4f, 18f, 16f, 2.5f), "M3.5 17l5-5 4 4 2.5-2.5 5.5 5.5", circle(16f, 8.5f, 1.6f))
+    // What Remove background keeps.
+    val KeepPerson = icon("keep-person", "S" + circle(12f, 8f, 4f), circle(12f, 8f, 4f), "M4.5 20.5a7.5 7.5 0 0 1 15 0")
+    /** A round-eared toy sitting on a ledge while lines rush by behind it. */
+    val KeepStill = icon("keep-still", "S" + circle(12f, 13f, 5f), circle(12f, 13f, 5f), circle(8.3f, 8.2f, 1.7f), circle(15.7f, 8.2f, 1.7f), "M3 19.5h18", "M2.5 6h3M2 10.5h2.5M19 6h2.5M19.5 10.5H22")
+    /** The same toy in solid white on its ledge, in front of each drawn backdrop. */
+    val StillThing = icon("still-thing", "F" + circle(12f, 13.4f, 5.2f), "F" + circle(8f, 8.6f, 2.1f), "F" + circle(16f, 8.6f, 2.1f), "FM0 18h24v6H0z")
     /** A person in solid white, standing in front of each drawn backdrop. */
     val Person = icon("person", "F" + circle(12f, 9.5f, 4.4f), "FM3 24a9 9 0 0 1 18 0z")
     val Effects = icon("effects", "M4 20L13.5 10.5", "S" + twinkle(16.5f, 7.5f, 4.5f), twinkle(16.5f, 7.5f, 4.5f),
