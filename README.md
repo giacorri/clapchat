@@ -87,7 +87,7 @@ Docker image. More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Run the server
 
-You need Docker and a running OpenChatCut (tested with v0.2.18) with its external MCP token.
+You need Docker and a running OpenChatCut (tested with v0.2.18 and its main branch at bc6aaaf4) with its external MCP token.
 
 ```sh
 cd deploy

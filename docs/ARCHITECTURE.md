@@ -121,7 +121,7 @@ How the model maps onto OpenChatCut (`OccMapping`, unit-tested, and checked pixe
   is made that size for the render, with its own copy nested in it (`enlarge`), which enlarges everything together. The app offers 4K at 30 fps when the backend supports it and `ExportQuality` finds enough visible
   source detail in at least half the main track's duration.
 
-The OpenChatCut adapter is tested against v0.2.18 (`OpenChatCutBackend.TESTED_VERSION`).
+The OpenChatCut adapter is tested against v0.2.18 and its main branch at bc6aaaf4 (`OpenChatCutBackend.TESTED_VERSION`).
 
 ### Fast export
 

@@ -794,7 +794,7 @@ class OpenChatCutBackend(
             return min(start, last - 1.0 / fps).coerceAtLeast(0.0) to last
         }
 
-        const val TESTED_VERSION = "OpenChatCut v0.2.18"
+        const val TESTED_VERSION = "OpenChatCut v0.2.18 and its main branch at bc6aaaf4"
         val REQUIRED_TOOLS = setOf(
             "create_project", "target_project", "begin_edit_session", "review_edit_session", "discard_edit_session",
             "import_assets", "clear_timeline", "set_aspect_ratio", "edit_track", "edit_item", "read_timeline", "export_video",
