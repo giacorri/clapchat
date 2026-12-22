@@ -282,7 +282,7 @@ class ToolsTest {
         needAi()
         val still = dir.resolve("title.jpg").also { ffmpeg("-f", "lavfi", "-i", "color=c=blue:size=320x240", "-frames:v", "1", it.toString()) }
         val photo = upload(still, "photo", "image/jpeg")
-        val speech = upload(speechClip(dir, "This is a test of automatic captions. The weather is nice today.", "speech.mp4"), "speech")
+        val speech = upload(recordedSpeechClip(dir, "speech.mp4"), "speech")
         var p = project(photo, speech)
         val clip = TimelineOps.clips(p)[1]
         p = api.save(TimelineOps.trimClip(p, clip.id, 500_000, speech.durationUs))
@@ -291,10 +291,8 @@ class ToolsTest {
 
         val res = run(p.id, ToolRequest(ToolKind.Captions, language = "en"))
         val caps = res.captions
-        val text = caps.joinToString(" ") { it.text }.lowercase()
-        // The tiny model mishears some synthetic words, not the same ones on every processor; these two, one for each
-        // sentence, it gets on all of them (CT2_FORCE_CPU_ISA=GENERIC, AVX, AVX2).
-        assertTrue("automatic" in text && "today" in text, text)
+        val text = caps.joinToString(" ") { it.text }.lowercase().replace(Regex("[^a-z ]"), "")
+        assertEquals("and so my fellow americans ask not what your country can do for you ask what you can do for your country", text)
         // Speech starts 1 s into the file, 0.5 s into the trimmed clip.
         assertTrue(abs(caps.first().startUs - (clipStart + 500_000)) < 400_000, "first caption at ${caps.first().startUs}")
         caps.forEach { c ->
@@ -712,8 +710,21 @@ class ToolsTest {
             runCatching { ffmpeg("-f", "lavfi", "-i", "flite=textfile=$txt:voice=slt", wav.toString()) }
                 .getOrElse { throw AssertionError("Speech tests need espeak-ng (or CLAPCHAT_TEST_ESPEAK), or an ffmpeg built with libflite", it) }
         }
+        return overPlainPicture(dir, wav, name)
+    }
+
+    /**
+     * A person speaking after 1 s of silence. The tiny model hears a synthetic voice differently from one processor to
+     * the next, whole words included; this recording it hears the same everywhere.
+     */
+    private fun recordedSpeechClip(dir: Path, name: String): Path {
+        val ogg = dir.resolve("$name.ogg").also { f -> assertNotNull(javaClass.getResourceAsStream("/speech.ogg")).use { Files.copy(it, f) } }
+        return overPlainPicture(dir, ogg, name)
+    }
+
+    private fun overPlainPicture(dir: Path, sound: Path, name: String): Path {
         val f = dir.resolve(name)
-        ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=320x240:rate=30", "-i", wav.toString(),
+        ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=320x240:rate=30", "-i", sound.toString(),
             "-filter_complex", "[1:a]adelay=1000:all=1,apad=pad_dur=0.8,aresample=48000[a]", "-map", "0:v", "-map", "[a]",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", f.toString())
         return f
