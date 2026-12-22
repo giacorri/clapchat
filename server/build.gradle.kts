@@ -45,6 +45,8 @@ tasks.processResources {
 
 tasks.test {
     useJUnitPlatform()
+    // The tests run this machine's ffmpeg, Python and espeak-ng, which Gradle does not see: a pass elsewhere says nothing here.
+    outputs.doNotCacheIf("runs the programs of this machine") { true }
     // Server tools tests run the Python helper: server/tools/setup-venv.sh makes the venv they use by default.
     val venvPython = file("tools/.venv/bin/python")
     environment("CLAPCHAT_PYTHON", System.getenv("CLAPCHAT_PYTHON") ?: if (venvPython.exists()) venvPython.absolutePath else "python3")
