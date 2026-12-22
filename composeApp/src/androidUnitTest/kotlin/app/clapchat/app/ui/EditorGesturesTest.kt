@@ -346,6 +346,15 @@ class EditorGesturesTest {
         rule.onNodeWithText("Split").assertDoesNotExist()
     }
 
+    @Test fun CC_GEST_07_aGlideEndsAtTheEndOfTheVideoAndPlayTakesOver() {
+        robot.open(Fixtures.threeClips())
+        val player = platform.players.single()
+        repeat(4) { flick() }
+        rule.waitForIdle()
+        assertEquals(12 * SECOND, player.seeks.last())
+        assertTrue(!player.scrubbing)
+    }
+
     @Test fun CC_GEST_08_crossingAClipEdgeTicksAndTheTrimEdgeSnapsToThePlayhead() {
         robot.open(Fixtures.threeClips())
         robot.scrubBy(-324f, from = 350f) // 4.5 s, across the cut at 4 s

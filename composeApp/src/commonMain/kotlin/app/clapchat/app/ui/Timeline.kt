@@ -306,6 +306,7 @@ fun Timeline(
     val fling = remember { Animatable(0f) }
     // The platform's own fling curve, so the timeline glides like any native list.
     val flingDecay = rememberSplineBasedDecay<Float>()
+    val glide = remember { Glide() }
 
     val clips = TimelineOps.clips(project)
     val total = TimelineOps.totalDurationUs(project)
@@ -475,7 +476,8 @@ fun Timeline(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         replay?.skip()
-                        val moving = fling.isRunning
+                        // The speed the timeline still has under the finger, in dp a second along the video.
+                        val moving = if (fling.isRunning) fling.velocity / this@pointerInput.density else 0f
                         scope.launch { fling.stop() }
                         val width = size.width.toFloat()
                         val hit = hitTest(down.position, width)
@@ -536,7 +538,7 @@ fun Timeline(
                             if (!change.pressed) {
                                 when (mode) {
                                     // A touch on a gliding timeline only stops it.
-                                    0 -> if (moving) Unit else when (hit) {
+                                    0 -> if (moving != 0f) Unit else when (hit) {
                                         is Hit.ClipBody -> actions.select(if (selected == hit.clip.id) null else hit.clip.id)
                                         is Hit.TransitionDot -> actions.transitionTap(hit.clip.id)
                                         is Hit.Diamond -> actions.keyframeTap(hit.us)
@@ -554,7 +556,7 @@ fun Timeline(
                                                 fling.snapTo(0f)
                                                 val base = playhead
                                                 val end = TimelineOps.totalDurationUs(state)
-                                                fling.animateDecay(-v, flingDecay) {
+                                                fling.animateDecay(glide.launch(-v / this@pointerInput.density, moving) * this@pointerInput.density, flingDecay) {
                                                     val at = base + (value / pxPerUs).toLong()
                                                     scrubTo(at)
                                                     // Nothing left to glide over: the picture must not wait for the rest of the curve.
