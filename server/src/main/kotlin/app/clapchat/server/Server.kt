@@ -157,7 +157,8 @@ fun Application.clapchat(s: Services) {
         authenticate("token") {
             get(ApiPaths.INFO) {
                 call.respond(ServerInfo("Clapchat", Version.current, ApiPaths.VERSION, s.backend.status(), s.config.proxyShortSide,
-                    addresses = ServerAddresses.all(s.config), tools = s.tools.available(), holdsSubject = s.tools.holdsSubject()))
+                    addresses = ServerAddresses.all(s.config), tools = s.tools.available(), holdsSubject = s.tools.holdsSubject(),
+                    maxExportShortSide = s.backend.maxExportShortSide))
             }
 
             // --- projects

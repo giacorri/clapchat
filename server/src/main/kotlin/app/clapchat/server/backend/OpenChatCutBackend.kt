@@ -8,6 +8,7 @@ import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.SoundMix
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.FadeEffect
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.OverlayItem
@@ -78,6 +79,7 @@ class OpenChatCutBackend(
     private val stateDir: Path,
 ) : EditingBackend {
     override val kind = "openchatcut"
+    override val maxExportShortSide: Int get() = Limits.MAX_EXPORT_SHORT_SIDE
     private val log = LoggerFactory.getLogger(OpenChatCutBackend::class.java)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -139,6 +141,11 @@ class OpenChatCutBackend(
                 progress(RenderProgress(0.12, "Building the timeline"))
                 client.call("clear_timeline", args { })
                 client.call("set_aspect_ratio", args { put("ratio", p.format.label); put("fit", "contain") })
+                // `export_video` scales to 1080p at most, but renders a timeline of any size as it is.
+                if (request.is4K) client.call("manage_timelines", args {
+                    val (width, height) = p.format.size(request.canvasShortSide)
+                    put("action", "update"); put("width", width); put("height", height); put("fit", "contain")
+                })
                 val tracks = ensureTracks(client, ::args, overlayLayers(p).size, flashLayers(p).size, textLayers(p).size, stickerLayers(p).size, audioLayers(p).size)
                 buildTimeline(client, ::args, request, occAssets, tracks, fps, warnings)
 
@@ -344,7 +351,7 @@ class OpenChatCutBackend(
     ) {
         val p = request.project
         if (TimelineOps.clips(p).isEmpty()) throw BackendException(ErrorCodes.EMPTY_TIMELINE, "The timeline is empty: add a clip first.")
-        val (w, h) = p.format.size(1080)
+        val (w, h) = p.format.size(request.canvasShortSide)
         val map = OccMapping(w, h, fps)
         fun frames(us: Long) = map.frames(us)
         fun source(assetId: String) = request.assets.getValue(assetId).asset.let { OccMapping.Source(it.width, it.height) }
@@ -431,7 +438,7 @@ class OpenChatCutBackend(
                 piece.fx.flatMap { VideoFxLook.passes(it.kind, it.intensity) }.forEach { pass ->
                     add(buildJsonObject {
                         put("type", "effect"); put("targetItemId", itemOf.getValue(piece.clip.id)); put("assetId", OccMapping.shaderAsset(pass.shader))
-                        putJsonObject("propertyOverrides") { OccMapping.shaderOverrides(this, pass) }
+                        putJsonObject("propertyOverrides") { OccMapping.shaderOverrides(this, pass, request.canvasShortSide) }
                     })
                 }
             }
@@ -597,6 +604,8 @@ class OpenChatCutBackend(
         progress: suspend (RenderProgress) -> Unit,
     ): String {
         val resolution = when {
+            // Its own size, set on the timeline.
+            request.is4K -> null
             request.shortSide >= 1080 -> "1080p"
             request.shortSide >= 720 -> "720p"
             else -> "480p"
@@ -637,7 +646,7 @@ class OpenChatCutBackend(
         args: (JsonObjectBuilder.() -> Unit) -> JsonObject,
         request: RenderRequest,
         progress: suspend (RenderProgress) -> Unit,
-        resolution: String,
+        resolution: String?,
         deadline: Long,
         started: (String) -> Unit,
     ): String {
@@ -645,7 +654,7 @@ class OpenChatCutBackend(
         while (true) {
             val r = client.call("export_video", args {
                 if (renderId == null) {
-                    put("resolution", resolution); put("fps", request.fps); put("codec", "h264")
+                    resolution?.let { put("resolution", it) }; put("fps", request.fps); put("codec", "h264")
                     request.videoBitrate?.let { put("videoBitrate", it.coerceIn(1_000_000, 80_000_000)) }
                     put("name", "clapchat-${request.project.id}")
                 } else put("renderId", renderId!!)
@@ -681,6 +690,9 @@ class OpenChatCutBackend(
         }
         Files.move(tmp, output, StandardCopyOption.REPLACE_EXISTING)
     }
+
+    private val RenderRequest.is4K get() = shortSide >= Limits.MAX_EXPORT_SHORT_SIDE
+    private val RenderRequest.canvasShortSide get() = if (is4K) Limits.MAX_EXPORT_SHORT_SIDE else OccMapping.BASE_SHORT_SIDE
 
     private fun linkFile(projectId: String): Path = stateDir.resolve("openchatcut-$projectId.json")
     private fun loadLink(projectId: String): OccLink? = linkFile(projectId).takeIf { it.exists() }?.let { json.decodeFromString(OccLink.serializer(), it.readText()) }

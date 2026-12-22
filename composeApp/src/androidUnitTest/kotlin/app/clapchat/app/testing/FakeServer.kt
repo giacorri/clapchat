@@ -31,13 +31,19 @@ import io.ktor.http.headersOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.serializer
 
 /**
  * The companion server's API in memory, enough for the app: projects with revisions, assets that are
  * ready at once, exports that finish on the second poll, and tools whose result the test supplies.
  */
-class FakeServer(val tools: List<ToolKind> = emptyList(), val holdsSubject: Boolean = false) {
+class FakeServer(
+    val tools: List<ToolKind> = emptyList(),
+    val holdsSubject: Boolean = false,
+    var maxExportShortSide: Int? = null,
+) {
     companion object { const val URL = "http://clapchat.test:8790" }
 
     val projects = mutableMapOf<String, Project>()
@@ -164,7 +170,16 @@ class FakeServer(val tools: List<ToolKind> = emptyList(), val holdsSubject: Bool
                 val f = java.io.File(STICKER_DIR, "$id.png")
                 if (!f.exists()) respondError(HttpStatusCode.NotFound) else respond(f.readBytes(), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "image/png"))
             }
-            path == ApiPaths.INFO -> json(ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720, tools = tools, holdsSubject = holdsSubject))
+            path == ApiPaths.INFO -> {
+                val info = ServerInfo("fake", "test", ApiPaths.VERSION, BackendStatus("fake", true, "ready"), 720,
+                    tools = tools, holdsSubject = holdsSubject)
+                val max = maxExportShortSide
+                if (max != null) json(info.copy(maxExportShortSide = max))
+                else {
+                    val fields = ProjectJson.json.encodeToJsonElement(ServerInfo.serializer(), info).jsonObject
+                    json(JsonObject(fields - "maxExportShortSide"))
+                }
+            }
             path == ApiPaths.PROJECTS -> json(projects.values.map { p ->
                 ProjectSummary(p.id, p.name, p.updatedAt, p.revision, app.clapchat.shared.model.TimelineOps.totalDurationUs(p),
                     app.clapchat.shared.model.TimelineOps.clips(p).size, p.format.name)

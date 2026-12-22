@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.geometry.Offset
@@ -18,6 +19,7 @@ import app.clapchat.app.testing.FakePlatform
 import app.clapchat.app.testing.FakeServer
 import app.clapchat.app.testing.Fixtures
 import app.clapchat.app.testing.Fixtures.SECOND
+import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.TextPreset
@@ -328,5 +330,19 @@ class EditorScreenshotTest {
         rule.onNodeWithText("Export").performClick()
         rule.waitForIdle()
         captureScreenRoboImage("src/androidUnitTest/screenshots/export_sheet.png")
+    }
+
+    @Test fun CC_EXPORT_03_exportSheetWith4KSelected() {
+        val project = Fixtures.three4KClips()
+        val preset = ExportPreset.FourK
+        val server = FakeServer(maxExportShortSide = preset.request.shortSide).also { it.projects[project.id] = project }
+        val robot = EditorRobot(rule, FakePlatform(server), project.id)
+        robot.connect()
+        robot.open(project)
+        rule.onNodeWithText("Export").performClick()
+        rule.onNodeWithText(preset.label).performScrollTo().performClick()
+        rule.onNodeWithText("2160 × 3840").assertExists()
+        rule.waitForIdle()
+        captureScreenRoboImage("src/androidUnitTest/screenshots/export_sheet_4k.png")
     }
 }

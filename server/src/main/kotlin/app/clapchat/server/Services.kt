@@ -315,7 +315,7 @@ class ExportService(private val store: Store, private val backend: EditingBacken
             val req = requests.remove(id) ?: ExportRequest()
             val fps = req.fps ?: project.fps
             val bitrate = req.videoBitrate ?: req.targetSizeBytes?.let { bitrateFor(it, TimelineOps.totalDurationUs(project)) }
-            val result = backend.render(RenderRequest(project, assets, req.shortSide.coerceIn(360, 1080), fps, videoBitrate = bitrate, output = output)) { p ->
+            val result = backend.render(RenderRequest(project, assets, req.shortSide.coerceIn(360, backend.maxExportShortSide), fps, videoBitrate = bitrate, output = output)) { p ->
                 // A cancelled job must not write progress over its cancelled state.
                 currentCoroutineContext().ensureActive()
                 val elapsed = (System.currentTimeMillis() - started) / 1000.0

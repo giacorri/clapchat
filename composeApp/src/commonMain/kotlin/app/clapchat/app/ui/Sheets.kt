@@ -322,9 +322,13 @@ private fun ExportSheet(app: AppModel, model: EditorModel, export: ExportUi) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             when (e) {
                 ExportUi.Idle -> {
+                    val state by model.state.collectAsState()
+                    val info by app.info.collectAsState()
+                    val project = state.project
+                    val offer4K = remember(model, project, info) { model.canExport4K(project, info) }
                     Text(stringResource(Res.string.export_body_server), style = Type.body.copy(color = Palette.textSecondary))
                     Spacer(Modifier.height(16.dp))
-                    ExportPresets(model)
+                    ExportPresets(model, project.format, offer4K)
                     PrimaryButton(stringResource(Res.string.export_start), model::startExport, Modifier.fillMaxWidth(), icon = Icons.Export)
                 }
                 is ExportUi.Waiting, is ExportUi.Server, is ExportUi.Downloading -> {

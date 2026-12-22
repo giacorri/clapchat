@@ -56,6 +56,7 @@ import app.clapchat.app.generated.Res
 import app.clapchat.app.generated.*
 import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.api.ToolRequest
+import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AudioFadeEffect
 import app.clapchat.shared.model.CaptionPreset
 import app.clapchat.shared.model.Clip
@@ -327,16 +328,23 @@ fun SlowMotionSheet(model: EditorModel, clip: Clip, onDone: () -> Unit) {
 
 /** The export's look: presets for where the video goes. */
 @Composable
-fun ExportPresets(model: EditorModel) {
+fun ExportPresets(model: EditorModel, format: AspectFormat, offer4K: Boolean) {
     var picked by remember { mutableStateOf(ExportPreset.entries.firstOrNull { it.request == model.exportRequest } ?: ExportPreset.Social) }
+    val selected = if (offer4K || picked != ExportPreset.FourK) picked else ExportPreset.Social
     ChipRow {
-        ExportPreset.entries.forEach { p ->
+        ExportPreset.entries.filter { offer4K || it != ExportPreset.FourK }.forEach { p ->
             val icon = when (p) {
-                ExportPreset.Social -> Icons.Vertical; ExportPreset.Smooth -> Icons.Smooth; ExportPreset.YouTube -> Icons.Widescreen
+                ExportPreset.Social -> Icons.Vertical; ExportPreset.Smooth -> Icons.Smooth
+                ExportPreset.YouTube, ExportPreset.FourK -> Icons.Widescreen
                 ExportPreset.Small -> Icons.Smaller; ExportPreset.Messaging -> Icons.PaperPlane
             }
-            Chip(p.label, picked == p, { picked = p; model.exportRequest = p.request }, icon = icon)
+            Chip(p.label, selected == p, { picked = p; model.exportRequest = p.request }, icon = icon)
         }
+    }
+    if (selected == ExportPreset.FourK) {
+        val (width, height) = format.size(selected.request.shortSide)
+        Spacer(Modifier.height(4.dp))
+        Text(stringResource(Res.string.export_dimensions, width, height), style = Type.caption)
     }
     Spacer(Modifier.height(12.dp))
 }

@@ -121,9 +121,9 @@ The Google Play listing could not be read, so nothing here rests on it.
 
 | Feature | Good mobile editor | Clapchat | Evidence | Test |
 |---|---|---|---|---|
-| Resolution | 720p, 1080p, 2K/4K where supported (Export; plan n/s) | **partial**: 720p/1080p; 4K missing (backend renders up to 1080p) | `shared/.../api/Api.kt:127-133`, `server/.../OpenChatCutBackend.kt:91,491` | `CC-EXPORT-01` |
+| Resolution | 720p, 1080p, 2K/4K where supported (Export; plan n/s) | **partial**: 720p, 1080p and 4K presets. The companion advertises the backend's maximum short side and applies that limit to export requests | `shared/.../api/Api.kt` (`ServerInfo`, `ExportPreset`), `SRV/Services.kt` (`ExportService`), `SRV/backend/OpenChatCutBackend.kt` (`export`) | `CC-EXPORT-01` |
 | Frame rate | Mobile page gives none; store says 60 fps (C) | **done** 30 or 60 fps | `Api.kt:129` (preset "1080p 60 fps") | `CC-EXPORT-02` |
-| 4K at 60 fps | Store: "up to 4K at 60 fps with no watermarks" (C); Pro help page lists it as Pro: **conflicting** | **missing** (4K) | as above | `CC-EXPORT-03` — to write with the feature: server: 2160p export when the backend allows it |
+| 4K at 60 fps | Store: "up to 4K at 60 fps with no watermarks" (C); Pro help page lists it as Pro: **conflicting** | **partial**: 4K H.264 at 30 fps and 45 Mbit/s. The sheet shows **4K** only if the companion supports it and at least half the main track has enough visible source detail after crop, zoom and fit. The selected preset shows the output dimensions for the project's format | `shared/.../model/ExportQuality.kt`, `UI/Sheets.kt`, `UI/ToolSheets.kt`, `SRV/backend/OpenChatCutBackend.kt`, `ExportQualityTest`, `ExportFlowTest`, `export_sheet_4k.png`, `EndToEndTest` (single-pixel stripes on both axes) | `CC-EXPORT-03` |
 | Watermark | Default end clip, removable; over-spec exports keep one (Export; Pro) | **done**: none ever | n/a | `CC-EXPORT-04` |
 | Save to gallery | Saved to gallery (B; n/s) | **done** with progress | `composeApp/src/androidMain/.../AndroidPlatform.kt:184-205` | `CC-EXPORT-05` |
 | Direct share to social apps | Share to TikTok, Instagram (B; n/s) | **partial**: "Open" the saved video, no share sheet | `UI/Sheets.kt:243-262` | `CC-EXPORT-06` |
@@ -162,7 +162,7 @@ Ranked by how often a daily short-video editor hits them. Size: S = days, M = 1-
 | 7 | **Keyframe usability**: markers on the timeline, edit/remove, easing choice, rotation — **done** | Keyframes work but are invisible after they are set | M | no |
 | 8 | **Stickers and effects** (shapes, emoji, a few video effects) | a good mobile editor's most visible creative layer; roadmap marks stickers as open | L | no for stickers, yes for rendered effects |
 | 9 | **Stabilisation, background removal / chroma key** — **done** except chroma key | The two AI-ish tools people reach for most after captions; ffmpeg `vidstab` covers the first, a segmentation model the second | M (stabilise), L (remove BG) | yes |
-| 10 | **Speed curves, 4K export and a share sheet** | Speed curves are free in a good mobile video editor and common in edits; 4K is blocked by OpenChatCut's 1080p cap; sharing now needs the gallery first | L | yes (curves, 4K); share sheet no, S |
+| 10 | **Speed curves and a share sheet** | Speed curves are free in a good mobile video editor and common in edits; sharing now needs the gallery first | L | yes (curves); share sheet no, S |
 
 Not ranked, already in place and ahead of good mobile editors: silence and filler cutting, subject-follow reframe, GPU smooth
 slow-motion, size-targeted export, MCP control by an outside agent.

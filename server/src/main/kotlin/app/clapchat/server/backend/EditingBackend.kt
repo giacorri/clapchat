@@ -2,6 +2,7 @@ package app.clapchat.server.backend
 
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.BackendStatus
+import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.model.Project
 import java.nio.file.Path
 
@@ -40,6 +41,7 @@ class BackendException(val code: String, message: String, cause: Throwable? = nu
  */
 interface EditingBackend {
     val kind: String
+    val maxExportShortSide: Int get() = ExportRequest.DEFAULT_SHORT_SIDE
 
     suspend fun status(): BackendStatus
 

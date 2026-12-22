@@ -15,6 +15,8 @@ data class SourceRange(val startUs: Long, val endUs: Long)
 
 /** Limits shared by the editor UI, the server and the MCP tools, so all three refuse the same things. */
 object Limits {
+    /** Short side of the largest export: 4K. */
+    const val MAX_EXPORT_SHORT_SIDE = 2160
     const val MIN_SPEED = 0.25
     const val MAX_SPEED = 4.0
     const val MAX_VOLUME = 2.0

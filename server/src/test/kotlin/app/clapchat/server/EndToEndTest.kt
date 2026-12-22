@@ -26,6 +26,7 @@ import app.clapchat.shared.model.FilterLook
 import app.clapchat.shared.model.TextItem
 import app.clapchat.shared.model.Transform
 import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
 import app.clapchat.shared.model.TimelineOps
@@ -44,6 +45,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.io.path.Path
 import kotlin.io.path.readBytes
 import kotlin.io.path.writeBytes
+import kotlin.math.abs
 import kotlin.test.Test
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import kotlin.test.assertEquals
@@ -242,6 +244,65 @@ class EndToEndTest {
         assertTrue("codec_type=audio" in info, info)
         val duration = Regex("duration=([0-9.]+)").find(info)!!.groupValues[1].toDouble()
         assertEquals(expectedUs / 1e6, duration, 0.1)
+    }
+
+    @Test fun CC_EXPORT_03_portrait4KPreservesSinglePixelDetail() = withBackend {
+        val format = AspectFormat.Portrait
+        val preset = ExportPreset.FourK.request
+        val (width, height) = format.size(preset.shortSide)
+        val source = work.resolve("single-pixel-stripes.mp4")
+        ffmpeg("-f", "lavfi", "-i", "nullsrc=size=${width}x$height:rate=30",
+            "-vf", "geq=lum='if(lt(Y,H/2),32+192*mod(X,2),32+192*mod(Y,2))':cb=128:cr=128,loop=loop=29:size=1:start=0",
+            "-frames:v", "30", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", source.toString())
+        val project = Project(id = "e2e4k${System.nanoTime()}", name = "4K detail", createdAt = 0, updatedAt = 0, format = format)
+        val saved = api.save(TimelineOps.addMedia(project, listOf(upload(source))))
+        val out = export(saved, "portrait-4k", preset)
+        val info = probe(out)
+        assertTrue("codec_name=h264|codec_type=video|width=2160|height=3840" in info, info)
+
+        for (verticalLines in listOf(true, false)) {
+            val original = stripeContrast(source, verticalLines)
+            val rendered = stripeContrast(out, verticalLines)
+            val axis = if (verticalLines) "vertical" else "horizontal"
+            assertTrue(original > 150, "$axis source contrast: $original")
+            assertTrue(rendered >= original * 0.65, "$axis single-pixel contrast: $rendered of $original")
+        }
+    }
+
+    /** Letters, a blurred background, a blur and a zoom keep their size and place: 4K is the same video with more pixels. */
+    @Test fun CC_EXPORT_03_a4KExportLooksLikeThe1080pOne() = withBackend {
+        val source = work.resolve("shapes.mp4")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=30:d=2", "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", source.toString())
+        var p = Project(id = "e2elook${System.nanoTime()}", name = "4K look", createdAt = 0, updatedAt = 0, format = AspectFormat.Portrait)
+        p = TimelineOps.addMedia(p, listOf(upload(source)))
+        p = p.copy(tracks = p.tracks.map { t -> t.copy(items = t.items.map { if (it is Clip) it.copy(blurFill = 50) else it }) })
+        p = TimelineOps.addText(p, "Same look", 0) { "t" }
+        p = TimelineOps.updateText(p, "t") { it.copy(durationUs = 2_000_000, style = it.style.copy(fontFamily = "Anton", size = 0.07, background = "#000000B3")) }
+        p = TimelineOps.addFx(p, VideoFx.Blur, 1_000_000, 1_000_000) { "fx" }
+        p = api.save(p)
+        val hd = export(p, "look-1080"); val uhd = export(p, "look-4k", ExportPreset.FourK.request)
+        for (at in listOf(0.5, 1.5)) {
+            val a = frame(hd, at, 540, 960); val b = frame(uhd, at, 540, 960)
+            val diffs = a.indices.map { abs((a[it].toInt() and 0xFF) - (b[it].toInt() and 0xFF)) }.sorted()
+            println("4K against 1080p at $at s: mean ${diffs.average()}, 99th percentile ${diffs[diffs.size * 99 / 100]}")
+            assertTrue(diffs.average() < 3.0, "at $at s the pictures differ by ${diffs.average()}")
+        }
+    }
+
+    /** A 1080p intermediate averages each pair of stripes, eliminating their alternating luma. */
+    private fun stripeContrast(file: Path, verticalLines: Boolean): Double {
+        val size = 128
+        val row = if (verticalLines) "ih/4" else "3*ih/4"
+        val p = ProcessBuilder("ffmpeg", "-v", "error", "-ss", "0.5", "-i", file.toString(), "-frames:v", "1",
+            "-vf", "crop=$size:$size:iw/2:$row", "-f", "rawvideo", "-pix_fmt", "gray", "-threads", "1", "-").start()
+        val pixels = p.inputStream.readBytes()
+        check(p.waitFor(30, TimeUnit.SECONDS) && p.exitValue() == 0 && pixels.size == size * size) { "Cannot read stripes from $file" }
+        val alternatingSum = pixels.indices.sumOf { i ->
+            val axis = if (verticalLines) i % size else i / size
+            val luma = pixels[i].toInt() and 0xFF
+            if (axis % 2 == 0) luma else -luma
+        }
+        return abs(alternatingSum) / (pixels.size / 2.0)
     }
 
     /** A 3:4 source in a 3:4 project fills the frame to its edges with nothing cut. */

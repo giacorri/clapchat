@@ -117,6 +117,7 @@
     <string name="export_title">Export</string>
     <string name="export_body">1080p MP4, rendered on your server and saved to your gallery.</string>
     <string name="export_start">Export video</string>
+    <string name="export_dimensions">%1$d × %2$d</string>
     <string name="export_downloading">Saving to your gallery</string>
     <string name="export_saved">Saved to your gallery</string>
     <string name="export_open">Open</string>

@@ -10,6 +10,7 @@ import app.clapchat.shared.api.AssetState
 import app.clapchat.shared.api.BackendStatus
 import app.clapchat.shared.api.CreateUpload
 import app.clapchat.shared.api.ErrorCodes
+import app.clapchat.shared.api.ExportRequest
 import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.AssetRef
@@ -38,6 +39,7 @@ import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -59,7 +61,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** A backend that writes a fixed file, to test the job flow without a real editor. */
-class FakeBackend(private val bytes: ByteArray) : EditingBackend {
+class FakeBackend(
+    private val bytes: ByteArray,
+    override val maxExportShortSide: Int = ExportRequest.DEFAULT_SHORT_SIDE,
+) : EditingBackend {
     var lastRequest: RenderRequest? = null
     override val kind = "fake"
     override suspend fun status() = BackendStatus(kind, true, "fake")
@@ -354,6 +359,24 @@ class ServerTest {
         val out = ByteArrayOutputStream()
         api.downloadExport(j.id, { b, n -> out.write(b, 0, n) })
         assertEquals(listOf<Byte>(1, 2, 3), out.toByteArray().toList())
+    }
+
+    @Test fun CC_EXPORT_01_CC_EXPORT_03_infoAndExportUseTheBackends4KLimit() {
+        val maximum = Limits.MAX_EXPORT_SHORT_SIDE
+        val backend = FakeBackend(byteArrayOf(1, 2, 3), maxExportShortSide = maximum)
+        withServer(backend) { api, dir ->
+            assertEquals(maximum, api.info().maxExportShortSide)
+            val project = exportable(api, dir)
+            var job = api.startExport(project.id, ExportRequest(shortSide = maximum + 100))
+            withTimeout(10_000) {
+                while (job.state != ExportState.Done && job.state != ExportState.Failed) {
+                    delay(100)
+                    job = api.export(job.id)
+                }
+            }
+            assertEquals(ExportState.Done, job.state, job.error?.message)
+            assertEquals(maximum, backend.lastRequest?.shortSide)
+        }
     }
 
     /** A saved project whose one clip is ready on the server, so it can be exported. */

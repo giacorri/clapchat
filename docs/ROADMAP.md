@@ -17,16 +17,13 @@ First version in 0.2; the 0.1 API and model are already shaped for it.
 Done: multiple text layers with outline, box and capitals · keyframes for position, zoom and opacity ·
 picture-in-picture overlays · crop, rotate, mirror, blurred background fill · freeze frame, reverse ·
 filters and basic colour (brightness, contrast, saturation, warmth) · picture and audio fades · export
-presets (social, smooth 60 fps, YouTube, small, size target) · several server addresses with automatic
+presets (social, smooth 60 fps, YouTube, small, size target, 4K at 30 fps for qualifying footage) · several server addresses with automatic
 switching · automatic captions with word timing (local Whisper) and styled presets · cut silences and
 filler words · audio noise reduction · smooth slow motion with generated frames (GPU) · subject-follow
 reframe from horizontal to vertical · several audio rows with music and sound effects from a built-in CC0
 library, voice-over, extract audio, waveforms on every lane and music that steps down under voice-overs ·
 stickers (own drawings, shapes, frames, labels, or a picture from the phone) with in and out motion · video
 effects whose preview matches the export.
-
-Still open from the 0.2 list: 4K export
-(OpenChatCut renders up to 1080p).
 
 ## 0.3 — what the server makes possible (beyond a phone editor)
 Mute background voices, keep ambient sound · beat detection and "cut to the beat" · HDR (HLG) to SDR

@@ -8,6 +8,7 @@ import app.clapchat.shared.api.ExportJob
 import app.clapchat.shared.api.ExportState
 import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.api.ExportRequest
+import app.clapchat.shared.api.ServerInfo
 import app.clapchat.shared.api.ToolJob
 import app.clapchat.shared.api.ToolRequest
 import app.clapchat.shared.api.ToolState
@@ -17,6 +18,7 @@ import app.clapchat.shared.model.AnimatedProperty
 import app.clapchat.shared.model.PictureFix
 import app.clapchat.shared.model.PictureFixes
 import app.clapchat.shared.model.Easing
+import app.clapchat.shared.model.ExportQuality
 import app.clapchat.shared.model.ToolKind
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.AudioRole
@@ -614,9 +616,15 @@ class EditorModel(
     /** The preset the next export uses; Social unless the user picks another. */
     var exportRequest: ExportRequest = ExportPreset.Social.request
 
+    fun canExport4K(project: Project, info: ServerInfo?): Boolean =
+        info != null && info.backend.ready && info.maxExportShortSide >= ExportPreset.FourK.request.shortSide &&
+            ExportQuality.supports4K(project)
+
     fun startExport() {
         val c = app.client() ?: return
         if (_export.value is ExportUi.Server || _export.value is ExportUi.Downloading || _export.value is ExportUi.Waiting) return
+        val request = exportRequest.takeUnless { it == ExportPreset.FourK.request && !canExport4K(project, app.info.value) }
+            ?: ExportPreset.Social.request
         exportJob = scope.launch {
             try {
                 if (TimelineOps.clips(project).isEmpty()) { _export.value = ExportUi.Failed("Add a clip before exporting."); return@launch }
@@ -628,7 +636,7 @@ class EditorModel(
                     if (pendingUploads > 0) { _export.value = ExportUi.Waiting("Uploading $pendingUploads clip(s)"); delay(1000); continue }
                     break
                 }
-                var job = startWhenReady(c)
+                var job = startWhenReady(c, request)
                 serverExportId = job.id
                 _export.value = ExportUi.Server(job)
                 while (job.state != ExportState.Done && job.state != ExportState.Failed) {
@@ -649,10 +657,10 @@ class EditorModel(
         }
     }
 
-    private suspend fun startWhenReady(c: app.clapchat.shared.api.ClapchatClient): ExportJob {
+    private suspend fun startWhenReady(c: app.clapchat.shared.api.ClapchatClient, request: ExportRequest): ExportJob {
         while (true) {
             try {
-                return c.startExport(project.id, exportRequest)
+                return c.startExport(project.id, request)
             } catch (e: ApiException) {
                 if (e.error.code != ErrorCodes.ASSETS_NOT_READY) throw e
                 _export.value = ExportUi.Waiting("The server is preparing your clips")

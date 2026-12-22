@@ -184,6 +184,7 @@ class AppModel(
         _forgotten.value = settings.value.takeIf { it.paired }
         platform.saveSettings(ServerSettings())
         _projects.value = null
+        _info.value = null
     }
 
     fun undoUnpair() {

@@ -6,6 +6,7 @@ import app.clapchat.server.backend.RenderAsset
 import app.clapchat.server.backend.RenderRequest
 import app.clapchat.shared.api.Asset
 import app.clapchat.shared.api.AssetState
+import app.clapchat.shared.api.ExportPreset
 import app.clapchat.shared.model.AspectFormat
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.MediaKind
@@ -43,6 +44,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.double
 import kotlin.math.roundToInt
@@ -99,6 +102,22 @@ class OpenChatCutBackendTest {
 
     private fun request(p: Project, vararg media: RenderAsset) =
         RenderRequest(p, media.associateBy { it.asset.id }, 1080, 30, output = dir.resolve("out-${System.nanoTime()}.mp4"))
+
+    @Test fun CC_EXPORT_03_the4KPresetSends4K30FpsAnd45MbpsToOpenChatCut() = runBlocking {
+        val a = phoneClip("four-k-request")
+        val preset = ExportPreset.FourK.request
+        val render = request(project(a), a).copy(
+            shortSide = preset.shortSide, fps = requireNotNull(preset.fps), videoBitrate = preset.videoBitrate,
+        )
+        backend.render(render) { }
+        val sent = fake.exportStarts.single()
+        // Its tool refuses "4k": the timeline is made that size and rendered as it is.
+        assertEquals(null, sent["resolution"])
+        assertEquals(listOf(2160 to 3840), fake.canvases)
+        assertEquals("h264", sent["codec"]?.jsonPrimitive?.content)
+        assertEquals(30, sent["fps"]?.jsonPrimitive?.intOrNull)
+        assertEquals(45_000_000L, sent["videoBitrate"]?.jsonPrimitive?.longOrNull)
+    }
 
     @Test fun CC_EXPORT_04_theRenderHoldsOnlyTheUsersOwnItemsNoWatermark() = runBlocking {
         val a = phoneClip("w1"); val b = phoneClip("w2")
@@ -293,7 +312,9 @@ class FakeOpenChatCut(private val mediaDir: Path) {
     var endlessRender = false
     val cancelledRenders = java.util.Collections.synchronizedList(mutableListOf<String>())
     val adds = mutableListOf<JsonObject>()
+    val exportStarts = mutableListOf<JsonObject>()
     val ratios = mutableListOf<String>()
+    val canvases = mutableListOf<Pair<Int, Int>>()
     val updates = mutableListOf<JsonObject>()
     var imports = 0; private set
     var discards = 0; private set
@@ -367,6 +388,7 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             }
             "clear_timeline" -> buildJsonObject { put("ok", true) }
             "set_aspect_ratio" -> { ratios += a["ratio"]!!.jsonPrimitive.content; buildJsonObject { put("ok", true) } }
+            "manage_timelines" -> { canvases += a["width"]!!.jsonPrimitive.int to a["height"]!!.jsonPrimitive.int; buildJsonObject { put("ok", true) } }
             "edit_track" -> buildJsonObject {
                 if (a["action"]?.jsonPrimitive?.content == "create") {
                     val type = Json.parseToJsonElement(a["json"]!!.jsonPrimitive.content).jsonObject["trackType"]!!.jsonPrimitive.content
@@ -378,11 +400,15 @@ class FakeOpenChatCut(private val mediaDir: Path) {
             }
             "edit_item" -> editItem(a)
             "read_timeline" -> buildJsonObject { put("items", JsonArray(emptyList())) }
-            "export_video" -> if (endlessRender) buildJsonObject {
+            "export_video" -> {
+                a["resolution"]?.jsonPrimitive?.content?.let { if (it !in listOf("480p", "720p", "1080p")) return failed("/resolution must be equal to one of the allowed values") }
+                if ("renderId" !in a) exportStarts += a
+                if (endlessRender) buildJsonObject {
                     put("renderId", "r1"); put("status", "running"); put("progress", 30); put("processedFrames", 9); put("totalFrames", 30)
                 }
                 else if (staleRender) buildJsonObject { put("outcome", "stale"); put("message", "Offline Agent run is owned by another active process.") }
                 else buildJsonObject { put("renderId", "r1"); put("status", "completed"); put("path", "/renders/out.mp4") }
+            }
             else -> failed("unknown tool $name")
         }
     }

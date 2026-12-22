@@ -61,6 +61,12 @@ object Fixtures {
         return TimelineOps.addMedia(Project(id = "p1", name = "Holiday", createdAt = 0, updatedAt = 0, revision = 1), refs, id = { "id${++n}" })
     }
 
+    fun three4KClips(): Project {
+        val project = threeClips()
+        val (width, height) = project.format.size(app.clapchat.shared.api.ExportPreset.FourK.request.shortSide)
+        return project.copy(assets = project.assets.map { it.copy(width = width, height = height) })
+    }
+
     fun media(name: String, kind: MediaKind = MediaKind.Video, seconds: Long = 3) =
         LocalMedia("file:///sdcard/$name", name, if (kind == MediaKind.Audio) "audio/mp4" else "video/mp4", 100_000, kind,
             if (kind == MediaKind.Image) 0 else seconds * SECOND, if (kind == MediaKind.Audio) 0 else 1080, if (kind == MediaKind.Audio) 0 else 1920, kind != MediaKind.Image)

@@ -3,6 +3,7 @@ package app.clapchat.shared.api
 import app.clapchat.shared.model.AssetRef
 import app.clapchat.shared.model.CaptionPreset
 import app.clapchat.shared.model.Keyframe
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.SourceRange
 import app.clapchat.shared.model.ToolKind
@@ -89,6 +90,8 @@ data class ServerInfo(
     val tools: List<ToolKind> = emptyList(),
     /** True when Stabilize can also hold a picked subject still ([app.clapchat.shared.model.StabilizeLevel.Subject]). */
     val holdsSubject: Boolean = false,
+    /** Largest output short side this server supports, in pixels. Older servers export up to 1080p. */
+    val maxExportShortSide: Int = ExportRequest.DEFAULT_SHORT_SIDE,
 )
 
 @Serializable
@@ -185,18 +188,23 @@ data class UploadStatus(
 @Serializable
 data class ExportRequest(
     /** Short side in pixels: 1080 gives 1080x1920 for 9:16. */
-    val shortSide: Int = 1080,
+    val shortSide: Int = DEFAULT_SHORT_SIDE,
     val fps: Int? = null,
     /** Video bitrate in bits per second; null lets the backend choose. */
     val videoBitrate: Long? = null,
     /** Aim for a file about this big; it sets the bitrate from the length. */
     val targetSizeBytes: Long? = null,
-)
+) {
+    companion object {
+        const val DEFAULT_SHORT_SIDE = 1080
+    }
+}
 
-/** One-tap export settings. The backend renders at most 1080p; [ExportRequest] holds the details. */
+/** One-tap export settings. [ExportRequest] holds the details. */
 @Serializable
 enum class ExportPreset(val label: String, val request: ExportRequest) {
     @SerialName("social") Social("Reels, Shorts, TikTok", ExportRequest(1080, 30, 12_000_000)),
+    @SerialName("4k") FourK("4K", ExportRequest(Limits.MAX_EXPORT_SHORT_SIDE, 30, 45_000_000)),
     @SerialName("smooth") Smooth("1080p 60 fps", ExportRequest(1080, 60, 20_000_000)),
     @SerialName("youtube") YouTube("YouTube 1080p", ExportRequest(1080, 30, 16_000_000)),
     @SerialName("small") Small("Small 720p", ExportRequest(720, 30, 4_000_000)),
