@@ -462,6 +462,18 @@ class OpenChatCutBackendTest {
         assertEquals(2.0, end, 1e-9)
     }
 
+    @Test fun aProjectOfManyMediaExportsASecondTimeWithoutImportingThemAgain() = runBlocking {
+        val first = phoneClip("m0")
+        val media = listOf(first) + (1 until 60).map { i ->
+            val f = Files.copy(first.original, dir.resolve("m$i.mp4"))
+            first.copy(asset = first.asset.copy(id = "m$i", name = "VID_m$i.mp4"), original = f)
+        }
+        val request = request(project(*media.toTypedArray()), *media.toTypedArray())
+        backend.render(request) {}
+        backend.render(request) {}
+        assertEquals(1, fake.imports)
+    }
+
     @Test fun mediaDiscardedWithAFailedExportAreImportedAgain() = runBlocking {
         val clip = phoneClip("a2")
         val p = project(clip)
@@ -611,14 +623,16 @@ class FakeOpenChatCut(private val mediaDir: Path) {
                     val file = mediaDir.resolve(path.substringAfterLast('/'))
                     val name = file.fileName.toString()
                     if ((committed + drafted).any { it.name == name }) return@mapNotNull null
-                    PoolAsset("pool-${name.hashCode()}-$imports", name, frames(file)).also { drafted += it }
+                    PoolAsset(java.util.UUID.nameUUIDFromBytes("$name $imports".toByteArray()).toString(), name, frames(file)).also { drafted += it }
                 }
                 buildJsonObject { put("imported", buildJsonArray { imported.forEach { add(buildJsonObject { put("id", it.id); put("name", it.name) }) } }) }
             }
-            "read_project" -> buildJsonObject {
+            // An answer over 16,000 characters is withheld, as in [editItem]; a medium takes some 330.
+            "read_project" -> if ((committed + drafted).count { it.id.startsWith(a["assetId"]?.jsonPrimitive?.content.orEmpty()) } * 330 > 16_000) buildJsonObject { put("artifactId", "artifact-1") } else buildJsonObject {
                 put("timelines", buildJsonArray { add(buildJsonObject { put("fps", 30); put("active", true) }) })
                 put("mediaPool", buildJsonObject {
-                    put("assets", buildJsonArray { (committed + drafted).forEach { add(buildJsonObject { put("id", it.id); put("name", it.name); put("durationInFrames", it.frames); put("offline", false) }) } })
+                    put("assetCount", (committed + drafted).size)
+                    put("assets", buildJsonArray { (committed + drafted).filter { it.id.startsWith(a["assetId"]?.jsonPrimitive?.content.orEmpty()) }.forEach { add(buildJsonObject { put("id", it.id); put("name", it.name); put("durationInFrames", it.frames); put("offline", false) }) } })
                 })
             }
             "clear_timeline" -> { timelineSteps += "clear"; buildJsonObject { put("ok", true) } }

@@ -224,8 +224,21 @@ class OpenChatCutBackend(
     private data class Pool(val names: Map<String, String>, val frames: Map<String, Int>, val fps: Int?)
 
     private suspend fun readPool(client: McpClient, args: (JsonObjectBuilder.() -> Unit) -> JsonObject): Pool {
-        val r = client.call("read_project", args { put("view", "assets") })
-        val assets = r["mediaPool"]?.jsonObject?.get("assets")?.jsonArray?.map { it.jsonObject }.orEmpty()
+        // An answer over 16,000 characters is withheld, and a pool grows with every export: read it by the start of its ids then.
+        suspend fun read(ids: String): List<JsonObject> {
+            val r = client.call("read_project", args { put("view", "assets"); if (ids.isNotEmpty()) put("assetId", ids) })
+            return when {
+                r["mediaPool"] != null -> listOf(r)
+                ids.length < 3 -> "0123456789abcdef".flatMap { read(ids + it) }
+                else -> throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut did not list its media: ${r.toString().take(200)}")
+            }
+        }
+        val parts = read("")
+        val r = parts.first()
+        val listed = parts.flatMap { p -> p["mediaPool"]?.jsonObject?.get("assets")?.jsonArray?.map { it.jsonObject }.orEmpty() }
+        val count = r["mediaPool"]?.jsonObject?.get("assetCount")?.jsonPrimitive?.intOrNull
+        if (count != null && count != listed.size) throw BackendException(ErrorCodes.BACKEND_FAILED, "OpenChatCut listed ${listed.size} of its $count media.")
+        val assets = listed
             .filter { it["offline"]?.jsonPrimitive?.contentOrNull != "true" }
         val fps = r["timelines"]?.jsonArray?.map { it.jsonObject }?.let { t -> t.firstOrNull { it["active"]?.jsonPrimitive?.contentOrNull == "true" } ?: t.firstOrNull() }
             ?.get("fps")?.jsonPrimitive?.intOrNull
@@ -637,7 +650,12 @@ class OpenChatCutBackend(
         expected: List<Triple<String, Int, Int>>,
         warnings: MutableList<String>,
     ) {
-        val items = client.call("read_timeline", args { })["items"]?.jsonArray?.associateBy { it.jsonObject["id"].str() } ?: return
+        val items = (client.call("read_timeline", args { })["items"]?.jsonArray
+            // Withheld when long, like every answer over 16,000 characters.
+            ?: expected.chunked(10).flatMap { some ->
+                client.call("read_project", args { put("view", "timeline"); put("itemId", some.joinToString(",") { it.first }) })["timeline"]?.jsonObject?.get("items")?.jsonArray.orEmpty()
+            }).associateBy { it.jsonObject["id"].str() }
+        if (expected.any { it.first !in items }) log.warn("The layout was checked for {} of {} clips", expected.count { it.first in items }, expected.size)
         for ((id, from, frames) in expected) {
             val item = items[id]?.jsonObject ?: continue
             val start = item["startFrame"]?.jsonPrimitive?.intOrNull ?: continue
