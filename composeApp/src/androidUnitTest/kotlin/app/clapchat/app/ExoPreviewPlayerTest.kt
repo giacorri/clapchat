@@ -9,6 +9,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.test.core.app.ApplicationProvider
 import app.clapchat.shared.model.AudioItem
@@ -66,9 +67,9 @@ class ExoPreviewPlayerTest {
         player.release()
     }
 
-    private inline fun TestScope.withPlayer(video: FakeExoPlayer = this@ExoPreviewPlayerTest.video, test: (ExoPreviewPlayer) -> Unit) {
+    private inline fun TestScope.withPlayer(video: FakeExoPlayer = this@ExoPreviewPlayerTest.video, pictures: PreviewPictures = PreviewPictures(), test: (ExoPreviewPlayer) -> Unit) {
         val player = ExoPreviewPlayer(ApplicationProvider.getApplicationContext(), video.player, music.player,
-            StandardTestDispatcher(testScheduler))
+            StandardTestDispatcher(testScheduler), pictures)
         try {
             test(player)
         } finally {
@@ -190,8 +191,13 @@ class ExoPreviewPlayerTest {
         }
     }
 
-    @Test fun CC_EDIT_05_aCurvedClipSeeksAndReadsItsPositionThroughTheCurveAndChangesSpeedAsItPlays() = runTest {
-        val p = TimelineOps.setSpeedCurve(project, "a", app.clapchat.shared.model.SpeedCurve(listOf(
+    @Test fun CC_EDIT_05_aCurvedClipSeeksAndReadsItsPositionThroughTheCurveAndChangesSpeedAsItPlays() = runTest { curvedClip(muted = true) }
+
+    /** With sound, each sample carries its own speed (PreviewSpeeds): the player's must not fight it. */
+    @Test fun CC_EDIT_05_theSpeedOfACurvedClipWithSoundIsLeftToItsSound() = runTest { curvedClip(muted = false) }
+
+    private fun TestScope.curvedClip(muted: Boolean) {
+        val p = TimelineOps.setSpeedCurve(TimelineOps.updateClip(project, "a") { it.copy(muted = muted) }, "a", app.clapchat.shared.model.SpeedCurve(listOf(
             app.clapchat.shared.model.SpeedPoint(0, 1.0), app.clapchat.shared.model.SpeedPoint(1_000_000, 4.0), app.clapchat.shared.model.SpeedPoint(2_000_000, 0.5))))
         val c = TimelineOps.clips(p).first()
         withPlayer { player ->
@@ -205,7 +211,7 @@ class ExoPreviewPlayerTest {
             video.changeState(Player.STATE_READY)
             video.positionMs = 1_990
             advanceTimeBy(100); runCurrent()
-            assertEquals(0.5, video.parameters.speed.toDouble(), 0.03)
+            assertEquals(if (muted) 0.5 else 4.0, video.parameters.speed.toDouble(), if (muted) 0.03 else 0.2)
             assertEquals(c.localAt(1_990_000).toDouble(), player.positionUs.value.toDouble(), 2_000.0)
             // The next clip starts where the curve ends.
             player.seekTo(c.durationUs + 500_000)
@@ -371,6 +377,80 @@ class ExoPreviewPlayerTest {
 
     private data class Prepare(val index: Int, val positionMs: Long, val playWhenReady: Boolean)
 
+    @Test fun CC_GEST_07_aFastDragAimsAtKeyframesAndTheFingerStopsOnTheExactPicture() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            player.setScrubbing(true)
+            assertTrue(video.scrubbing)
+            player.seekTo(33_000)
+            assertEquals(SeekParameters.EXACT, video.aim)
+            player.seekTo(700_000)
+            assertEquals(SeekParameters.CLOSEST_SYNC, video.aim)
+            val before = video.seeks.size
+            player.setScrubbing(false)
+            assertFalse(video.scrubbing)
+            assertEquals(SeekParameters.EXACT, video.aim)
+            assertEquals(listOf(0 to 700L), video.seeks.drop(before))
+            // Outside a drag every jump, however long, lands on its own picture.
+            player.seekTo(2_600_000)
+            assertEquals(SeekParameters.EXACT, video.aim)
+            player.setScrubbing(true)
+            player.play()
+            assertFalse(video.scrubbing)
+        }
+    }
+
+    @Test fun CC_GEST_07_aLatePictureIsStoodInForByTheTimelinesOwn() = runTest {
+        val pictures = PreviewPictures()
+        withPlayer(pictures = pictures) { player ->
+            val asked = ArrayList<Pair<String, Long>>()
+            val still = Still(androidx.compose.ui.graphics.ImageBitmap(10, 10), androidx.compose.ui.unit.IntRect(0, 0, 1, 10))
+            player.stills = { id, at -> asked += id to at; still }
+            player.setTimeline(project, ::source)
+            player.seekTo(100_000)
+            player.setScrubbing(true)
+            player.seekTo(200_000)
+            assertEquals(null, pictures.still)
+            android.os.SystemClock.sleep(250)
+            player.seekTo(3_000_000)
+            assertEquals(listOf("second" to 2_000_000L), asked)
+            assertEquals(still, pictures.still)
+            assertEquals(PreviewPicture("b", "second"), pictures.onScreen)
+            // The view redraws with nothing new, then the video's own picture comes up.
+            pictures.show(null, videoArrived = true)
+            assertEquals(still, pictures.still)
+            pictures.sending(PreviewPicture("b", "second"))
+            pictures.show(null, videoArrived = true)
+            assertEquals(null, pictures.still)
+            // A finger that rested moves on: nothing has been late since.
+            android.os.SystemClock.sleep(250)
+            player.seekTo(3_100_000)
+            assertEquals(null, pictures.still)
+            pictures.sending(PreviewPicture("b", "second"))
+            pictures.show(null, videoArrived = true)
+            // Pulling on at the start asks at most twice, roughly and exactly: a jump to where the player is brings no picture.
+            player.seekTo(0)
+            val jumps = video.seeks.size
+            pictures.sending(PreviewPicture("a", "first"))
+            pictures.show(null, videoArrived = true)
+            repeat(3) { android.os.SystemClock.sleep(150); player.seekTo(0) }
+            assertTrue(video.seeks.size <= jumps + 1)
+            player.seekTo(300_000)
+            assertEquals(null, pictures.still)
+        }
+    }
+
+    @Test fun CC_EDIT_05_aNewSpeedShowsThePictureUnderThePausedPlayhead() = runTest {
+        withPlayer { player ->
+            player.setTimeline(project, ::source)
+            player.seekTo(400_000)
+            val c = TimelineOps.clips(project).first()
+            player.setTimeline(TimelineOps.setSpeed(project, c.id, 2.0), ::source)
+            assertEquals(0 to 800L, video.seeks.last())
+            assertEquals(400_000L, player.positionUs.value)
+        }
+    }
+
     private class FakeExoPlayer {
         private var listener: Player.Listener? = null
         private var state = Player.STATE_IDLE
@@ -385,6 +465,8 @@ class ExoPreviewPlayerTest {
         var volume = 1f
         val prepares = mutableListOf<Prepare>()
         var stops = 0
+        var scrubbing = false
+        var aim: SeekParameters = SeekParameters.EXACT
         private var items = 0
         var sources: List<androidx.media3.exoplayer.source.MediaSource> = emptyList()
         var playlists = 0
@@ -406,6 +488,9 @@ class ExoPreviewPlayerTest {
                 }
                 "setMediaSource" -> items = 1
                 "clearMediaItems" -> items = 0
+                "isScrubbingModeEnabled" -> scrubbing
+                "setScrubbingModeEnabled" -> scrubbing = args[0] as Boolean
+                "setSeekParameters" -> aim = args[0] as SeekParameters
                 "setPlayWhenReady" -> Unit.also { setPlayWhenReady(args[0] as Boolean) }
                 "seekTo" -> {
                     if (args.size == 1) positionMs = args[0] as Long

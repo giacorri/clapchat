@@ -66,7 +66,11 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    - To merge, the server keeps the last `Limits.KEPT_REVISIONS` replaced revisions of each project in
      `<data>/revisions/<project>/<revision>.json.gz`. A base older than those, or a write the merge would lose
      something of, gets a 409 that says so and changes nothing: read the project again and redo the edit.
-5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. A clip
+5. **Preview**: Media3 plays the proxies as a playlist with clipping per clip, speed and volume applied. The proxies a
+   project uses are brought to the phone when it opens (`ProxyCache`, up to 1 GB, not on a metered connection), under an
+   address that names their version (`Asset.proxyVersion`): scrubbing asks for pictures of other clips many times a
+   second, far more than a network answers. Until a proxy is there, the timeline's own small pictures stand in while
+   scrubbing (`PreviewPlayer.stills`). A clip
    starting on a proxy key frame plays straight on from the one before; a cut between key frames makes Media3 restart
    the decoders (a muted clip carries no sound track, so only the picture waits). A decoder that has not shown its
    first picture is replaced rather than flushed (`PreviewRenderers.kt`: Qualcomm's Codec2 decoder loses the

@@ -172,6 +172,61 @@ class PreviewTransitionsTest {
         assertTrue(failed.isEmpty(), "$failed")
     }
 
+    /** Stopping anywhere in a slow stretch shows its picture, and play goes on from there. */
+    @Test fun CC_EDIT_05_aJumpIntoTheSlowPartOfACurveShowsItsPictureAndPlays() {
+        val clip = Clip("c", "a0", 0, 2_100_000, speedCurve = SpeedPreset.Bullet.curve(0, 2_100_000))
+        val project = Project(id = "curve", name = "Curve", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, listOf(clip))))
+        val shown = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var player: ExoPreviewPlayer
+        onMain {
+            preview?.release()
+            video = newVideoPlayer()
+            video.setVideoFrameMetadataListener { _, _, _, _ -> shown.incrementAndGet() }
+            player = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main, speeds = speeds)
+            preview = player
+            player.setTimeline(project) { MediaSource(clipFile(0), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
+        }
+        Thread.sleep(1_000)
+        val slow = (0..<clip.durationUs step 10_000).filter { clip.speedAt(it) < 0.5 }
+        val spots = (1..12).map { slow[slow.size * it / 14] + 3_700 }
+        val blank = spots.filter { at ->
+            val before = shown.get()
+            onMain { player.seekTo(at) }
+            Thread.sleep(500)
+            shown.get() == before
+        }
+        assertTrue(blank.isEmpty(), "no picture at $blank")
+        val from = spots[2]
+        onMain { player.seekTo(from); player.play() }
+        Thread.sleep(1_000)
+        assertTrue(player.positionUs.value > from + 400_000, "play stands at ${player.positionUs.value} from $from")
+    }
+
+    /** Play goes on from anywhere on a curve, also from just before the clip ends and the next one has another speed. */
+    @Test fun CC_EDIT_05_playStartsFromEveryPlaceOnACurve() {
+        val clips = listOf(Clip("c", "a0", 0, 2_100_000, speedCurve = SpeedPreset.Bullet.curve(0, 2_100_000)), Clip("d", "a1", 0, 2_100_000))
+        val project = Project(id = "curve", name = "Curve", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, clips)))
+        lateinit var player: ExoPreviewPlayer
+        onMain {
+            preview?.release()
+            video = newVideoPlayer()
+            player = ExoPreviewPlayer(context, video, ExoPlayer.Builder(context).build(), Dispatchers.Main, speeds = speeds)
+            preview = player
+            player.setTimeline(project) { MediaSource(clipFile(it.last().digitToInt()), keyframeEveryUs = Limits.PROXY_KEYFRAME_US) }
+        }
+        Thread.sleep(1_000)
+        val still = (0..<clips[0].durationUs step clips[0].durationUs / 40).filter { from ->
+            onMain { player.seekTo(from) }
+            Thread.sleep(300)
+            onMain { player.play() }
+            Thread.sleep(700)
+            val reached = player.positionUs.value
+            onMain { player.pause() }
+            reached < from + 200_000
+        }
+        assertTrue(still.isEmpty(), "play stands still from $still of ${clips[0].durationUs}")
+    }
+
     @Test fun CC_GEST_07_aJumpBeforeTheFirstPictureStartsANewDecoderAndLandsOnTheRightFrame() {
         val shown = ArrayList<Long>()
         onMain {

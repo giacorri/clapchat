@@ -1,5 +1,8 @@
 package app.clapchat.app.ui
 
+import app.clapchat.app.Still
+import app.clapchat.shared.model.AssetRef
+import app.clapchat.shared.model.Limits
 import app.clapchat.shared.model.VideoFx
 import app.clapchat.shared.model.VideoFxLook
 
@@ -63,6 +66,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,7 +99,18 @@ class ClipImages {
     val thumbnails = mutableStateMapOf<String, ImageBitmap>()
     /** Each file's sound level, [app.clapchat.shared.api.Waveform.PER_SECOND] bytes a second, by asset id. */
     val waveforms = mutableStateMapOf<String, ByteArray>()
+
+    /** The picture of [asset] nearest to [sourceUs] among those the timeline already shows. */
+    fun still(asset: AssetRef, sourceUs: Long): Still? {
+        val strip = filmstrips[asset.id].takeIf { asset.kind == MediaKind.Video && asset.durationUs > 0 }
+            ?: return thumbnails[asset.id]?.let { Still(it, IntRect(0, 0, it.width, it.height)) }
+        val w = strip.width / Limits.FILMSTRIP_FRAMES
+        return Still(strip, IntRect(IntOffset(stripFrame(asset, sourceUs) * w, 0), IntSize(w, strip.height)))
+    }
 }
+
+private fun stripFrame(asset: AssetRef, sourceUs: Long) =
+    (sourceUs * Limits.FILMSTRIP_FRAMES / asset.durationUs).toInt().coerceIn(0, Limits.FILMSTRIP_FRAMES - 1)
 
 /** A voice-over take being recorded: where it started and its levels so far, one per 1/[app.clapchat.shared.api.Waveform.PER_SECOND] s. */
 class LiveTake(val startUs: Long, val levels: List<Float>)
@@ -460,6 +475,7 @@ fun Timeline(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         replay?.skip()
+                        val moving = fling.isRunning
                         scope.launch { fling.stop() }
                         val width = size.width.toFloat()
                         val hit = hitTest(down.position, width)
@@ -503,7 +519,11 @@ fun Timeline(
                                 } ?: continue
                             } else awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.size >= 2 && mode in listOf(0, 1)) { mode = 4; lastSpan = abs(pressed[0].position.x - pressed[1].position.x) }
+                            if (pressed.size >= 2 && mode in listOf(0, 1)) {
+                                if (mode == 1) actions.scrubEnd()
+                                mode = 4
+                                lastSpan = abs(pressed[0].position.x - pressed[1].position.x)
+                            }
                             if (mode == 4) {
                                 if (pressed.size < 2) break
                                 val span = abs(pressed[0].position.x - pressed[1].position.x)
@@ -515,7 +535,8 @@ fun Timeline(
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 when (mode) {
-                                    0 -> when (hit) {
+                                    // A touch on a gliding timeline only stops it.
+                                    0 -> if (moving) Unit else when (hit) {
                                         is Hit.ClipBody -> actions.select(if (selected == hit.clip.id) null else hit.clip.id)
                                         is Hit.TransitionDot -> actions.transitionTap(hit.clip.id)
                                         is Hit.Diamond -> actions.keyframeTap(hit.us)
@@ -528,16 +549,27 @@ fun Timeline(
                                         // The lift counts as a sample: a finger held still before lifting must not fling.
                                         tracker.addPosition(change.uptimeMillis, change.position)
                                         val v = tracker.calculateVelocity().x
-                                        actions.scrubEnd()
                                         if (abs(v) > 50f) scope.launch {
-                                            fling.snapTo(0f)
-                                            val base = playhead
-                                            fling.animateDecay(-v, flingDecay) {
-                                                scrubTo(base + (value / pxPerUs).toLong())
+                                            try {
+                                                fling.snapTo(0f)
+                                                val base = playhead
+                                                val end = TimelineOps.totalDurationUs(state)
+                                                fling.animateDecay(-v, flingDecay) {
+                                                    val at = base + (value / pxPerUs).toLong()
+                                                    scrubTo(at)
+                                                    // Nothing left to glide over: the picture must not wait for the rest of the curve.
+                                                    if (at <= 0 || at >= end) scope.launch { fling.stop() }
+                                                }
+                                            } finally {
+                                                // Also when a finger stops it: the next touch starts its own scrub.
+                                                actions.scrubEnd()
                                             }
                                             actions.gestureEnd()
-                                        } else snapToEdge(state, playhead, pxPerUs, snapPx)?.let { e ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); actions.scrub(e)
+                                        } else {
+                                            actions.scrubEnd()
+                                            snapToEdge(state, playhead, pxPerUs, snapPx)?.let { e ->
+                                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick); actions.scrub(e)
+                                            }
                                         }
                                     }
                                     2 -> actions.gestureEnd()
@@ -828,15 +860,13 @@ private fun DrawScope.drawClip(
         val thumb = images.thumbnails[c.assetId]
         val h = r.height
         if (strip != null && asset?.kind == MediaKind.Video && asset.durationUs > 0) {
-            val frames = 10
-            val fw = strip.width / frames
+            val fw = strip.width / Limits.FILMSTRIP_FRAMES
             val tileW = h * fw / strip.height
             var x = r.left
             val clipW = r.width
             while (x < r.right) {
                 val srcUs = if (c.speedCurve == null) c.sourceInUs + ((x - r.left) / clipW * c.sourceDurationUs).toLong() else c.sourceAt(((x - r.left) / clipW * c.durationUs).toLong())
-                val idx = (srcUs * frames / asset.durationUs).toInt().coerceIn(0, frames - 1)
-                drawImage(strip, IntOffset(idx * fw, 0), IntSize(fw, strip.height), IntOffset(x.toInt(), r.top.toInt()), IntSize(tileW.toInt() + 1, h.toInt()))
+                drawImage(strip, IntOffset(stripFrame(asset, srcUs) * fw, 0), IntSize(fw, strip.height), IntOffset(x.toInt(), r.top.toInt()), IntSize(tileW.toInt() + 1, h.toInt()))
                 x += tileW
             }
         } else if (thumb != null) {

@@ -45,6 +45,9 @@ data class UploadRecord(val id: String, val assetId: String, val name: String, v
  */
 @Serializable
 data class AssetRecord(val asset: Asset, val ext: String, val origin: AssetOrigin? = null, val proxyVersion: Int = 0) {
+    /** What the app gets. */
+    fun served() = asset.copy(proxyVersion = proxyVersion)
+
     /** What a project keeps of this asset. */
     fun ref() = AssetRef(asset.id, asset.name, asset.kind, asset.durationUs, asset.width, asset.height, asset.hasAudio, origin)
 }

@@ -154,6 +154,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
     val serverWaves = remember { mutableSetOf<String>() }
     val voice = remember(model) { VoiceOverSession(app, model, player, uiScope) { id, levels -> images.waveforms[id] = levels } }
     DisposableEffect(voice) { onDispose { voice.close() } }
+    LaunchedEffect(player) { player.stills = { id, at -> TimelineOps.asset(model.project, id)?.let { images.still(it, at) } } }
     val total = TimelineOps.totalDurationUs(p)
 
     // An agent's edits replay on the timeline over the new state (docs/AGENT-VISUALS.md); the preview and the
@@ -286,9 +287,14 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
 
     val actions = remember(model) {
         object : TimelineActions {
-            override fun scrub(us: Long) { playhead = us; player.seekTo(us) }
-            override fun scrubStart() { scrubbing = true; player.pause() }
-            override fun scrubEnd() { scrubbing = false }
+            override fun scrub(us: Long) {
+                // Play pressed while the timeline still glides: the glide has no more say.
+                if (player.isPlaying.value) return
+                playhead = us
+                player.seekTo(us)
+            }
+            override fun scrubStart() { scrubbing = true; player.pause(); player.setScrubbing(true) }
+            override fun scrubEnd() { scrubbing = false; player.setScrubbing(false) }
             override fun select(id: String?) = model.select(id)
             override fun trim(clipId: String, sourceInUs: Long, sourceOutUs: Long) = model.edit("trim:$clipId") { TimelineOps.trimClip(it, clipId, sourceInUs, sourceOutUs) }
             override fun moveText(textId: String, startUs: Long, durationUs: Long) = model.edit("text-time:$textId") { pr -> TimelineOps.updateText(pr, textId) { it.copy(startUs = startUs, durationUs = durationUs) } }
@@ -380,7 +386,7 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             ReplayTimecode(replay, playhead, if (replay.running) shownTotal else total, Modifier.align(Alignment.CenterStart))
             // The diamond stays within reach while a picture or a text is selected on the timeline (its panel has its own).
             if (keyframes != null && !sheet.isPanel() && !replay.running) KeyframeControls(keyframes, model, seek, Modifier.align(Alignment.CenterEnd))
-            PressScale({ if (playing) player.pause() else { if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->
+            PressScale({ if (playing) player.pause() else { scrubbing = false; if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->
                 Box(m.size(48.dp).clip(CircleShape).background(Palette.surfaceRaised), contentAlignment = Alignment.Center) {
                     AnimatedContent(playing, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "play") { pl ->
                         Icon(if (pl) Icons.Pause else Icons.Play, stringResource(if (pl) Res.string.pause else Res.string.play), tint = Palette.text, modifier = Modifier.size(22.dp))

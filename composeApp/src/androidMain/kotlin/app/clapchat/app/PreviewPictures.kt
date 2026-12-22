@@ -6,6 +6,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
 import android.widget.FrameLayout
@@ -36,11 +37,43 @@ internal class PreviewPictures {
 
     /** The last photo sent and its clip: the view is known to hold it once it has this very bitmap. */
     @Volatile var image: Pair<Bitmap, PreviewPicture?>? = null
+        set(value) {
+            field = value
+            sent++
+        }
+
+    /** Drawn over the video while [onScreen]'s own picture is late; snapshot state, main thread. */
+    var still by mutableStateOf<Still?>(null)
+        private set
+    /** Since when a picture has been waited for, on [SystemClock.uptimeMillis]'s clock; null when the last jump has its own. */
+    private var askedAtMs: Long? = null
+
+    /** Pictures sent so far, and those there were at the last look: a view also redraws for other reasons. */
+    @Volatile private var sent = 0
+    private var seen = 0
 
     private val main = Handler(Looper.getMainLooper())
 
+    val waiting get() = askedAtMs != null
+
+    /** The player was sent somewhere new; for how long, in ms, no jump has been answered. */
+    fun asked(): Long {
+        val now = SystemClock.uptimeMillis()
+        return now - (askedAtMs ?: now.also { askedAtMs = it })
+    }
+
+    /** A new scrub starts: what was asked before it does not count. */
+    fun askAnew() { askedAtMs = null }
+
+    /** Shows [still] of [picture] until the player's own next picture. */
+    fun standIn(still: Still, picture: PreviewPicture) {
+        this.still = still
+        onScreen = picture
+    }
+
     /** On the playback thread, just before a video picture goes to the surface. */
     fun sending(picture: PreviewPicture?) {
+        sent++
         if (picture == video) return
         // A surface draws its newest picture. Sent while the last one still waits to be drawn, this one would take its
         // place in a frame already laid out for the other clip.
@@ -59,6 +92,11 @@ internal class PreviewPictures {
     /** On the main thread: the view shows [photo], or the video when null; [videoArrived] when a new picture is on the surface. */
     fun show(photo: Bitmap?, videoArrived: Boolean) {
         if (videoArrived) onSurface = video
+        if (sent != seen) {
+            seen = sent
+            askedAtMs = null
+            still = null
+        } else if (still != null) return
         val shown = if (photo != null) image?.takeIf { it.first === photo }?.second else onSurface
         if (shown == null || shown == onScreen) return
         onScreen = shown

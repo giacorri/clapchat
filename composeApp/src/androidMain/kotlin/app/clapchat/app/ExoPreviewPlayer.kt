@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -39,6 +41,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.FilteringMediaSource
 import androidx.media3.ui.PlayerView
@@ -50,6 +53,7 @@ import app.clapchat.app.generated.preview_stopped
 import app.clapchat.app.ui.Motion
 import app.clapchat.app.ui.Palette
 import app.clapchat.app.ui.Type
+import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.AudioItem
 import app.clapchat.shared.model.Clip
 import app.clapchat.shared.model.Project
@@ -69,6 +73,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Preview with Media3: the clips become a playlist with clipping (no encoding on the phone). Speed and
@@ -86,6 +91,8 @@ class ExoPreviewPlayer internal constructor(
     private val pictures: PreviewPictures = PreviewPictures(),
     /** What the renderers play at which speed. */
     private val speeds: PreviewSpeeds = PreviewSpeeds(),
+    /** Where the server's files are kept on the phone; null plays them straight from the network. */
+    private val proxies: ProxyCache? = null,
     private val newSoundPlayer: () -> ExoPlayer = { ExoPlayer.Builder(context, PreviewRenderersFactory(context, speeds = speeds)).build() },
 ) : PreviewPlayer {
     constructor(context: Context) : this(context, PreviewPictures(), PreviewSpeeds())
@@ -97,6 +104,7 @@ class ExoPreviewPlayer internal constructor(
         Dispatchers.Main,
         pictures,
         speeds,
+        ProxyCache.of(context),
     )
 
     override val picture: PreviewPicture? get() = pictures.onScreen
@@ -110,9 +118,19 @@ class ExoPreviewPlayer internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val headers = HashMap<String, String>()
 
-    private fun sourceFactory() = DefaultMediaSourceFactory(
-        DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(HashMap(headers))),
-    )
+    private fun http() = DefaultHttpDataSource.Factory().setDefaultRequestProperties(HashMap(headers))
+    private fun sourceFactory() = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, proxies?.over(http()) ?: http()))
+
+    private var fetching: Job? = null
+    private var remote: List<Pair<String, Long>> = emptyList()
+
+    /** Brings the clips' files to the phone, the nearest to the playhead first, so scrubbing never waits for the network. */
+    private fun fetchProxies() {
+        fetching?.cancel()
+        val at = _position.value
+        fetching = proxies?.takeIf { remote.isNotEmpty() && !inBackground }
+            ?.fetch(scope, remote.sortedBy { (_, start) -> kotlin.math.abs(start - at) }.map { it.first }, http())
+    }
 
     private val _position = MutableStateFlow(0L)
     override val positionUs: StateFlow<Long> = _position
@@ -260,17 +278,24 @@ class ExoPreviewPlayer internal constructor(
             retry?.cancel()
             retry = null
             signature = sig
+            scrubbedTo = null
             entries = resolved.map { it.first to it.second }
             val factory = sourceFactory()
             video.setMediaSources(resolved.map { (c, _, s) -> clipSource(factory, c, s!!) })
             if (entries.isEmpty()) resetRetry()
             seekTo(keep)
             if (!inBackground) video.prepare()
+            remote = resolved.filter { it.third!!.uri.startsWith("http") }.map { it.third!!.uri to it.second }
+            fetchProxies()
         } else {
             // Same clips: refresh starts (speed changes them) and the per-clip parameters.
+            val timing = { entries.map { (c, start) -> listOf(start, c.speed, c.speedCurve) } }
+            val before = timing()
             entries = resolved.map { it.first to it.second }
             applyClipParams()
-            if (entries.isNotEmpty()) pendingSeekUs?.let(::seekTo)
+            // Paused, the playhead stays at its time, which may now be another moment of the file.
+            val moved = !video.playWhenReady && timing() != before
+            if (entries.isNotEmpty()) (pendingSeekUs ?: _position.value.takeIf { moved })?.let(::seekTo)
         }
 
         val m = TimelineOps.music(project)
@@ -443,6 +468,7 @@ class ExoPreviewPlayer internal constructor(
 
     override fun play() {
         if (entries.isEmpty() || inBackground) return
+        setScrubbing(false)
         video.playWhenReady = true
         _stopped.value = false
         if (video.playbackState == Player.STATE_IDLE && !_reconnecting.value) video.prepare()
@@ -467,6 +493,7 @@ class ExoPreviewPlayer internal constructor(
         pause()
         resetRetry()
         inBackground = true
+        fetching?.cancel()
         // stop() releases the codecs and keeps the playlist and position; prepare() picks up from there.
         video.stop()
         music.stop()
@@ -477,6 +504,7 @@ class ExoPreviewPlayer internal constructor(
         if (!inBackground) return
         inBackground = false
         playOnRecreate = false
+        fetchProxies()
         if (entries.isNotEmpty()) {
             seekTo(pendingSeekUs ?: _position.value)
             video.prepare()
@@ -516,6 +544,7 @@ class ExoPreviewPlayer internal constructor(
     }
 
     override fun seekTo(timelineUs: Long) {
+        aim(_position.value, timelineUs)
         _position.value = timelineUs
         val target = timelineClips.firstOrNull { (clip, start) -> timelineUs < start + clip.durationUs }
             ?: timelineClips.lastOrNull()
@@ -526,12 +555,53 @@ class ExoPreviewPlayer internal constructor(
         }
         pendingSeekUs = null
         val (c, start) = entries[idx]
-        val offsetMs = (c.sourceAt((timelineUs - start).coerceAtLeast(0)) - c.sourceInUs) / 1000
-        video.seekTo(idx, offsetMs.coerceAtMost(c.sourceDurationUs / 1000))
+        val sourceUs = c.sourceAt((timelineUs - start).coerceAtLeast(0))
+        val offsetMs = ((sourceUs - c.sourceInUs) / 1000).coerceAtMost(c.sourceDurationUs / 1000)
+        // A finger pulling past the end, or resting: the player would answer such a jump with no picture.
+        val spot = Triple(idx, offsetMs, roughSeek)
+        if (video.isScrubbingModeEnabled && spot == scrubbedTo) return
+        // The exact jump after a rough one to the same instant may find its picture already up, and bring none.
+        val samePlace = scrubbedTo?.let { it.first == idx && it.second == offsetMs } == true
+        scrubbedTo = spot
+        if (!samePlace || pictures.waiting) standIn(c, sourceUs)
+        video.seekTo(idx, offsetMs)
         applyClipParams()
         syncMusic(video.isPlaying)
         syncSounds(video.isPlaying, reseek = true)
         applyLevels()
+    }
+
+    override fun setScrubbing(on: Boolean) {
+        if (video.isScrubbingModeEnabled == on) return
+        video.setScrubbingModeEnabled(on)
+        scrubbedTo = null
+        pictures.askAnew()
+        if (!on && roughSeek) seekTo(_position.value)
+    }
+
+    override var stills: ((assetId: String, sourceUs: Long) -> Still?)? = null
+    /** Where the last jump of this scrub went. */
+    private var scrubbedTo: Triple<Int, Long, Boolean>? = null
+
+    /** The finger is at [sourceUs] of [clip] and no picture has come for a while (its file is still on the way): a small one takes over. */
+    private fun standIn(clip: Clip, sourceUs: Long) {
+        if (!video.isScrubbingModeEnabled || pictures.asked() < LATE_MS) return
+        // A photo on screen is already whole wherever the finger is on it.
+        if (pictures.onScreen?.clipId == clip.id && project?.let { TimelineOps.asset(it, clip.assetId) }?.kind == MediaKind.Image) return
+        stills?.invoke(clip.assetId, sourceUs)?.let { pictures.standIn(it, PreviewPicture(clip.id, clip.assetId)) }
+    }
+
+    /** The last seek landed on the keyframe nearest to it, not on its own picture. */
+    private var roughSeek = false
+
+    /**
+     * Under a finger that covers a keyframe's step at every event, the keyframe itself is as close as the eye can tell and
+     * comes without decoding the pictures before it; anything slower, and where the finger stops, gets the exact one.
+     */
+    private fun aim(fromUs: Long, toUs: Long) {
+        val rough = video.isScrubbingModeEnabled && kotlin.math.abs(toUs - fromUs) > ROUGH_STEP_US
+        if (rough != roughSeek) video.setSeekParameters(if (rough) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT)
+        roughSeek = rough
     }
 
     private fun syncMusic(play: Boolean) {
@@ -574,6 +644,11 @@ class ExoPreviewPlayer internal constructor(
                 modifier = Modifier.matchParentSize().graphicsLayer { renderEffect = effect },
                 onRelease = { (it.getChildAt(0) as PlayerView).player = null },
             )
+            pictures.still?.let { s ->
+                Canvas(Modifier.matchParentSize().graphicsLayer { renderEffect = effect }) {
+                    drawImage(s.image, s.src.topLeft, s.src.size, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+                }
+            }
             val notice = when {
                 reconnecting -> Res.string.preview_reconnecting
                 stopped -> Res.string.preview_stopped
@@ -609,5 +684,9 @@ class ExoPreviewPlayer internal constructor(
         /** A change of speed smaller than this waits for the next ones. */
         private const val SPEED_STEP = 0.04f
         private const val SPEED_AHEAD_US = 16_000L
+        /** Longer than any wait for a picture that is on the phone (`PreviewScrubTest`). */
+        private const val LATE_MS = 200L
+        /** Half the proxies' keyframe step. */
+        private const val ROUGH_STEP_US = app.clapchat.shared.model.Limits.PROXY_KEYFRAME_US / 2
     }
 }

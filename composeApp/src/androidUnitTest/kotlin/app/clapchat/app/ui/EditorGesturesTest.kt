@@ -315,6 +315,37 @@ class EditorGesturesTest {
         rule.onNodeWithText("0:01.8 / 0:12.0").assertIsDisplayed()
     }
 
+    /** A quick flick to the left that lifts while still moving; the clock is the test's own. */
+    private fun flick() {
+        robot.timeline().performTouchInput {
+            down(Offset(300f, robot.mainLaneY))
+            repeat(5) { moveBy(Offset(-40f, 0f), delayMillis = 10) }
+            up()
+        }
+    }
+
+    @Test fun CC_GEST_07_aFlickGlidesWithThePictureLiveAndATouchOnlyStopsIt() {
+        robot.open(Fixtures.threeClips())
+        val player = platform.players.single()
+        rule.mainClock.autoAdvance = false
+        flick()
+        rule.mainClock.advanceTimeBy(64)
+        val early = player.seeks.last()
+        assertTrue(player.scrubbing, "the picture follows the glide")
+        rule.mainClock.advanceTimeBy(64)
+        val later = player.seeks.last()
+        assertTrue(later > early, "$early $later")
+        // A tap on the moving timeline stops it there and selects nothing.
+        robot.timeline().performTouchInput { down(Offset(300f, robot.mainLaneY)); up() }
+        rule.mainClock.advanceTimeBy(200)
+        val stopped = player.seeks.last()
+        rule.mainClock.advanceTimeBy(1_000)
+        assertEquals(stopped, player.seeks.last())
+        assertTrue(!player.scrubbing, "standing still it plays as usual again")
+        rule.mainClock.autoAdvance = true
+        rule.onNodeWithText("Split").assertDoesNotExist()
+    }
+
     @Test fun CC_GEST_08_crossingAClipEdgeTicksAndTheTrimEdgeSnapsToThePlayhead() {
         robot.open(Fixtures.threeClips())
         robot.scrubBy(-324f, from = 350f) // 4.5 s, across the cut at 4 s

@@ -158,7 +158,7 @@ class Media(private val config: Config) {
             .trim().lineSequence().firstOrNull()?.trim()?.toIntOrNull() ?: 0
     }
 
-    suspend fun makeFilmstrip(source: Path, probe: Probe, target: Path, frames: Int = FILMSTRIP_FRAMES, height: Int = 120) = withContext(Dispatchers.IO) {
+    suspend fun makeFilmstrip(source: Path, probe: Probe, target: Path, frames: Int = Limits.FILMSTRIP_FRAMES, height: Int = 120) = withContext(Dispatchers.IO) {
         if (probe.kind != MediaKind.Video || probe.durationUs <= 0) return@withContext
         val fps = frames / (probe.durationUs / 1e6)
         run(listOf(config.ffmpeg, "-y", "-v", "error", "-i", source.toString(), "-vf",
@@ -201,7 +201,6 @@ class Media(private val config: Config) {
     }
 
     companion object {
-        const val FILMSTRIP_FRAMES = 10
         /** How [makeProxy] encodes video; 1 is the first without B-frames, 0 whatever came before. */
         const val PROXY_VERSION = 1
         /** Previews of a picture with transparency are PNG, kept beside the JPEG names the others use. */

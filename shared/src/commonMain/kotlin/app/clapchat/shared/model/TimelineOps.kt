@@ -32,6 +32,8 @@ object Limits {
      * one plays on from the clip before without the preview restarting its decoders.
      */
     const val PROXY_KEYFRAME_US = 500_000L
+    /** Pictures side by side in a video's filmstrip, evenly spread over its length. */
+    const val FILMSTRIP_FRAMES = 10
     /** Frame rate of the server's video proxies. */
     const val PROXY_FPS = 30
     /** Length a still image gets when added. */

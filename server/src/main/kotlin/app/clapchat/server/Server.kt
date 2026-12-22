@@ -194,7 +194,7 @@ fun Application.clapchat(s: Services) {
                 call.response.header(ApiPaths.UPLOAD_OFFSET, status.offset.toString())
                 call.respond(status)
             }
-            get("${ApiPaths.ASSETS}/{id}") { call.respond(s.store.asset(call.id())?.asset ?: throw notFound("Asset")) }
+            get("${ApiPaths.ASSETS}/{id}") { call.respond(s.store.asset(call.id())?.served() ?: throw notFound("Asset")) }
             get("${ApiPaths.ASSETS}/{id}/proxy") {
                 val dir = s.store.assetCache(call.id())
                 val file = listOf("proxy.mp4", "proxy.jpg", Media.ALPHA_PROXY, "proxy.m4a").map { dir.resolve(it) }.firstOrNull { it.exists() } ?: throw notFound("Proxy")

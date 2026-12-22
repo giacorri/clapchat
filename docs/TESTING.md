@@ -68,6 +68,9 @@ frame; `-e keepProject true` leaves its project in the app to look at.
 and a light leak, exports and copies the video to `stickers-effects.mp4`, to check frame by frame against the preview.
 `PreviewShapeTest` plays clips and photos of four shapes, each with a white square in the middle, and jumps between them,
 reading the window back every few milliseconds: the square must stay a square in every look. It needs no server.
+`PreviewScrubTest` drags across 24 clips at 1, 5 and 20 seconds of video a second and back, and counts the pictures that
+reach the surface: at least 20 a second and never a wait over 0.2 s. It needs no server; `-e scrubBase http://<host>:<port>/`
+reads the clips over the network (any file server with ranges, holding the test's `transition-*.mp4`), the case that matters.
 `VideoFxPreviewTest` runs the preview's effect shaders on the phone's GPU (Android 13+) and writes preview frames of
 the export's test project to `fx-preview/`, to compare with the export's own frames.
 

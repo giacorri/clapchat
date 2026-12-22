@@ -318,7 +318,7 @@ class AppModel(
     /** An asset the server just made (a library sound), known at once without another round trip. */
     fun knowAsset(a: Asset) { _assets.value = _assets.value + (a.id to a) }
 
-    fun proxyUrl(assetId: String): String? = client()?.url(ApiPaths.assetProxy(assetId))
+    fun proxyUrl(assetId: String): String? = client()?.url(ApiPaths.assetProxy(assetId))?.let { "$it?v=${_assets.value[assetId]?.proxyVersion ?: 0}" }
     fun authHeaders(): Map<String, String> = client()?.authorizationHeader?.let { mapOf(it) } ?: emptyMap()
 }
 

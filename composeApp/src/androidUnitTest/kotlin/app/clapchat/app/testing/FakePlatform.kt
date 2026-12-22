@@ -112,6 +112,9 @@ class FakePlayer : PreviewPlayer {
     override fun play() { isPlaying.value = true }
     override fun pause() { isPlaying.value = false }
     override fun seekTo(timelineUs: Long) { seeks += timelineUs; positionUs.value = timelineUs }
+    var scrubbing = false
+        private set
+    override fun setScrubbing(on: Boolean) { scrubbing = on }
     override fun release() = Unit
 
     @Composable

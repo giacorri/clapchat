@@ -3,6 +3,7 @@ package app.clapchat.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -14,6 +15,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackProvider
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.image.ImageDecoder
 import androidx.media3.exoplayer.image.ImageRenderer
@@ -33,6 +36,22 @@ internal class PreviewRenderersFactory(
     private val pictures: PreviewPictures = PreviewPictures(),
     private val speeds: PreviewSpeeds = PreviewSpeeds(),
 ) : DefaultRenderersFactory(context) {
+    /**
+     * Android starts a track once its buffer, a third of a second, is full. Near the end of a fast clip less sound than that
+     * is left, and the next clip's comes only when the picture has read this one to its end, which it does as it plays:
+     * with the default the preview would stand still for good.
+     */
+    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioOutputPlaybackParams: Boolean): AudioSink =
+        DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
+            .setAudioTrackProvider { config, attributes, session, trackContext ->
+                DefaultAudioTrackProvider().getAudioTrack(config, attributes, session, trackContext).also {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it.setStartThresholdInFrames((it.sampleRate * SOUND_START_S).toInt())
+                }
+            }
+            .build()
+
     override fun buildAudioRenderers(
         context: Context,
         extensionRendererMode: Int,
@@ -72,6 +91,10 @@ internal class PreviewRenderersFactory(
 
     override fun buildImageRenderers(context: Context, out: ArrayList<Renderer>) {
         out += PhotoRenderer(getImageDecoderFactory(context), pictures)
+    }
+
+    private companion object {
+        const val SOUND_START_S = 0.02
     }
 }
 
@@ -210,6 +233,8 @@ internal class FreshDecoderVideoRenderer(
     private val speeds: PreviewSpeeds = PreviewSpeeds(),
 ) : MediaCodecVideoRenderer(builder) {
     private var decoderHasOutput = false
+    /** A picture has come since the last jump. */
+    @Volatile private var shownSinceReset = false
     private val streams = StreamClips()
 
     /** How many times a decoder was replaced rather than flushed. */
@@ -231,13 +256,14 @@ internal class FreshDecoderVideoRenderer(
         super.onOutputFormatChanged(format, mediaFormat)
     }
 
-    override fun onPositionReset(positionUs: Long, joining: Boolean) {
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
         // With no decoder left, the reset below flushes nothing and the next render() makes a new one.
         if (codec != null && !decoderHasOutput) {
             releaseCodec()
             replacedBeforeFirstPicture++
         }
-        super.onPositionReset(positionUs, joining)
+        shownSinceReset = false
+        super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
     }
 
     override fun onStreamChanged(formats: Array<Format>, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId) {
@@ -253,7 +279,7 @@ internal class FreshDecoderVideoRenderer(
     /**
      * Media3 hands a picture to the screen up to 50 ms ahead, timed at the speed of the moment. Where a curve brakes from
      * 4x to a quarter, those 50 ms become most of a second and the picture shows far too soon: it waits here until it is
-     * that close along the curve.
+     * that close along the curve. The first picture after a jump never waits: the player does not move on before it is up.
      */
     override fun processOutputBuffer(
         positionUs: Long, elapsedRealtimeUs: Long, codec: MediaCodecAdapter?, buffer: ByteBuffer?, bufferIndex: Int, bufferFlags: Int,
@@ -261,7 +287,7 @@ internal class FreshDecoderVideoRenderer(
     ): Boolean {
         val r = streams[outputStreamOffsetUs]?.let { speeds.byId[it.clipId] }
         val at = positionUs - outputStreamOffsetUs
-        if (r?.speedCurve != null && !isDecodeOnlyBuffer && at >= r.sourceInUs &&
+        if (shownSinceReset && r?.speedCurve != null && !isDecodeOnlyBuffer && at >= r.sourceInUs &&
             r.localAt(bufferPresentationTimeUs - outputStreamOffsetUs) - r.localAt(at) > PICTURE_AHEAD_US) return false
         return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount, bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format)
     }
@@ -273,5 +299,6 @@ internal class FreshDecoderVideoRenderer(
     override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
         pictures.sending(streams[outputStreamOffsetUs])
         super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
+        shownSinceReset = true
     }
 }

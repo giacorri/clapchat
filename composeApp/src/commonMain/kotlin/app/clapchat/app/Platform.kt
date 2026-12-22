@@ -3,6 +3,7 @@ package app.clapchat.app
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntRect
 import app.clapchat.shared.api.ClapchatClient
 import app.clapchat.shared.model.MediaKind
 import app.clapchat.shared.model.Project
@@ -153,6 +154,17 @@ interface PreviewPlayer {
     fun seekTo(timelineUs: Long)
     fun release()
 
+    /**
+     * On while the timeline moves under a finger or glides after it: every [seekTo] then waits for the picture of the one
+     * before, and only the newest is kept, so the picture follows instead of standing still until the end.
+     */
+    fun setScrubbing(on: Boolean) {}
+
+    /** Where to get a small picture of a file at a source time, to show while the timeline moves faster than its video arrives. */
+    var stills: ((assetId: String, sourceUs: Long) -> Still?)?
+        get() = null
+        set(_) {}
+
     /** The level of everything the project plays, 0..1: lowered or silenced while a voice-over is recorded. */
     fun setProjectLevel(level: Float) {}
 
@@ -167,6 +179,9 @@ interface PreviewPlayer {
     @Composable
     fun Surface(modifier: Modifier, colorMatrix: FloatArray? = null)
 }
+
+/** The part [src] of [image], standing in for a picture the player is still waiting for. */
+class Still(val image: ImageBitmap, val src: IntRect)
 
 /** A clip's picture on the preview surface; [assetId] is the file it was drawn from, which an edit may have replaced since. */
 data class PreviewPicture(val clipId: String, val assetId: String)

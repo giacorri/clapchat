@@ -130,6 +130,8 @@ data class Asset(
     val height: Int = 0,
     val hasAudio: Boolean = false,
     val error: String? = null,
+    /** Goes up when the server makes the preview file again: the address the app keeps it under changes with it. */
+    val proxyVersion: Int = 0,
 )
 
 /** A piece of the built-in library: free to use (CC0), with where it came from. */
