@@ -112,6 +112,13 @@ class EditorFeaturesTest {
         assertEquals(playhead, clips()[0].durationUs)
     }
 
+    @Test fun CC_EDIT_15_theClipUnderThePlayheadIsNamedByItsPlaceInTheSequence(): Unit = with(editor()) {
+        rule.onNodeWithText("Clip 1").assertExists()
+        repeat(3) { scrubBy(-1.5f * pxPerSecond, y = 5f) } // each clip is 4 s long
+        rule.onNodeWithText("Clip 2").assertExists()
+        rule.onNodeWithText("Clip 1").assertDoesNotExist()
+    }
+
     @Test fun CC_EDIT_04_speedPanelSetsTheClipSpeed() = with(editor()) {
         selectFirst()
         tool("Speed")

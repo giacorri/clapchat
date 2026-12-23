@@ -510,6 +510,11 @@ class ServerTest {
         assertEquals(2, TimelineOps.clips(after).size)
         assertEquals(2, after.revision) // the app sees a new revision and reloads
 
+        val read = rpc("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read_timeline","arguments":{"projectId":"p1"}}}""")
+        val text = read["result"]!!.jsonObject["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content
+        val numbers = Json.parseToJsonElement(text).jsonObject["clips"]!!.jsonArray.map { it.jsonObject["number"]!!.jsonPrimitive.content }
+        assertEquals(listOf("1", "2"), numbers) // the numbers the app shows on the clips
+
         val bad = rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"split_at","arguments":{"projectId":"nope","seconds":1}}}""")
         assertEquals("true", bad["result"]!!.jsonObject["isError"]!!.jsonPrimitive.content)
     }

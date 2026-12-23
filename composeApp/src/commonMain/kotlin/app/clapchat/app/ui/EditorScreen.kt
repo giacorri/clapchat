@@ -412,7 +412,12 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
             LaunchedEffect(n) { kotlinx.coroutines.delay(5000); model.clearNotice() }
         }
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            ReplayTimecode(replay, playhead, if (replay.running) shownTotal else total, Modifier.align(Alignment.CenterStart))
+            Column(Modifier.align(Alignment.CenterStart)) {
+                ReplayTimecode(replay, playhead, if (replay.running) shownTotal else total, Modifier)
+                // Clips too short to carry their number on the timeline are still named here, under the playhead.
+                val number = if (replay.running) 0 else TimelineOps.clipNumberAt(p, playhead)
+                if (number > 0) Text(stringResource(Res.string.clip_number, number), style = Type.caption)
+            }
             // The diamond stays within reach while a picture or a text is selected on the timeline (its panel has its own).
             if (keyframes != null && !sheet.isPanel() && !replay.running) KeyframeControls(keyframes, model, seek, Modifier.align(Alignment.CenterEnd))
             PressScale({ if (playing) player.pause() else { scrubbing = false; if (playhead >= total) player.seekTo(0); player.play() } }, Modifier.align(Alignment.Center)) { m ->

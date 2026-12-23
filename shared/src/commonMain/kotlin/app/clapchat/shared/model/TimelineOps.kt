@@ -101,6 +101,9 @@ object TimelineOps {
         return all.lastOrNull()?.let { it to it.durationUs }
     }
 
+    /** The place in the sequence, from 1, of the clip under a time: the number people call it by. 0 when there are no clips. */
+    fun clipNumberAt(p: Project, timeUs: Long): Int = clipAt(p, timeUs)?.first?.let { clips(p).indexOf(it) + 1 } ?: 0
+
     /** Clip edges in timeline time, for snapping. */
     fun edgesUs(p: Project): List<Long> {
         var t = 0L

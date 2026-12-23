@@ -680,7 +680,7 @@ fun Timeline(
                     if (x1 > -40 && x0 < w + 40) {
                         val heard = !c.muted && TimelineOps.asset(project, c.assetId)?.hasAudio == true
                         val wave = if (heard) waves.of("clip:${c.id}", c, images.waveforms[c.assetId], pxPerUs, CLIP_WAVE_DP.dp.toPx(), this, inset = 2f) else null
-                        drawClip(c, Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), radius, images, project, uploads[c.assetId], assetStates[c.assetId], c.id == selectedId, measurer, wave)
+                        drawClip(c, Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), radius, images, project, uploads[c.assetId], assetStates[c.assetId], c.id == selectedId, measurer, wave, number = (i + 1).takeIf { c.id != selectedId })
                         if (working?.itemId == c.id) drawWorking(Rect(x0 + 1, mainTop, x1 - 1, mainTop + laneMain), working.progress, radius)
                     }
                     t += c.durationUs
@@ -700,7 +700,7 @@ fun Timeline(
                 clips.firstOrNull { it.id == selectedId }?.let { c ->
                     val s = TimelineOps.clipStartUs(project, c.id) ?: 0
                     drawHandles(xOf(s, w), xOf(s + c.durationUs, w), mainTop, laneMain, handleW, radius)
-                    drawDurationTag(xOf(s, w) + handleW, mainTop, c.durationUs, c.speed, measurer)
+                    drawDurationTag(xOf(s, w) + handleW, mainTop, clips.indexOf(c) + 1, c.durationUs, c.speed, measurer)
                 }
                 // Transition marks last, so no clip covers half of one.
                 t = 0L
@@ -725,17 +725,17 @@ fun Timeline(
             } else {
                 // Reorder: squares in their animated slots; the one being dragged follows the finger.
                 val baseX = r.startX - r.fromIndex * (square + gap)
-                clips.forEach { c ->
-                    if (c.id == r.clipId) return@forEach
+                clips.forEachIndexed { i, c ->
+                    if (c.id == r.clipId) return@forEachIndexed
                     val slot = slotX[c.id]?.value ?: 0f
                     val x = baseX + slot * (square + gap)
-                    drawClip(c, Rect(x, mainTop + (laneMain - square) / 2, x + square, mainTop + (laneMain + square) / 2), radius, images, project, null, null, false, measurer)
+                    drawClip(c, Rect(x, mainTop + (laneMain - square) / 2, x + square, mainTop + (laneMain + square) / 2), radius, images, project, null, null, false, measurer, number = i + 1)
                 }
                 clips.firstOrNull { it.id == r.clipId }?.let { c ->
                     val x = r.fingerX - square / 2
                     withTransform({ scale(1.08f, 1.08f, Offset(x + square / 2, mainTop + laneMain / 2)) }) {
                         drawRoundRect(Color.Black.copy(alpha = 0.4f), Offset(x + 3, mainTop + (laneMain - square) / 2 + 6), Size(square, square), CornerRadius(radius))
-                        drawClip(c, Rect(x, mainTop + (laneMain - square) / 2, x + square, mainTop + (laneMain + square) / 2), radius, images, project, null, null, true, measurer)
+                        drawClip(c, Rect(x, mainTop + (laneMain - square) / 2, x + square, mainTop + (laneMain + square) / 2), radius, images, project, null, null, true, measurer, number = r.fromIndex + 1)
                     }
                 }
             }
@@ -855,6 +855,8 @@ private fun DrawScope.drawClip(
     upload: UploadProgress?, assetState: AssetState?, selected: Boolean, measurer: androidx.compose.ui.text.TextMeasurer,
     /** The clip's sound as bars, [CLIP_WAVE_DP] tall, drawn along its bottom; null when it has none or is muted. */
     wave: WaveBars? = null,
+    /** Its place in the sequence, from 1, so a clip can be named in words; null draws none. */
+    number: Int? = null,
 ) {
     val asset = TimelineOps.asset(project, c.assetId)
     val path = Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(r, CornerRadius(radius))) }
@@ -902,6 +904,7 @@ private fun DrawScope.drawClip(
             }
             if (r.width > 30.dp.toPx()) drawLabel(measurer, label, Offset(r.left + 6.dp.toPx(), r.top + 4.dp.toPx()), TextStyle(fontSize = 11.sp, color = Color.White, fontFeatureSettings = "tnum"))
         }
+        else if (number != null) drawClipNumber(r, number, measurer)
         val curve = c.speedCurve
         if (curve != null && r.width > 40.dp.toPx()) {
             // The curve itself, small, where one speed would say its number.
@@ -941,8 +944,19 @@ private fun DrawScope.drawSmallHandle(x: Float, top: Float, h: Float, hw: Float)
     drawRoundRect(Color.White, Offset(x - hw * 0.8f, top), Size(hw * 0.8f, h), CornerRadius(4.dp.toPx()))
 }
 
-private fun DrawScope.drawDurationTag(x: Float, top: Float, us: Long, speed: Double, measurer: androidx.compose.ui.text.TextMeasurer) {
-    val text = formatTime(us) + if (speed != 1.0) " · ${formatSpeed(speed)}" else ""
+/** Left out on a clip too narrow to hold it: a cut-off number would name another clip. */
+private fun DrawScope.drawClipNumber(r: Rect, number: Int, measurer: androidx.compose.ui.text.TextMeasurer) {
+    val layout = measurer.measure("$number", TextStyle(fontSize = 10.sp, color = Color.White, fontFeatureSettings = "tnum"))
+    val pad = 4.dp.toPx(); val inset = 3.dp.toPx()
+    val size = Size(layout.size.width + pad * 2, layout.size.height.toFloat())
+    if (size.width + inset * 2 > r.width) return
+    val tl = Offset(r.left + inset, r.top + inset)
+    drawRoundRect(Color.Black.copy(alpha = 0.55f), tl, size, CornerRadius(4.dp.toPx()))
+    drawText(layout, topLeft = tl + Offset(pad, 0f))
+}
+
+private fun DrawScope.drawDurationTag(x: Float, top: Float, number: Int, us: Long, speed: Double, measurer: androidx.compose.ui.text.TextMeasurer) {
+    val text = "$number · " + formatTime(us) + if (speed != 1.0) " · ${formatSpeed(speed)}" else ""
     val layout = measurer.measure(text, TextStyle(fontSize = 10.sp, color = Palette.onAccent, fontFeatureSettings = "tnum"))
     val pad = 4.dp.toPx()
     val tl = Offset(x + 2.dp.toPx(), top + 3.dp.toPx())

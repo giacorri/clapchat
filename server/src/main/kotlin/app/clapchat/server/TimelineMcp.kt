@@ -84,7 +84,7 @@ class TimelineMcp(
                 }
             }
         },
-        Tool("read_timeline", "Read a project's timeline: clips in order with start, length, speed, volume and transition; text layers; music; sounds (voice-overs and sound taken out of clips); format. Times in seconds.",
+        Tool("read_timeline", "Read a project's timeline: clips in order with number (what the app shows on the clip and people call it by, from 1), start, length, speed, volume and transition; text layers; music; sounds (voice-overs and sound taken out of clips); format. Times in seconds.",
             listOf(project)) { a, caller -> describe(load(a, caller)) },
         edit("split_at", "Split the clip under a time on the timeline into two.", listOf(Param("seconds", "number", "Timeline time of the cut"))) { p, a ->
             TimelineOps.split(p, us(a.num("seconds")))
@@ -442,7 +442,7 @@ class TimelineMcp(
         putJsonArray("clips") {
             TimelineOps.clips(p).forEachIndexed { i, c: Clip ->
                 add(buildJsonObject {
-                    put("index", i); put("id", c.id); put("assetId", c.assetId); put("media", TimelineOps.asset(p, c.assetId)?.name ?: c.assetId)
+                    put("index", i); put("number", i + 1); put("id", c.id); put("assetId", c.assetId); put("media", TimelineOps.asset(p, c.assetId)?.name ?: c.assetId)
                     put("startSeconds", sec(t)); put("durationSeconds", sec(c.durationUs))
                     put("sourceInSeconds", sec(c.sourceInUs)); put("sourceOutSeconds", sec(c.sourceOutUs))
                     put("speed", Math.round(c.averageSpeed * 100) / 100.0); put("volume", c.volume); put("muted", c.muted)

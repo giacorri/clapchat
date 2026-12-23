@@ -153,6 +153,7 @@
     <string name="export_body_server">Rendered on your server, saved to your gallery.</string>
     <string name="export_cancel">Cancel export</string>
     <string name="timeline_add_music">Add music</string>
+    <string name="clip_number">Clip %1$d</string>
     <string name="tools_back">Back to all tools</string>
     <string name="panel_cancel">Cancel changes</string>
     <string name="panel_done">Keep changes</string>

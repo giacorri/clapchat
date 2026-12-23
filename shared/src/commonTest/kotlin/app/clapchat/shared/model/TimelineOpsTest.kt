@@ -117,6 +117,14 @@ class TimelineOpsTest {
         assertEquals(p, TimelineOps.moveClip(p, 7, 0))
     }
 
+    @Test fun CC_EDIT_15_aClipIsCalledByItsPlaceAndTheNumberFollowsTheOrder() {
+        val p = withTwo()
+        assertEquals(listOf(1, 1, 2, 2), listOf(0L, 5_999_999, 6_000_000, 99_000_000).map { TimelineOps.clipNumberAt(p, it) })
+        val twin = TimelineOps.duplicate(p, TimelineOps.clips(p)[0].id, ids)
+        assertEquals(2, TimelineOps.clipNumberAt(twin, 7_000_000))
+        assertEquals(0, TimelineOps.clipNumberAt(p.copy(tracks = p.tracks.map { it.copy(items = emptyList()) }), 0))
+    }
+
     @Test fun CC_EDIT_08_volumeAndMute() {
         var p = withTwo()
         val id = TimelineOps.clips(p)[0].id
