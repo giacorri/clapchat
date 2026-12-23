@@ -28,8 +28,8 @@ object Limits {
     /** Shortest clip on the timeline. */
     const val MIN_CLIP_US = 100_000L
     /**
-     * The server's video proxies have a keyframe at every multiple of this, and only there: a clip whose start falls on
-     * one plays on from the clip before without the preview restarting its decoders.
+     * The server's video proxies have a keyframe at every multiple of this, and only there: the preview counts on
+     * it to play from one clip into the next without restarting its decoders.
      */
     const val PROXY_KEYFRAME_US = 500_000L
     /** Pictures side by side in a video's filmstrip, evenly spread over its length. */

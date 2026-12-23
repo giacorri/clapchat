@@ -103,18 +103,28 @@ class PreviewTransitionsTest {
         assertTrue(stop < 120, "longest stop at a cut: $stop ms")
     }
 
-    @Test fun mutedCutsBetweenKeyframesStopOnlyForThePicture() {
+    @Test fun mutedCutsBetweenKeyframesPlayWithoutTheFreeze() {
         val clips = List(10) { Clip("c$it", "a${it % 4}", 350_000, 1_950_000, speed = 2.5, muted = true) }
         val stop = longestStopMs(clips)
-        // A cut between keyframes still restarts the video decoder (about 0.1 s), but no longer the sound output.
-        assertTrue(stop < 250, "longest stop at a cut: $stop ms")
+        assertTrue(stop < 120, "longest stop at a cut: $stop ms")
     }
 
     @Test fun everyClipPlaysToItsLastFrameAtACut() {
         // One end per frame of half a second, so every place in the proxy's group of pictures is cut once.
-        val firstFrame = 15
-        val ends = (45..59).toList()
-        val clips = ends.mapIndexed { i, end -> Clip("c$i", "a${i % 4}", firstFrame * 1_000_000L / 30, end * 1_000_000L / 30) }
+        val holds = playCuts((45..59).map { 15 to it })
+        assertTrue(holds.max() < 60, "longest hold at a cut: ${holds.max()} ms")
+    }
+
+    /** Cuts on the beat of a song start clips anywhere: with sound on, the picture must not wait for a new decoder. */
+    @Test fun cutsBetweenKeyframesPlayOn() {
+        val holds = playCuts((16..29).map { it to it + 32 })
+        // Before: the decoders restarted at every cut and the picture stood still for 107-148 ms.
+        assertTrue(holds.max() < 80, "longest hold at a cut: ${holds.max()} ms")
+    }
+
+    /** Plays clips with sound from frame to frame (first, end); each must show its first and last one. Returns the hold at each cut in ms. */
+    private fun playCuts(cuts: List<Pair<Int, Int>>): List<Long> {
+        val clips = cuts.mapIndexed { i, (first, end) -> Clip("c$i", "a${i % 4}", first * 1_000_000L / 30, end * 1_000_000L / 30) }
         val project = Project(id = "ends", name = "Ends", createdAt = 0, updatedAt = 0, tracks = listOf(Track("main", TrackKind.Video, clips)))
         val shown = ArrayList<Pair<Int, Long>>()
         onMain {
@@ -134,13 +144,15 @@ class PreviewTransitionsTest {
             if (perClip.isEmpty() || f.first < perClip.last().last().first) perClip += ArrayList<Pair<Int, Long>>()
             perClip.last() += f
         }
-        val missing = perClip.zip(ends) { clip, end -> end - 1 - clip.last().first }
+        val late = perClip.zip(cuts) { clip, (first, _) -> clip.first().first - first }
+        val missing = perClip.zip(cuts) { clip, (_, end) -> end - 1 - clip.last().first }
         val holds = perClip.zipWithNext { a, b -> b.first().second - a.last().second }
-        Log.i(TAG, "frames shown/expected: ${perClip.zip(ends) { c, end -> "${c.size}/${end - firstFrame}" }}")
-        Log.i(TAG, "frames missing at the end: $missing, hold at each cut in ms: $holds")
-        assertEquals(ends.size, perClip.size, "clips played")
-        assertEquals(ends.map { 0 }, missing, "frames missing at the end of each clip")
-        assertTrue(holds.max() < 60, "longest hold at a cut: ${holds.max()} ms")
+        Log.i(TAG, "frames shown/expected: ${perClip.zip(cuts) { c, (first, end) -> "${c.size}/${end - first}" }}")
+        Log.i(TAG, "first frame shown after the cut's: $late, frames missing at the end: $missing, hold at each cut in ms: $holds")
+        assertEquals(cuts.size, perClip.size, "clips played")
+        assertEquals(cuts.map { 0 }, missing, "frames missing at the end of each clip")
+        assertTrue(late.all { it in 0..4 }, "first frames, counted from each cut: $late")
+        return holds
     }
 
     /** Every picture of a clip with a speed curve comes up when the export shows it, sound on and off. */

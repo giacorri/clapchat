@@ -161,13 +161,14 @@ private class RetimedSoundRenderer(
         sampleCount: Int, bufferPresentationTimeUs: Long, isDecodeOnlyBuffer: Boolean, isLastBuffer: Boolean, format: Format,
     ): Boolean {
         val r = queued()
-        if (r != null && !isDecodeOnlyBuffer) {
+        val decodeOnly = isDecodeOnlyBuffer || r?.beforeCut(bufferPresentationTimeUs - outputStreamOffsetUs) == true
+        if (r != null && !decodeOnly) {
             val wanted = r.speedAtSource(bufferPresentationTimeUs - outputStreamOffsetUs)
             // Each change restarts the sound's time stretcher, so the smallest ones wait for the next.
             val step = if (r.speedCurve == null) 0f else SPEED_STEP
             if (abs(wanted / sink.playbackParameters.speed - 1) > step) sink.playbackParameters = PlaybackParameters(wanted)
         }
-        return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount, bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format)
+        return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount, bufferPresentationTimeUs, decodeOnly, isLastBuffer, format)
     }
 
     private fun Retimed.speedAtSource(sourceUs: Long) = speedAt(localAt(sourceUs.coerceIn(sourceInUs, sourceOutUs)).coerceIn(0, durationUs)).toFloat()
@@ -176,6 +177,12 @@ private class RetimedSoundRenderer(
         const val SPEED_STEP = 0.04f
     }
 }
+
+/**
+ * Whether a picture or piece of sound [atUs] into the file comes before the clip starts: it is there only because decoding
+ * begins at the key frame before the cut ([ExoPreviewPlayer.clipSource]). In whole milliseconds, as the player clips.
+ */
+private fun Retimed.beforeCut(atUs: Long) = atUs < sourceInUs / 1000 * 1000
 
 /** The clip each stream of a renderer plays, by the stream's offset: what a renderer knows about a picture it puts out. */
 @OptIn(UnstableApi::class)
@@ -287,9 +294,10 @@ internal class FreshDecoderVideoRenderer(
     ): Boolean {
         val r = streams[outputStreamOffsetUs]?.let { speeds.byId[it.clipId] }
         val at = positionUs - outputStreamOffsetUs
-        if (shownSinceReset && r?.speedCurve != null && !isDecodeOnlyBuffer && at >= r.sourceInUs &&
+        val decodeOnly = isDecodeOnlyBuffer || r?.beforeCut(bufferPresentationTimeUs - outputStreamOffsetUs) == true
+        if (shownSinceReset && r?.speedCurve != null && !decodeOnly && at >= r.sourceInUs &&
             r.localAt(bufferPresentationTimeUs - outputStreamOffsetUs) - r.localAt(at) > PICTURE_AHEAD_US) return false
-        return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount, bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format)
+        return super.processOutputBuffer(positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount, bufferPresentationTimeUs, decodeOnly, isLastBuffer, format)
     }
 
     private companion object {

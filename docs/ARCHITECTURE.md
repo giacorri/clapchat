@@ -78,8 +78,10 @@ Clapchat has three modules. The phone edits; the server stores, previews and ren
    address that names their version (`Asset.proxyVersion`): scrubbing asks for pictures of other clips many times a
    second, far more than a network answers. Until a proxy is there, the timeline's own small pictures stand in while
    scrubbing (`PreviewPlayer.stills`). A clip
-   starting on a proxy key frame plays straight on from the one before; a cut between key frames makes Media3 restart
-   the decoders (a muted clip carries no sound track, so only the picture waits). A decoder that has not shown its
+   plays straight on from the one before wherever it starts in its proxy: the decoder reads on from the key frame before
+   the cut, ahead of time, and the renderers leave out what comes before it. In a file without regular key frames (a
+   phone's own, still uploading) Media3 restarts the decoders at the cut (a muted clip carries no sound track, so only
+   the picture waits). A decoder that has not shown its
    first picture is replaced rather than flushed (`PreviewRenderers.kt`: Qualcomm's Codec2 decoder loses the
    parameter sets otherwise and shows grey). The surface is stretched to the box of the clip whose picture is on it
    (`PreviewPlayer.picture`), not of the clip under the playhead: pictures arrive a little before or well after the

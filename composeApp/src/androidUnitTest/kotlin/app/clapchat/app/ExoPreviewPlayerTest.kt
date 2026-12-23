@@ -233,8 +233,8 @@ class ExoPreviewPlayerTest {
         withPlayer { player ->
             player.setTimeline(clips, sources)
             val (onGrid, between, local) = video.sources
-            // Media3 restarts the decoders where a clip starts between keyframes, so only a real keyframe start says so.
-            assertEquals(listOf(true, false, false), video.sources.map { it.mediaItem.clippingConfiguration.startsAtKeyFrame })
+            // Media3 would restart the decoders where a clip starts between keyframes: only a file without regular ones lets it.
+            assertEquals(listOf(true, true, false), video.sources.map { it.mediaItem.clippingConfiguration.startsAtKeyFrame })
             assertFalse(onGrid is FilteringMediaSource)
             assertTrue(between is FilteringMediaSource)
             assertFalse(local is FilteringMediaSource)

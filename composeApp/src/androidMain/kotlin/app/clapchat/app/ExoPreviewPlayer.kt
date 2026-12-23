@@ -325,18 +325,18 @@ class ExoPreviewPlayer internal constructor(
     }
 
     /**
-     * A clip as a playlist item. Media3 restarts every decoder and the audio output where a clip starts between two
-     * keyframes, so it can decode the frames before the cut without showing them: on the phone that froze the picture for
-     * about a third of a second at each such boundary. A clip that starts on a keyframe of a server proxy says so and
-     * plays straight on; a muted clip brings no sound track, so where it does restart only the picture waits.
+     * A clip as a playlist item. Where a clip starts between two keyframes Media3 would restart every decoder and the audio
+     * output, to decode the frames before the cut without showing them: on the phone that froze the picture for about a
+     * third of a second at each such cut. So every clip of a file with regular keyframes says it starts on one and plays
+     * straight on, and the renderers leave out what comes before the cut ([PreviewRenderersFactory]). A muted clip brings
+     * no sound track, so where it does restart only the picture waits.
      */
     internal fun clipSource(factory: DefaultMediaSourceFactory, c: Clip, s: MediaSource): androidx.media3.exoplayer.source.MediaSource {
         val item = MediaItem.Builder().setUri(s.uri).setMediaId(c.id).setTag(PreviewPicture(c.id, c.assetId))
         if (s.isImage) return factory.createMediaSource(item.setImageDurationMs(c.durationUs / 1000).build())
-        val onKeyframe = s.keyframeEveryUs > 0 && c.sourceInUs % s.keyframeEveryUs == 0L
         item.setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder().setStartPositionMs(c.sourceInUs / 1000).setEndPositionMs(c.sourceOutUs / 1000)
-                .setStartsAtKeyFrame(onKeyframe).build(),
+                .setStartsAtKeyFrame(s.keyframeEveryUs > 0).build(),
         )
         val source = factory.createMediaSource(item.build())
         return if (c.muted) FilteringMediaSource(source, C.TRACK_TYPE_VIDEO) else source
