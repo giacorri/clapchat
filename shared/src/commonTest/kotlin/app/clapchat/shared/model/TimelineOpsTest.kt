@@ -280,4 +280,11 @@ class TimelineOpsTest {
         val p = TimelineOps.addMedia(empty(), listOf(AssetRef("s", "s.mp4", MediaKind.Video, 200_000)), id = { "x" })
         assertEquals(1, TimelineOps.clips(TimelineOps.trimClip(TimelineOps.setSpeed(p, "x", 4.0), "x", 0, 100_000)).size)
     }
+
+    @Test fun CC_OVER_01_overlaysShareARowOnlyWhereTheyDoNotOverlap() {
+        fun o(id: String, start: Long, length: Long) = Track("overlay-$id", TrackKind.Video, listOf(OverlayItem(id = id, assetId = "x", startUs = start, sourceInUs = 0, sourceOutUs = length)))
+        val p = Project(id = "p", name = "A", createdAt = 0, updatedAt = 0, tracks = listOf(o("a", 0, 3), o("b", 0, 10), o("c", 3, 4)))
+        assertEquals(listOf(listOf("a", "c"), listOf("b")), TimelineOps.overlayRows(p).map { r -> r.map { it.id } }, "touching ends share a row")
+        assertEquals(emptyList(), TimelineOps.overlayRows(p.copy(tracks = emptyList())))
+    }
 }

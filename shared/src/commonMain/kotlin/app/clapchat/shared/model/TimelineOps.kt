@@ -130,6 +130,16 @@ object TimelineOps {
     fun overlays(p: Project): List<OverlayItem> = p.tracks.filter { it.kind == TrackKind.Video && it.id != Project.MAIN_TRACK_ID }
         .flatMap { it.items }.filterIsInstance<OverlayItem>()
 
+    /** Overlays on as few rows as keep them from overlapping: each, in layer order, on the first row with room for it. */
+    fun overlayRows(p: Project): List<List<OverlayItem>> {
+        val rows = mutableListOf<MutableList<OverlayItem>>()
+        overlays(p).forEach { o ->
+            val row = rows.firstOrNull { r -> r.none { it.startUs < o.startUs + o.durationUs && o.startUs < it.startUs + it.durationUs } }
+            if (row != null) row += o else rows += mutableListOf(o)
+        }
+        return rows
+    }
+
     fun captions(p: Project): List<TextItem> = p.tracks.firstOrNull { it.id == CAPTIONS_TRACK_ID }?.items?.filterIsInstance<TextItem>() ?: emptyList()
 
     fun item(p: Project, id: String): Item? = p.tracks.firstNotNullOfOrNull { t -> t.items.firstOrNull { it.id == id } }

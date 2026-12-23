@@ -61,6 +61,24 @@ class EditorScreenshotTest {
 
     @Test fun editorIdle() { editor(); shot("editor") }
 
+    /** Two overlays at the same time, a short one inside a long one: a row each, so their names never print over each other. */
+    @Test fun CC_OVER_01_overlaysAtTheSameTimeTakeARowEach() {
+        var p = Fixtures.threeClips()
+        p = TimelineOps.addOverlay(p, AssetRef("o1", "raccoon in front.mov", MediaKind.Video, 3 * SECOND, 1080, 1920), 0, id = { "short" })
+        p = TimelineOps.addOverlay(p, AssetRef("o2", "raccoon, eyes and yawn.mov", MediaKind.Video, 10 * SECOND, 1080, 1920), 0, id = { "long" })
+        val robot = EditorRobot(rule, FakePlatform(null), p.id)
+        robot.open(p)
+        shot("timeline_overlays")
+        // Each is dragged on its own row; the other stays.
+        robot.timeline().performTouchInput { click(Offset(centerX + 1f * robot.pxPerSecond, robot.laneY(0))) }
+        robot.timeline().performTouchInput {
+            down(Offset(centerX + 1f * robot.pxPerSecond, robot.laneY(0))); repeat(6) { moveBy(Offset(robot.pxPerSecond / 6, 0f), delayMillis = 30) }; up()
+        }
+        val starts = TimelineOps.overlays(robot.project).associate { it.id to it.startUs }
+        kotlin.test.assertTrue(starts.getValue("short") in 900_000L..1_100_000L, "$starts")
+        kotlin.test.assertEquals(0L, starts["long"])
+    }
+
     @Test fun editorClipSelected() { editor(paired = true).tapClipAt(1 * SECOND); shot("editor_clip_selected") }
 
     /** The agent's chat after one answer: the request, the reply with its change count and Replay. */

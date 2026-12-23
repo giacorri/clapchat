@@ -170,11 +170,12 @@ private class TransitionIcons(val generic: Painter, val crossfade: Painter, val 
 
 /**
  * The secondary lanes, shown only when they hold something; "add music" stands in for an empty music lane. Sounds
- * take as many rows as they need to never overlap ([TimelineOps.soundRows]), one more while a take that fits none is recorded.
+ * take as many rows as they need to never overlap ([TimelineOps.soundRows]), one more while a take that fits none is recorded;
+ * overlays do the same ([TimelineOps.overlayRows]).
  */
 private sealed interface Lane {
     data object Effect : Lane
-    data object Overlay : Lane
+    data class Overlay(val row: Int) : Lane
     data object Text : Lane
     data object Caption : Lane
     data object Sticker : Lane
@@ -267,6 +268,7 @@ fun Timeline(
     // Touches always land on the project itself: a replay is skipped before the hit test.
     val laneList by rememberUpdatedState(lanesOf(listOf(project), liveRow))
     val soundRows = TimelineOps.soundRows(project)
+    val overlayRows = TimelineOps.overlayRows(project)
     val rowsNow by rememberUpdatedState(soundRows)
 
     // A sound that arrives (a take just recorded, a clip's sound taken out) grows in from its start; one that
@@ -349,7 +351,7 @@ fun Timeline(
         } else {
             val item = TimelineOps.item(p, target.itemId)
             val lane = when {
-                item is app.clapchat.shared.model.OverlayItem -> Lane.Overlay
+                item is app.clapchat.shared.model.OverlayItem -> Lane.Overlay(TimelineOps.overlayRows(p).indexOfFirst { row -> row.any { it.id == item.id } })
                 item is app.clapchat.shared.model.StickerItem -> Lane.Sticker
                 TimelineOps.captions(p).any { it.id == target.itemId } -> Lane.Caption
                 else -> Lane.Text
@@ -434,7 +436,7 @@ fun Timeline(
             return Hit.Empty
         }
         return when (lane) {
-            Lane.Overlay -> lengthItems(TimelineOps.overlays(p).map { Triple(it.id, it.startUs, it.durationUs) })
+            is Lane.Overlay -> lengthItems(TimelineOps.overlayRows(p).getOrNull(lane.row).orEmpty().map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Text -> lengthItems(TimelineOps.textItems(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Caption -> lengthItems(TimelineOps.captions(p).map { Triple(it.id, it.startUs, it.durationUs) })
             Lane.Sticker -> lengthItems(TimelineOps.stickers(p).map { Triple(it.id, it.startUs, it.durationUs) })
@@ -742,7 +744,7 @@ fun Timeline(
             lanes.forEach { lane ->
                 val top = laneTop(lane) + inset
                 when (lane) {
-                    Lane.Overlay -> TimelineOps.overlays(project).forEach { o ->
+                    is Lane.Overlay -> overlayRows.getOrNull(lane.row)?.forEach { o ->
                         val x0 = xOf(o.startUs, w); val x1 = xOf(o.startUs + o.durationUs, w)
                         val name = TimelineOps.asset(project, o.assetId)?.name ?: "Overlay"
                         drawLaneItem(Rect(x0, top, x1, top + laneSmall), Palette.overlayLane, name, o.id == selectedId, radius, measurer)
@@ -1037,7 +1039,7 @@ val TimelineShows = SemanticsPropertyKey<List<String>>("TimelineShows")
 
 private fun lanesOf(projects: List<Project>, liveRow: Int? = null): List<Lane> = buildList {
     if (projects.any { TimelineOps.fxItems(it).isNotEmpty() }) add(Lane.Effect)
-    if (projects.any { TimelineOps.overlays(it).isNotEmpty() }) add(Lane.Overlay)
+    repeat(projects.maxOf { TimelineOps.overlayRows(it).size }) { add(Lane.Overlay(it)) }
     if (projects.any { TimelineOps.textItems(it).isNotEmpty() }) add(Lane.Text)
     if (projects.any { TimelineOps.stickers(it).isNotEmpty() }) add(Lane.Sticker)
     if (projects.any { TimelineOps.captions(it).isNotEmpty() }) add(Lane.Caption)
@@ -1371,9 +1373,10 @@ private fun DrawScope.drawReplay(
     val inset = (d.lanePitch - d.laneSmall) / 2
     fun laneY(l: Lane) = lanesTop + lanes.indexOf(l) * d.lanePitch + inset
     if (Lane.AddMusic in lanes) drawAddMusic(laneY(Lane.AddMusic))
+    val overlayRow = listOf(old, new).flatMap { p -> TimelineOps.overlayRows(p).flatMapIndexed { i, row -> row.map { it.id to i } } }.toMap()
     for (ls in plan.lanes) {
         val lane = when (ls.lane) {
-            ReplayLane.Overlay -> Lane.Overlay; ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music
+            ReplayLane.Overlay -> Lane.Overlay(overlayRow[ls.id] ?: 0); ReplayLane.Text -> Lane.Text; ReplayLane.Caption -> Lane.Caption; ReplayLane.Music -> Lane.Music
             ReplayLane.Sound -> Lane.Sound(0); ReplayLane.Sticker -> Lane.Sticker; ReplayLane.Effect -> Lane.Effect
         }
         if (lane !in lanes) continue
@@ -1385,7 +1388,7 @@ private fun DrawScope.drawReplay(
         val y = laneY(lane)
         val alpha = when { ls.entering -> (0.3f + q).coerceAtMost(1f); ls.leaving -> 1f - q; else -> 1f }
         val color = when (lane) {
-            Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; is Lane.Sound -> Palette.voiceLane
+            is Lane.Overlay -> Palette.overlayLane; Lane.Caption -> Palette.captionLane; Lane.Music -> Palette.musicLane; is Lane.Sound -> Palette.voiceLane
             Lane.Sticker -> Palette.stickerLane; Lane.Effect -> Palette.videoFxLane; else -> Palette.textLane
         }
         val r = Rect(x0, y, x1, y + d.laneSmall)
