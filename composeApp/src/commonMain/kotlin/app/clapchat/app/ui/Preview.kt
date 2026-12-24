@@ -25,11 +25,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -497,11 +495,6 @@ private fun OverlayView(p: Project, o: OverlayItem, localUs: Long, player: Previ
         // Until its video is there, a still of its first frame.
         if (img != null) Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds, colorFilter = colours?.let { ColorFilter.colorMatrix(ColorMatrix(it)) })
         else Box(Modifier.fillMaxSize().background(Palette.surfaceRaised))
-        if (video) Box(Modifier.fillMaxSize()) {
-            Box(Modifier.align(Alignment.BottomStart).padding(4.dp).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp)) {
-                Text("PiP", style = Type.caption.copy(color = Color.White))
-            }
-        }
     }
 }
 
