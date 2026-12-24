@@ -33,5 +33,7 @@ tone mapping done right · loudness normalisation per platform · word-by-word c
 Templates: save a project's style and reuse it.
 
 ## Later
+Stabilize → Subject, "keep it level": today the tilt is given up when correcting it would crop the subject (`LOCK_TURN_COST`), so a dashboard under a held toy still
+rocks by ~3°; a box reaching the picture edge levels it to 0.6° but cuts the toy. Idea: hold the tilt and fill the thin strip left at the edge ·
 iOS app · project sync and hand-off with OpenChatCut on desktop · shared projects (two phones, one edit) ·
 offline queue (edit on the plane, sync when back) · plugin backends beyond OpenChatCut.
