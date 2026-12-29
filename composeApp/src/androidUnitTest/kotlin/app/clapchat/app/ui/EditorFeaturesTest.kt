@@ -223,6 +223,18 @@ class EditorFeaturesTest {
         assertEquals(listOf("a", "a", "b", "c"), clips().map { it.assetId })
     }
 
+    @Test fun CC_EDIT_11_deletingTheFirstHalfOfASplitStaysAtTheStartOfTheSecond() = with(editor()) {
+        scrubBy(-2 * pxPerSecond, y = 5f)
+        val cut = platform.players.single().seeks.last()
+        tapClipAt(1 * SECOND, playheadUs = cut)
+        tool("Split")
+        val second = clips()[1].id
+        tool("Delete")
+        rule.waitForIdle()
+        assertEquals(second, clips()[0].id)
+        assertEquals(0L, platform.players.single().seeks.last())
+    }
+
     @Test fun CC_EDIT_12_undoAndRedoInTheTopBar() = with(editor()) {
         selectFirst()
         tool("Delete")

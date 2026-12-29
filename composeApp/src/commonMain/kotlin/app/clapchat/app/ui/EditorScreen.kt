@@ -458,7 +458,15 @@ private fun Editor(app: AppModel, initial: Project, pickOnOpen: Boolean, tr: Tra
                     if (recording) VoiceOverBar(voice, app, onClose = { voiceOver = false })
                     else ToolRow(app, model, p, playhead, selectedClip, selectedText, selectedCaption, selectedMusic, selectedOverlay, selectedSound, selectedSticker, selectedFx, tools, defaultText,
                         open = { s -> open(s) }, transitionFor = { transitionClip = it }, voiceOver = { model.select(null); voiceOver = true },
-                        audioTools = audioTools, onAudioTools = { audioTools = it })
+                        audioTools = audioTools, onAudioTools = { audioTools = it },
+                        deleteClip = { id ->
+                            // The playhead moves with the edit itself, so the timeline never shows one without the other.
+                            val to = TimelineOps.playheadAfterDelete(model.project, id, playhead)
+                            player.pause()
+                            playhead = to
+                            pendingSeek = to
+                            model.edit { TimelineOps.delete(it, id) }
+                        })
                 }
             }
         }
@@ -554,6 +562,7 @@ private fun ToolRow(
     selectedSticker: app.clapchat.shared.model.StickerItem?, selectedFx: app.clapchat.shared.model.VideoFxItem?,
     tools: Set<ToolKind>, defaultText: String, open: (Sheet) -> Unit, transitionFor: (String) -> Unit, voiceOver: () -> Unit,
     audioTools: Boolean = false, onAudioTools: (Boolean) -> Unit = {},
+    deleteClip: (String) -> Unit,
 ) {
     AnimatedContent(
         targetState = when { selectedClip != null -> 1; selectedText != null || selectedCaption != null -> 2; selectedMusic != null -> 3; selectedOverlay != null -> 4; selectedSound != null -> 5; selectedSticker != null -> 7; selectedFx != null -> 8; audioTools -> 6; else -> 0 },
@@ -566,7 +575,7 @@ private fun ToolRow(
                 1 -> selectedClip?.let { c ->
                     ToolButton(Icons.Split, stringResource(Res.string.tool_split), { model.edit { TimelineOps.split(it, playhead) } })
                     ToolButton(Icons.Speed, stringResource(Res.string.tool_speed), { open(Sheet.Speed) })
-                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { model.edit { TimelineOps.delete(it, c.id) } })
+                    ToolButton(Icons.Delete, stringResource(Res.string.tool_delete), { deleteClip(c.id) })
                     ToolButton(Icons.Duplicate, stringResource(Res.string.tool_duplicate), { model.edit { TimelineOps.duplicate(it, c.id) } })
                     ToolButton(if (c.muted) Icons.Mute else Icons.Volume, stringResource(Res.string.tool_volume), { open(Sheet.Volume) })
                     if (model.mediaKind(c.assetId) == MediaKind.Video) ToolButton(Icons.ExtractAudio, stringResource(Res.string.tool_extract_audio), { model.extractAudio(c.id) },

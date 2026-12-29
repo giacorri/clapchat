@@ -235,6 +235,17 @@ object TimelineOps {
         tracks = p.tracks.map { t -> t.copy(items = t.items.filterNot { it.id == itemId }) },
     ).let(::normalize)
 
+    /**
+     * Where the playhead goes when [itemId] is deleted: what was under it stays there, and from inside
+     * a deleted clip it lands on the start of what follows. Only clips of the main track move time.
+     */
+    fun playheadAfterDelete(p: Project, itemId: String, playheadUs: Long): Long {
+        val start = clipStartUs(p, itemId) ?: return playheadUs
+        val length = clips(p).first { it.id == itemId }.durationUs
+        val moved = if (playheadUs <= start) playheadUs else max(start, playheadUs - length)
+        return moved.coerceAtMost(totalDurationUs(delete(p, itemId)))
+    }
+
     fun duplicate(p: Project, clipId: String, id: () -> String = ::newId): Project {
         stickers(p).firstOrNull { it.id == clipId }?.let { s ->
             return addLayerItem(p, STICKER_TRACK_ID, s.copy(id = id(), startUs = s.startUs + s.durationUs))
